@@ -100,6 +100,23 @@ func applySegmentedImportEnv(svc *api.Service, getenv func(string) string) error
 	return nil
 }
 
+// volatilityWorkersFromEnv reads TRACEFALL_VOLATILITY_WORKERS (optional
+// integer 1..4). Unset returns 0 so memory.NewRunner applies its default (2).
+func volatilityWorkersFromEnv(getenv func(string) string) (int, error) {
+	if getenv == nil {
+		return 0, nil
+	}
+	raw := strings.TrimSpace(getenv("TRACEFALL_VOLATILITY_WORKERS"))
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 4 {
+		return 0, fmt.Errorf("TRACEFALL_VOLATILITY_WORKERS=%q: want an integer between 1 and 4", raw)
+	}
+	return n, nil
+}
+
 func main() {
 	// Offline subcommand: checking a report bundle needs no database,
 	// no server and no configuration, so it runs before any of them.
@@ -246,13 +263,19 @@ func main() {
 			}
 			mcfg.Timeout = d
 		}
+		workers, err := volatilityWorkersFromEnv(os.Getenv)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		mcfg.Workers = workers
 		runner, err := memory.NewRunner(mcfg)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "memory analysis: %v\n", err)
 			os.Exit(1)
 		}
 		svc.SetMemoryRunner(runner)
-		slog.Info("memory analysis enabled", "isolation", string(runner.Isolation()))
+		slog.Info("memory analysis enabled", "isolation", string(runner.Isolation()), "workers", runner.Workers())
 	}
 
 	// Integration credentials are server-owned, not case records. The UI can

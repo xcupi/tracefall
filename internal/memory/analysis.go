@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -190,67 +192,122 @@ func Collect(ctx context.Context, r *Runner, image string, progress func(plugin 
 		progress(infoPlugin)
 	}
 
-	// One budget bounds the whole sweep; one bounds each plugin inside it.
-	// A plugin that times out is recorded and the sweep continues, because a
-	// netscan that needs an hour must not cost the process list, and one
-	// slow plugin must not leave the remaining plugins unaccounted for.
-	sweepCtx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
-	defer cancel()
-	budgetSpent := ""
-	for _, p := range plan {
-		if err := ctx.Err(); err != nil {
-			return a, err
-		}
+	// Prepare deterministic plugin result slots in plan order (detection
+	// plugins first, then context plugins). Unavailable plugins are recorded
+	// immediately and skipped by the worker pool.
+	results := make([]PluginResult, len(plan))
+	type pluginJob struct {
+		idx  int
+		name string
+	}
+	jobs := make([]pluginJob, 0, len(plan))
+	for i, p := range plan {
 		res := PluginResult{Logical: p.logical, Status: StatusFailed, Rows: []map[string]any{}}
 		name, ok := ResolvePlugin(available, p.candidates...)
 		if !ok {
 			res.Plugin = p.candidates[0]
 			res.Error = fmt.Sprintf("this Volatility (%s) does not offer %s", version, p.candidates[0])
-			a.Plugins = append(a.Plugins, res)
+			results[i] = res
 			continue
 		}
 		res.Plugin = name
-		if budgetSpent != "" {
-			res.Error = budgetSpent
-			a.Plugins = append(a.Plugins, res)
-			continue
-		}
-		if progress != nil {
-			progress(name)
-		}
-		pluginCtx, pluginCancel := context.WithTimeout(sweepCtx, r.cfg.PluginTimeout)
-		start := time.Now()
-		raw, _, err := r.Run(pluginCtx, image, name)
-		res.Seconds = time.Since(start).Seconds()
-		pluginDeadline := pluginCtx.Err()
-		pluginCancel()
-		if err != nil {
-			if errors.Is(ctx.Err(), context.Canceled) {
-				return a, err
-			}
-			switch {
-			case errors.Is(pluginDeadline, context.DeadlineExceeded) && sweepCtx.Err() != nil:
-				// The plugin was killed by the sweep's total budget, not by
-				// its own limit. Say which, and account for the rest.
-				budgetSpent = fmt.Sprintf("not run: the analysis time budget of %s was exhausted", r.cfg.Timeout)
-				res.Error = fmt.Sprintf("not completed: the analysis time budget of %s was exhausted", r.cfg.Timeout)
-			case errors.Is(pluginDeadline, context.DeadlineExceeded):
-				res.Error = fmt.Sprintf("timed out after %s (per-plugin limit)", r.cfg.PluginTimeout)
-			default:
-				res.Error = err.Error()
-			}
-			a.Plugins = append(a.Plugins, res)
-			continue
-		}
-		rows, err := ParseRows(raw)
-		if err != nil {
-			res.Error = err.Error()
-			a.Plugins = append(a.Plugins, res)
-			continue
-		}
-		res.Status, res.Rows = StatusOK, rows
-		a.Plugins = append(a.Plugins, res)
+		results[i] = res
+		jobs = append(jobs, pluginJob{idx: i, name: name})
 	}
+
+	workers := r.workers()
+	if len(jobs) > 0 && workers > len(jobs) {
+		workers = len(jobs)
+	}
+	cacheDirs, err := prepareWorkerCacheDirs(r.cfg.CacheDir, workers)
+	if err != nil {
+		return a, err
+	}
+
+	// One budget bounds the whole sweep; one bounds each plugin inside it.
+	// A plugin that times out is recorded and the sweep continues, because a
+	// netscan that needs an hour must not cost the process list, and one
+	// slow plugin must not leave the remaining plugins unaccounted for.
+	// Independent read-only plugins execute across up to Workers concurrent
+	// slots, each with its own cache directory so Volatility's SQLite cache is
+	// never contended across processes. Results are stored by plan index for
+	// strictly deterministic output ordering.
+	sweepCtx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
+	defer cancel()
+
+	var (
+		nextJob    int64 = -1
+		progressMu sync.Mutex
+		wg         sync.WaitGroup
+	)
+	notRunMsg := fmt.Sprintf("not run: the analysis time budget of %s was exhausted", r.cfg.Timeout)
+	notCompletedMsg := fmt.Sprintf("not completed: the analysis time budget of %s was exhausted", r.cfg.Timeout)
+
+	for slot := 0; slot < workers; slot++ {
+		workerCache := cacheDirs[slot]
+		wg.Add(1)
+		go func(cacheDir string) {
+			defer wg.Done()
+			for {
+				j := int(atomic.AddInt64(&nextJob, 1))
+				if j >= len(jobs) {
+					return
+				}
+				job := jobs[j]
+				if ctx.Err() != nil {
+					return
+				}
+				if sweepCtx.Err() != nil {
+					results[job.idx].Error = notRunMsg
+					continue
+				}
+				if progress != nil {
+					progressMu.Lock()
+					progress(job.name)
+					progressMu.Unlock()
+				}
+				pluginCtx, pluginCancel := context.WithTimeout(sweepCtx, r.cfg.PluginTimeout)
+				start := time.Now()
+				raw, _, runErr := r.runWithCache(pluginCtx, image, cacheDir, job.name)
+				elapsed := time.Since(start).Seconds()
+				pluginDeadline := pluginCtx.Err()
+				pluginCancel()
+
+				res := results[job.idx]
+				res.Seconds = elapsed
+				if runErr != nil {
+					if errors.Is(ctx.Err(), context.Canceled) {
+						return
+					}
+					switch {
+					case errors.Is(pluginDeadline, context.DeadlineExceeded) && sweepCtx.Err() != nil:
+						// The plugin was killed by the sweep's total budget, not by
+						// its own limit. Say which, and account for the rest.
+						res.Error = notCompletedMsg
+					case errors.Is(pluginDeadline, context.DeadlineExceeded):
+						res.Error = fmt.Sprintf("timed out after %s (per-plugin limit)", r.cfg.PluginTimeout)
+					default:
+						res.Error = runErr.Error()
+					}
+					results[job.idx] = res
+					continue
+				}
+				rows, parseErr := ParseRows(raw)
+				if parseErr != nil {
+					res.Error = parseErr.Error()
+					results[job.idx] = res
+					continue
+				}
+				res.Status, res.Rows = StatusOK, rows
+				results[job.idx] = res
+			}
+		}(workerCache)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return a, err
+	}
+	a.Plugins = results
 	for _, pr := range a.Plugins {
 		if pr.Logical == "filescan" && pr.Status == StatusOK {
 			if err := ctx.Err(); err != nil {

@@ -13,14 +13,31 @@ in a virtualenv) and point Tracefall at the `vol` executable:
 
 Optional: TRACEFALL_VOLATILITY_SYMBOLS (directories of symbol tables, path
 list), TRACEFALL_VOLATILITY_CACHE, TRACEFALL_VOLATILITY_TIMEOUT (default 2h),
-TRACEFALL_VOLATILITY_ALLOW_UNSANDBOXED=1.
+TRACEFALL_VOLATILITY_WORKERS (bounded parallel plugin workers, integer 1..4,
+default 2), TRACEFALL_VOLATILITY_ALLOW_UNSANDBOXED=1.
 
 Without the variable, a memory image is refused (HTTP 501) with a message that
 says this. Nothing else changes.
 
-Volatility needs a symbol table matching the image's Windows build. It
-downloads these itself when it has network access; the sandbox has none, so
-install them beforehand into a directory listed in TRACEFALL_VOLATILITY_SYMBOLS.
+Volatility needs a symbol table matching the image's Windows build. The
+bubblewrap runtime sandbox has no network access, so install offline ISF tables
+beforehand into a directory listed in `TRACEFALL_VOLATILITY_SYMBOLS`:
+
+- **Offline inspect**: `tracefall memory-symbols identify <image>` reads the
+  kernel CodeView RSDS identity (PDB name, GUID, age) directly from the image
+  without Volatility or network access.
+- **Offline convert**: `tracefall memory-symbols convert --pdb <file.pdb> --out <dir>`
+  runs Volatility's local `pdbconv` to produce
+  `<dir>/windows/<pdb>/<GUID>-<age>.json.xz`. For legacy Windows PDBs where
+  `pdbconv` leaves `metadata.windows.pdb.database` empty or `"unknown.pdb"`,
+  Tracefall atomically patches the ISF metadata with the real PDB file name so
+  offline Volatility accepts the table.
+- **Explicit operator prep fetch**: `tracefall memory-symbols fetch --out <dir> [--symbol-server <url>] <image>`
+  identifies missing kernel PDBs offline, skips tables already installed in
+  `<dir>`, downloads missing PDBs over HTTPS (default Microsoft Symbol Server,
+  bounded to 256 MiB), converts them locally via the `convert` pipeline, and
+  removes the temporary PDB. Sandboxed Volatility runs remain strictly offline.
+
 An image Volatility cannot match is rejected (HTTP 422) at discovery and
 nothing is stored. Volatility prints the same message for "not a Windows
 memory image" and "symbols not installed", so Tracefall reports both.
@@ -53,11 +70,17 @@ Images nested in an uploaded ZIP are not handled this way.
 
 Every run uses bubblewrap: new user, network, PID and IPC namespaces, empty
 environment, read-only system, Volatility, symbols and image, and one writable
-directory (Volatility's cache). A hung run is killed after the timeout, with
-its child processes; output over 256 MiB is cut off. If bubblewrap cannot
-create namespaces here, Tracefall refuses to start the runner unless
-TRACEFALL_VOLATILITY_ALLOW_UNSANDBOXED=1, and then the report says the run
-was not contained. There is NO memory limit (Volatility maps the whole image).
+directory (Volatility's cache). When `TRACEFALL_VOLATILITY_WORKERS` is greater
+than 1 (default 2, maximum 4), `windows.info` runs first to warm the base cache
+and each parallel plugin worker receives its own isolated `<cache>/worker-<slot>`
+directory (pre-seeded with the warmed cache files) as its sole writable sandbox
+mount so concurrent Volatility processes never contend on the same SQLite cache
+database. Plugin results are always assembled in deterministic plan order. A
+hung run is killed after the timeout, with its child processes; output over
+256 MiB is cut off. If bubblewrap cannot create namespaces here, Tracefall
+refuses to start the runner unless TRACEFALL_VOLATILITY_ALLOW_UNSANDBOXED=1,
+and then the report says the run was not contained. There is NO memory limit
+(Volatility maps the whole image).
 
 ## What the events mean
 

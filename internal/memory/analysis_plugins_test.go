@@ -163,6 +163,9 @@ func TestCollect_TotalBudgetIsHonouredAndRemainingPluginsAreRecorded(t *testing.
 	doc := allPluginsDoc()
 	doc["windows.pslist.PsList"] = map[string]any{"__sleep": 3}
 	r, img := fakeImage(t, doc)
+	// Run serially here so the single sleeping plugin consumes the entire sweep
+	// budget; parallel worker concurrency and cancellation are tested separately.
+	r.cfg.Workers = 1
 	r.cfg.PluginTimeout = 5 * time.Second
 	r.cfg.Timeout = 500 * time.Millisecond
 	start := time.Now()

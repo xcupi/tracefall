@@ -39,13 +39,30 @@ var vol7zShim string
 // content-addressed rather than mtime-based, so two runs cannot disagree
 // about the reader they used.
 func (r *Runner) shimPath() (string, error) {
+	r.shimMu.Lock()
+	defer r.shimMu.Unlock()
 	dest := filepath.Join(r.cfg.CacheDir, "tracefall_vol7z.py")
 	want := sha256.Sum256([]byte(vol7zShim))
 	if b, err := os.ReadFile(dest); err == nil && sha256.Sum256(b) == want {
 		return dest, nil
 	}
-	tmp := dest + ".tmp"
-	if err := os.WriteFile(tmp, []byte(vol7zShim), 0o644); err != nil {
+	f, err := os.CreateTemp(r.cfg.CacheDir, "tracefall_vol7z-*.py.tmp")
+	if err != nil {
+		return "", fmt.Errorf("memory: writing the 7z reader shim into the cache: %w", err)
+	}
+	tmp := f.Name()
+	if _, err := f.WriteString(vol7zShim); err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("memory: writing the 7z reader shim into the cache: %w", err)
+	}
+	if err := f.Chmod(0o644); err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("memory: writing the 7z reader shim into the cache: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return "", fmt.Errorf("memory: writing the 7z reader shim into the cache: %w", err)
 	}
 	if err := os.Rename(tmp, dest); err != nil {
@@ -152,6 +169,7 @@ type runTarget struct {
 	shim     string   // shim path when location is a tf7z: URL
 	python   string
 	pyPath   []string
+	cacheDir string // optional per-worker cache directory; empty uses r.cfg.CacheDir
 }
 
 // target resolves an image path to the location and files Volatility needs.

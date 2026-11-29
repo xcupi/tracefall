@@ -6,11 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -350,6 +353,7 @@ type convertDoc struct {
 	Produced          []string `json:"produced"`
 	SymbolFound       bool     `json:"symbol_found"`
 	SymbolPath        string   `json:"symbol_path"`
+	PatchedDatabase   bool     `json:"patched_database"`
 	Error             string   `json:"error"`
 	Notes             []string `json:"notes"`
 }
@@ -636,5 +640,308 @@ func TestMemorySymbols_UsageOnUnknownOrMissingSubcommand(t *testing.T) {
 		if !strings.Contains(stdout+stderr, "memory-symbols") {
 			t.Errorf("%v: no usage text", args)
 		}
+	}
+}
+
+// memSymbolsFakeXZPdbconv creates a Python-backed fake interpreter that writes
+// a real XZ-compressed ISF file when invoked as `-m ...pdbconv` and delegates
+// `-c` invocations to the real python3 interpreter so lzma patching runs for real.
+func memSymbolsFakeXZPdbconv(t *testing.T, isfJSON string) string {
+	t.Helper()
+	realPy, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found on PATH")
+	}
+	payloadPath := filepath.Join(t.TempDir(), "isf-template.json")
+	if err := os.WriteFile(payloadPath, []byte(isfJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "python3")
+	script := fmt.Sprintf(`#!%s
+import lzma, sys
+args = sys.argv[1:]
+if len(args) >= 2 and args[0] == "-c":
+    import os
+    os.execv(%q, [%q] + args)
+if len(args) >= 2 and args[0] == "-m":
+    args = args[2:]
+out = ""
+i = 0
+while i < len(args):
+    if args[i] in ("-o", "--output") and i + 1 < len(args):
+        out = args[i + 1]
+        i += 2
+    elif args[i] in ("-f", "--file") and i + 1 < len(args):
+        i += 2
+    else:
+        i += 1
+if not out:
+    sys.stderr.write("missing -o\n")
+    sys.exit(2)
+data = open(%q, "rb").read()
+with lzma.open(out, "wb") as fh:
+    fh.write(data)
+`, realPy, realPy, realPy, payloadPath)
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func readXZISFJSON(t *testing.T, path string) map[string]any {
+	t.Helper()
+	realPy, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found on PATH")
+	}
+	raw, err := exec.Command(realPy, "-c", `import lzma, sys; sys.stdout.buffer.write(lzma.open(sys.argv[1], "rb").read())`, path).Output()
+	if err != nil {
+		t.Fatalf("decompressing %s: %v", path, err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshalling %s: %v", path, err)
+	}
+	return doc
+}
+
+func TestMemorySymbolsConvert_PatchesUnknownPDBDatabaseInXZISF(t *testing.T) {
+	cases := []struct {
+		name      string
+		initialDB string
+	}{
+		{"unknown_lower", `"unknown.pdb"`},
+		{"unknown_upper", `"UNKNOWN.PDB"`},
+		{"empty_string", `""`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isfTemplate := fmt.Sprintf(
+				`{"metadata":{"format":"6.2.0","windows":{"pdb":{"GUID":%q,"age":1,"database":%s}}},"symbols":{"PsActiveProcessHead":{"address":12345}},"base_types":{"int":{"size":4}}}`,
+				memSymbolsGUID, tc.initialDB,
+			)
+			py := memSymbolsFakeXZPdbconv(t, isfTemplate)
+			pdb := writeMemSymbolsPDB(t, memSymbolsPDB, memSymbolsGUID, 1)
+			out := t.TempDir()
+
+			code, stdout, stderr := runMemSymbolsCmd(t, map[string]string{"TRACEFALL_VOLATILITY_PYTHON": py}, "convert", "--pdb", pdb, "--out", out)
+			if code != 0 {
+				t.Fatalf("exit = %d, stdout = %s stderr = %s", code, stdout, stderr)
+			}
+			doc := parseConvertDoc(t, stdout)
+			if !doc.PatchedDatabase {
+				t.Errorf("patched_database = false, want true")
+			}
+
+			got := readXZISFJSON(t, doc.ISF)
+			meta := got["metadata"].(map[string]any)
+			win := meta["windows"].(map[string]any)
+			pdbMeta := win["pdb"].(map[string]any)
+			if pdbMeta["database"] != memSymbolsPDB {
+				t.Errorf("metadata.windows.pdb.database = %v, want %q", pdbMeta["database"], memSymbolsPDB)
+			}
+			if pdbMeta["GUID"] != memSymbolsGUID {
+				t.Errorf("GUID altered: %v", pdbMeta["GUID"])
+			}
+			syms := got["symbols"].(map[string]any)
+			if _, ok := syms["PsActiveProcessHead"]; !ok {
+				t.Errorf("existing symbols were not preserved: %v", syms)
+			}
+		})
+	}
+}
+
+func TestMemorySymbolsConvert_LeavesValidDatabaseNameUntouchedInXZISF(t *testing.T) {
+	isfTemplate := fmt.Sprintf(
+		`{"metadata":{"format":"6.2.0","windows":{"pdb":{"GUID":%q,"age":1,"database":%q}}},"symbols":{"KeServiceDescriptorTable":{"address":42}}}`,
+		memSymbolsGUID, memSymbolsPDB,
+	)
+	py := memSymbolsFakeXZPdbconv(t, isfTemplate)
+	pdb := writeMemSymbolsPDB(t, memSymbolsPDB, memSymbolsGUID, 1)
+	out := t.TempDir()
+
+	code, stdout, stderr := runMemSymbolsCmd(t, map[string]string{"TRACEFALL_VOLATILITY_PYTHON": py}, "convert", "--pdb", pdb, "--out", out)
+	if code != 0 {
+		t.Fatalf("exit = %d, stdout = %s stderr = %s", code, stdout, stderr)
+	}
+	doc := parseConvertDoc(t, stdout)
+	if doc.PatchedDatabase {
+		t.Errorf("patched_database = true, want false when database is already valid")
+	}
+
+	got := readXZISFJSON(t, doc.ISF)
+	pdbMeta := got["metadata"].(map[string]any)["windows"].(map[string]any)["pdb"].(map[string]any)
+	if pdbMeta["database"] != memSymbolsPDB {
+		t.Errorf("metadata.windows.pdb.database = %v, want %q", pdbMeta["database"], memSymbolsPDB)
+	}
+	before, err := os.ReadFile(doc.ISF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched, err := patchISFDatabaseName(py, doc.ISF, memSymbolsPDB)
+	if err != nil || patched {
+		t.Fatalf("second patchISFDatabaseName = (%v, %v), want (false, nil)", patched, err)
+	}
+	after, err := os.ReadFile(doc.ISF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("valid ISF file bytes changed even though database name was already valid")
+	}
+}
+
+func TestMemorySymbolsFetch_DownloadsConvertsAndPatchesMissingSymbol(t *testing.T) {
+	img := writeMemSymbolsImage(t, memSymbolsImage(t))
+	pdbBytes := memSymbolsSyntheticPDB(t, memSymbolsGUID, 1)
+	wantPath := "/" + memSymbolsPDB + "/" + memSymbolsGUID + "1/" + memSymbolsPDB
+
+	var gotUA string
+	var reqCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqCount.Add(1)
+		gotUA = r.Header.Get("User-Agent")
+		if r.URL.Path != wantPath {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(pdbBytes)
+	}))
+	defer srv.Close()
+
+	isfTemplate := fmt.Sprintf(
+		`{"metadata":{"format":"6.2.0","windows":{"pdb":{"GUID":%q,"age":1,"database":"unknown.pdb"}}},"symbols":{}}`,
+		memSymbolsGUID,
+	)
+	py := memSymbolsFakeXZPdbconv(t, isfTemplate)
+	outDir := t.TempDir()
+	tmpRoot := t.TempDir()
+	t.Setenv("TMPDIR", tmpRoot)
+
+	code, stdout, stderr := runMemSymbolsCmd(t,
+		map[string]string{"TRACEFALL_VOLATILITY_PYTHON": py},
+		"fetch", "--out", outDir, "--symbol-server", srv.URL, img,
+	)
+	if code != 0 {
+		t.Fatalf("exit = %d, stdout = %s stderr = %s", code, stdout, stderr)
+	}
+	if entries, err := os.ReadDir(tmpRoot); err != nil || len(entries) != 0 {
+		t.Errorf("temporary PDB directory was not cleaned up: entries=%v err=%v", entries, err)
+	}
+	if reqCount.Load() != 1 {
+		t.Errorf("HTTP request count = %d, want 1", reqCount.Load())
+	}
+	if gotUA != symbolServerUserAgent {
+		t.Errorf("User-Agent = %q, want %q", gotUA, symbolServerUserAgent)
+	}
+
+	var doc fetchOutput
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+	}
+	if len(doc.Results) != 1 {
+		t.Fatalf("results = %+v, want 1", doc.Results)
+	}
+	res := doc.Results[0]
+	wantISF := filepath.Join(outDir, "windows", memSymbolsPDB, memSymbolsGUID+"-1.json.xz")
+	if res.Status != "fetched" || res.ISF != wantISF || !res.PatchedDatabase {
+		t.Errorf("result = %+v, want fetched at %s with patched_database=true", res, wantISF)
+	}
+
+	got := readXZISFJSON(t, wantISF)
+	pdbMeta := got["metadata"].(map[string]any)["windows"].(map[string]any)["pdb"].(map[string]any)
+	if pdbMeta["database"] != memSymbolsPDB {
+		t.Errorf("fetched ISF database = %v, want %q", pdbMeta["database"], memSymbolsPDB)
+	}
+}
+
+func TestMemorySymbolsFetch_SkipsDownloadWhenISFAlreadyInstalled(t *testing.T) {
+	img := writeMemSymbolsImage(t, memSymbolsImage(t))
+	outDir := t.TempDir()
+	isf := filepath.Join(outDir, "windows", memSymbolsPDB, memSymbolsGUID+"-1.json.xz")
+	if err := os.MkdirAll(filepath.Dir(isf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(isf, []byte("existing"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var reqCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqCount.Add(1)
+		http.Error(w, "should not be called", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	// Notice no Python interpreter is configured: an already-installed table
+	// requires neither network access nor running pdbconv.
+	code, stdout, stderr := runMemSymbolsCmd(t, nil, "fetch", "--out", outDir, "--symbol-server", srv.URL, img)
+	if code != 0 {
+		t.Fatalf("exit = %d, stdout = %s stderr = %s", code, stdout, stderr)
+	}
+	if reqCount.Load() != 0 {
+		t.Errorf("symbol server was hit %d time(s) even though ISF was already installed", reqCount.Load())
+	}
+	var doc fetchOutput
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+	}
+	if len(doc.Results) != 1 || doc.Results[0].Status != "already_installed" || doc.Results[0].SymbolPath != isf {
+		t.Errorf("results = %+v, want already_installed at %s", doc.Results, isf)
+	}
+}
+
+func TestMemorySymbolsFetch_RefusesNonHTTPSNonLoopbackSymbolServer(t *testing.T) {
+	img := writeMemSymbolsImage(t, memSymbolsImage(t))
+	for _, bad := range []string{
+		"http://msdl.microsoft.com/download/symbols",
+		"http://example.invalid/symbols",
+		"http://10.0.0.5/symbols",
+		"ftp://127.0.0.1/symbols",
+		"file:///etc/passwd",
+	} {
+		code, _, stderr := runMemSymbolsCmd(t, nil, "fetch", "--out", t.TempDir(), "--symbol-server", bad, img)
+		if code != 2 {
+			t.Errorf("--symbol-server %q: exit = %d, want 2; stderr = %s", bad, code, stderr)
+		}
+		if !strings.Contains(strings.ToLower(stderr), "https") {
+			t.Errorf("--symbol-server %q: stderr does not mention https requirement: %s", bad, stderr)
+		}
+	}
+}
+
+func TestMemorySymbolsFetch_RefusesCrossHostRedirect(t *testing.T) {
+	img := writeMemSymbolsImage(t, memSymbolsImage(t))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://untrusted.example.invalid/ntkrnlmp.pdb", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	py := memSymbolsFakePdbconv(t)
+	code, stdout, stderr := runMemSymbolsCmd(t,
+		map[string]string{"TRACEFALL_VOLATILITY_PYTHON": py},
+		"fetch", "--out", t.TempDir(), "--symbol-server", srv.URL, img,
+	)
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1 on cross-host redirect; stdout = %s stderr = %s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "cross-host redirect") {
+		t.Errorf("expected cross-host redirect refusal in output: %s", stdout)
+	}
+}
+
+func TestMemorySymbolsFetch_NoKernelPDBReturnsExit4(t *testing.T) {
+	img := writeMemSymbolsImage(t, make([]byte, 0x4000))
+	code, stdout, stderr := runMemSymbolsCmd(t, nil, "fetch", "--out", t.TempDir(), "--symbol-server", "http://127.0.0.1:9", img)
+	if code != 4 {
+		t.Fatalf("exit = %d, want 4 when no kernel PDB exists; stdout = %s stderr = %s", code, stdout, stderr)
+	}
+	var doc fetchOutput
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+	}
+	if len(doc.Results) != 0 {
+		t.Errorf("results = %+v, want empty", doc.Results)
 	}
 }
