@@ -528,6 +528,12 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 	// ---- import (every discovered collection in the batch)
 	filesFailedByCat := map[string]int{}
 	for i, colID := range discovered {
+		// Large memory images finish hashing/catalog commit asynchronously
+		// after DiscoverEvidenceFromPath returns. Wait for that scan/commit to
+		// finish before attempting to reconcile or import the collection.
+		if st := svc.waitForMemoryScanCommit(job.ID, colID, cancelled); st != nil {
+			return st
+		}
 		// Repair a committed source even if no IDs remain, or cancellation was
 		// requested after admission. Never leave counts/analysis stale on resume.
 		if err := svc.store.ReconcileCollectionImports(job.CaseID, colID); err != nil {
@@ -685,6 +691,45 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 	res.ReportZipPath = "/api/cases/" + job.CaseID + "/report.zip"
 	res.ReportPDFPath = "/api/cases/" + job.CaseID + "/report.pdf"
 	return nil
+}
+
+// waitForMemoryScanCommit waits for an in-process asynchronous memory-image
+// coverage/hashing scan (commitMemoryCatalogLater) to finish committing the
+// collection row in SQLite before the pipeline proceeds to StageImport.
+func (s *Service) waitForMemoryScanCommit(jobID, collectionID string, cancelled func() *pipelineStop) *pipelineStop {
+	p, started := s.MemoryScanProgress(collectionID)
+	if !started {
+		return nil
+	}
+	var doneSince time.Time
+	for {
+		if st := cancelled(); st != nil {
+			return st
+		}
+		if p.Error != "" {
+			return &pipelineStop{model.JobFailed, p.Error}
+		}
+		if p.Done {
+			if _, err := s.store.GetCollection(collectionID); err == nil {
+				return nil
+			}
+			if doneSince.IsZero() {
+				doneSince = time.Now()
+			} else if time.Since(doneSince) > 10*time.Second {
+				// Re-check once more in case commitMemoryCatalogLater recorded a failure.
+				if latest, ok := s.MemoryScanProgress(collectionID); ok && latest.Error != "" {
+					return &pipelineStop{model.JobFailed, latest.Error}
+				}
+				return &pipelineStop{model.JobFailed, "memory image discovery did not commit its collection"}
+			}
+		}
+		time.Sleep(250 * time.Millisecond)
+		var ok bool
+		p, ok = s.MemoryScanProgress(collectionID)
+		if !ok {
+			return nil
+		}
+	}
 }
 
 // discoverUploadSession verifies an uploaded file against the digest the
