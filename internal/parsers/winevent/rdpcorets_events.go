@@ -23,12 +23,12 @@ const (
 
 // IDs that no other mapper in this package claims. They are reserved for this
 // provider/channel even when the gate fails, so an unrelated provider using
-// the same number is never reinterpreted. 100, 102, 104, 107 and 142 are NOT
-// in this set: they are also Task Scheduler and Eventlog IDs and must fall
-// through to those mappers.
+// the same number is never reinterpreted. 100, 102, 104, 107, 142 and 169 are
+// NOT in this set: they are also Task Scheduler, Eventlog and WinRM IDs and
+// must fall through to those mappers.
 func rdpCoreTSReserved(id int) bool {
 	switch id {
-	case 33, 65, 66, 71, 98, 101, 103, 131, 135, 143, 144, 145, 162, 163, 168, 169, 226:
+	case 33, 65, 66, 71, 98, 101, 103, 131, 135, 143, 144, 145, 162, 163, 168, 226:
 		return true
 	}
 	return false

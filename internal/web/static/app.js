@@ -1166,6 +1166,12 @@ const EVENT_CATEGORIES = {
   token_right_adjusted: "other",
   process_exit: "other",
   powershell_pipeline_error: "other",
+  // Windows Server 2016-2025 extended operational & AD/DC audit channels.
+  winrm_session: "authentication",
+  firewall_change: "system",
+  bits_transfer: "network",
+  directory_service_access: "account",
+  directory_service_modify: "account",
   session_end: "authentication",
   system_boot: "other",
   // An su attempt is a change of account, so it is an authentication event.

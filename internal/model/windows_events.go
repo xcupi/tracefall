@@ -42,6 +42,17 @@ const (
 	// client writes what it did, not what the server accepted, so this is
 	// never authentication success, connectivity success, logon, or logoff.
 	EventRDPClientActivity = "rdp_client_activity"
+
+	// Windows Server 2016-2025 extended operational & AD/DC audit records.
+	// WinRM Operational (6/91/169): WSMan session/shell creation and user auth.
+	EventWinRMSession = "winrm_session"
+	// Windows Firewall With Advanced Security (2004/2005/2006/2033): firewall rule changes.
+	EventFirewallChange = "firewall_change"
+	// BITS Client Operational (3/4/59/60): background transfer job lifecycle.
+	EventBITSTransfer = "bits_transfer"
+	// Active Directory / Security 4662 (object access) and 5136 (object modified).
+	EventDirectoryServiceAccess = "directory_service_access"
+	EventDirectoryServiceModify = "directory_service_modify"
 )
 
 // windowsIdentityExtras returns the Extra keys that distinguish two records of
@@ -72,6 +83,26 @@ func windowsIdentityExtras(e Event) []string {
 		// Service Control Manager 7031/7024 only; 7036/7040 keep their identity.
 		if e.EventID == 7031 || e.EventID == 7024 {
 			return []string{"action", "service_name", "termination_count", "corrective_action_delay_ms", "recovery_action_code", "recovery_action", "service_error_ref"}
+		}
+	case EventWinRMSession:
+		return []string{"action", "direction", "connection", "remote_host", "resource_uri", "shell_id", "auth_mechanism"}
+	case EventFirewallChange:
+		return []string{"action", "rule_id", "rule_name", "direction", "firewall_action", "local_ports", "remote_ports", "protocol", "modifying_application"}
+	case EventBITSTransfer:
+		return []string{"action", "job_id", "transfer_id", "job_title", "remote_url", "local_path"}
+	case EventDirectoryServiceAccess:
+		return []string{"object_server", "object_type", "object_name", "operation_type", "access_mask", "properties"}
+	case EventDirectoryServiceModify:
+		return []string{"object_dn", "object_guid", "object_class", "attribute_name", "attribute_value", "operation_type", "op_correlation_id"}
+	case EventNTLMAuth:
+		// NTLM Operational 8001-8004 only; historical Security 4776 keeps its identity.
+		if e.EventID >= 8001 && e.EventID <= 8004 {
+			return []string{"action", "target_name", "workstation_name", "schannel_name", "schannel_type", "mechanism_oid"}
+		}
+	case EventLogonSuccess, EventLogonFailure:
+		// OpenSSH/Operational Event ID 4 only; historical Security 4624/4625 keep their identity.
+		if e.Extra["auth_package"] == "OpenSSH" {
+			return []string{"auth_package", "auth_method", "source_port"}
 		}
 	}
 	return nil

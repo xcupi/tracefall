@@ -82,7 +82,8 @@ func (e Event) ComputeDedupHash() string {
 			parts = append(parts, e.Extra[key])
 		}
 		// Record-kind specific identity for event types added after the
-		// historical hash was fixed (see windowsIdentityExtras).
+		// historical hash was fixed (including G02 and Windows Server 2016-2025
+		// extended EVTX channels; see windowsIdentityExtras).
 		for _, key := range windowsIdentityExtras(e) {
 			parts = append(parts, e.Extra[key])
 		}
