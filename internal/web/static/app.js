@@ -3903,7 +3903,11 @@ function applyLLMProviderPreset(presetSelect, baseInput, modelInput) {
   }
   if (presetModel) {
     modelInput.placeholder = presetModel;
-    if (presetBase && !modelInput.value.trim()) {
+    const currentModel = modelInput.value.trim();
+    const isPresetDefault = Array.from(presetSelect.options || []).some(
+      (o) => (o.getAttribute("data-base-url") || "").trim() && (o.getAttribute("data-model-placeholder") || "").trim() === currentModel
+    );
+    if (presetBase && (!currentModel || isPresetDefault)) {
       modelInput.value = presetModel;
     }
   }
@@ -4118,7 +4122,7 @@ async function renderCaseList() {
     <div class="panel">
       <div class="row between">
         <h2>Cases</h2>
-        <div class="row">
+        <div id="case-selection-controls" class="row hidden">
           <button type="button" class="secondary small" id="case-select-all-btn">Select All</button>
           <button type="button" class="secondary small" id="case-clear-btn">Clear Selection</button>
         </div>
@@ -4154,10 +4158,13 @@ async function renderCaseList() {
   try {
     const cases = await api("/cases");
     const list = document.getElementById("case-list");
+    const selControls = document.getElementById("case-selection-controls");
     if (cases.length === 0) {
+      if (selControls) selControls.classList.add("hidden");
       list.innerHTML = `<p class="empty">No cases yet. Create one above to get started.</p>`;
       return;
     }
+    if (selControls) selControls.classList.remove("hidden");
     list.innerHTML = cases
       .map(
         (c) => `
@@ -4817,10 +4824,10 @@ async function renderCaseDetail(caseId, tab) {
   app.innerHTML = `
     <div class="app-shell">
       ${renderSidebar(caseId, c, tab)}
-      <main class="app-main" id="app-main">
+      <div class="app-main" id="app-main">
         ${renderCaseHeader(caseId, c, summary, staleAnalysis, invalidated)}
         <div id="tab-content"><p class="empty">Loading...</p></div>
-      </main>
+      </div>
     </div>
   `;
 
@@ -5195,33 +5202,7 @@ function renderOverviewTab(content, caseId) {
         <button id="add-evidence-btn">+ Add Evidence</button>
       </div>
       <div id="tab-lock-banner"></div>
-      <div id="add-evidence-form" class="add-evidence-form hidden">
-        <h3>Upload evidence</h3>
-        <p class="muted small">Upload one or more disk images (raw/DD, E01, VHD, VHDX or VMDK), AD1 logical images, KAPE ZIP collections, or memory images for Volatility analysis. Disk readers support NTFS, FAT/exFAT and ext2/3/4. Formats are checked from their contents, not just their extension. By default, all uploaded evidence files are imported into this case, correlated together, analysed, and packaged into a forensic report automatically. Unsupported files, missing dependencies and parse failures are reported; a successful upload does not mean every artifact was analysed.</p>
-        <div id="upload-dropzone" class="upload-dropzone">
-          <div class="row">
-            <input type="file" id="upload-file" multiple accept=".zip,.ad1,.e01,.dd,.raw,.img,.001,.vhd,.vhdx,.vmdk,.vmem,.mem,.dmp,.dump,.lime,application/zip" />
-            <button id="upload-btn">Upload Evidence</button>
-          </div>
-          <p class="muted small" style="margin:6px 0 0">Drop multiple evidence files here or select them together to correlate them within this case.</p>
-          <div id="upload-selected-files" class="upload-file-list"></div>
-        </div>
-        <label class="small" for="upload-auto-analyze"><input type="checkbox" id="upload-auto-analyze" checked /> Automatically import all supported files, run analysis, and generate forensic report after upload</label>
-        <div id="upload-error"></div>
-        <div id="upload-progress"></div>
-
-        <details style="margin-top:16px">
-          <summary class="muted small" style="cursor:pointer">Advanced: ingest from a local path instead</summary>
-          <p class="muted small">For evidence already on the Tracefall server, enter an allowed directory or image path. VHD/VHDX and VMDK images with companion files should be imported from a directory containing all required files. The server must allow access to that location.</p>
-          <div class="row">
-            <div style="flex:1"><input id="ingest-path" placeholder="/path/to/evidence or /path/to/image.vhdx" /></div>
-            <button id="ingest-btn" class="secondary">Discover</button>
-          </div>
-          <div id="ingest-error"></div>
-          <div id="ingest-progress"></div>
-        </details>
-        ${renderMemoryWatchForm(caseId)}
-      </div>
+      ${renderAddEvidenceForm(caseId, false)}
       <div id="memory-watch-list"></div>
       <div id="collections-list">${renderCollectionsList(caseId, collections)}</div>
     </div>
@@ -5461,9 +5442,9 @@ function renderPager(prefix, p, opts) {
           : `Showing <strong>${fmtCount(p.from)}–${fmtCount(p.to)}</strong> of <strong>${fmtCount(p.total)}</strong> ${esc(noun)}`}
       </div>
       <div class="pager-controls">
-        <label class="pager-size small muted">
+        <label class="pager-size small muted" for="pager-size-${esc(prefix)}">
           <span>Per page</span>
-          <select class="filter-input" data-pager="${esc(prefix)}" data-page-size aria-label="Records per page">
+          <select id="pager-size-${esc(prefix)}" name="pager-size-${esc(prefix)}" class="filter-input" data-pager="${esc(prefix)}" data-page-size aria-label="Records per page">
             ${sizes.map((n) => `<option value="${n}"${n === p.pageSize ? " selected" : ""}>${n}</option>`).join("")}
           </select>
         </label>
@@ -5719,6 +5700,37 @@ function memoryWatchHashLine(w) {
   if (w.expected_sha1) bits.push(`expected SHA-1 ${w.expected_sha1}`);
   if (w.observed_sha256) bits.push(`observed SHA-256 ${w.observed_sha256}`);
   return bits.join(" \u00b7 ");
+}
+
+function renderAddEvidenceForm(caseId, expanded) {
+  return `
+      <div id="add-evidence-form" class="add-evidence-form${expanded ? "" : " hidden"}">
+        <h3>Upload evidence</h3>
+        <p class="muted small">Upload one or more disk images (raw/DD, E01, VHD, VHDX or VMDK), AD1 logical images, KAPE ZIP collections, or memory images for Volatility analysis. Disk readers support NTFS, FAT/exFAT and ext2/3/4. Formats are checked from their contents, not just their extension. By default, all uploaded evidence files are imported into this case, correlated together, analysed, and packaged into a forensic report automatically. Unsupported files, missing dependencies and parse failures are reported; a successful upload does not mean every artifact was analysed.</p>
+        <div id="upload-dropzone" class="upload-dropzone">
+          <div class="upload-dropzone-row">
+            <input type="file" id="upload-file" multiple accept=".zip,.ad1,.e01,.dd,.raw,.img,.001,.vhd,.vhdx,.vmdk,.vmem,.mem,.dmp,.dump,.lime,application/zip" />
+            <button id="upload-btn">Upload Evidence</button>
+          </div>
+          <p class="muted small" style="margin:8px 0 0">Drop multiple evidence files here or select them together to correlate them within this case.</p>
+          <div id="upload-selected-files" class="upload-file-list"></div>
+        </div>
+        <label class="small" for="upload-auto-analyze"><input type="checkbox" id="upload-auto-analyze" checked /> Automatically import all supported files, run analysis, and generate forensic report after upload</label>
+        <div id="upload-error"></div>
+        <div id="upload-progress"></div>
+
+        <details style="margin-top:16px">
+          <summary class="muted small" style="cursor:pointer">Advanced: ingest from a local path instead</summary>
+          <p class="muted small">For evidence already on the Tracefall server, enter an allowed directory or image path. VHD/VHDX and VMDK images with companion files should be imported from a directory containing all required files. The server must allow access to that location.</p>
+          <div class="row">
+            <div style="flex:1"><input id="ingest-path" placeholder="/path/to/evidence or /path/to/image.vhdx" /></div>
+            <button id="ingest-btn" class="secondary">Discover</button>
+          </div>
+          <div id="ingest-error"></div>
+          <div id="ingest-progress"></div>
+        </details>
+        ${renderMemoryWatchForm(caseId)}
+      </div>`;
 }
 
 function renderMemoryWatchForm(caseId) {
@@ -6370,8 +6382,8 @@ async function renderNotesSection(container, caseId, targetType, targetId) {
         .join("") || `<p class="muted small">No notes yet.</p>`}
     </div>
     <div class="row" style="margin-top:6px">
-      <input type="text" class="note-input" placeholder="Add a note..." style="flex:1" />
-      <button type="button" class="secondary small add-note-btn">Add Note</button>
+      <input type="text" class="note-input" name="analyst-note" aria-label="Add analyst note" placeholder="Add a note..." style="flex:1" />
+      <button type="button" class="secondary add-note-btn">Add Note</button>
     </div>
     <div class="note-error"></div>
   `;
@@ -6421,8 +6433,8 @@ async function renderTagsSection(container, caseId, targetType, targetId) {
         .join("")}
     </div>
     <div class="row" style="margin-top:6px">
-      <input type="text" class="tag-input" placeholder="custom tag..." style="flex:1" />
-      <button type="button" class="secondary small add-custom-tag-btn">Add Tag</button>
+      <input type="text" class="tag-input" name="custom-tag" aria-label="Add custom tag" placeholder="custom tag..." style="flex:1" />
+      <button type="button" class="secondary add-custom-tag-btn">Add Tag</button>
     </div>
   `;
   const addTag = async (tag) => {
@@ -6448,15 +6460,17 @@ async function renderTagsSection(container, caseId, targetType, targetId) {
 // obvious" requirement.
 function renderStatusControl(caseId, kind, targetId, current) {
   const statuses = kind === "finding" ? FINDING_STATUSES : INVESTIGATION_STATUSES;
+  const statusId = `assessment-status-${esc(kind)}-${esc(targetId)}`;
+  const noteId = `assessment-note-${esc(kind)}-${esc(targetId)}`;
   const box = h(`
     <div class="analyst-assessment">
       <div class="muted small" style="text-transform:uppercase; letter-spacing:.03em">Analyst Assessment</div>
-      <div class="row" style="margin-top:4px; gap:8px">
-        <select class="filter-input status-select">
+      <div class="analyst-assessment-row">
+        <select id="${statusId}" name="assessment_status" aria-label="Analyst assessment status" class="filter-input status-select">
           ${statuses.map((s) => `<option value="${s}" ${current && current.status === s ? "selected" : ""}>${STATUS_LABELS[s] || s}</option>`).join("")}
         </select>
+        <input id="${noteId}" name="assessment_note" aria-label="Assessment reason" type="text" class="analyst-note-input" placeholder="Reason (optional)" value="${esc((current && current.note) || "")}" />
       </div>
-      <input type="text" class="analyst-note-input small" placeholder="Reason (optional)" value="${esc((current && current.note) || "")}" style="margin-top:6px; width:100%" />
       <div class="analyst-status-saved muted small" style="display:none; margin-top:4px">Saved.</div>
     </div>
   `);
@@ -7289,10 +7303,18 @@ async function renderAuditTab(content, caseId) {
 function wireEvidenceHeader(caseId) {
   const addBtn = document.getElementById("add-evidence-btn");
   const form = document.getElementById("add-evidence-form");
-  addBtn.addEventListener("click", () => {
-    const hidden = form.classList.toggle("hidden");
-    addBtn.textContent = hidden ? "+ Add Evidence" : "Cancel";
-  });
+  if (addBtn && form) {
+    const syncBtn = () => {
+      const hidden = form.classList.contains("hidden");
+      addBtn.textContent = hidden ? "+ Add Evidence" : "Cancel";
+      addBtn.classList.toggle("secondary", !hidden);
+    };
+    syncBtn();
+    addBtn.addEventListener("click", () => {
+      form.classList.toggle("hidden");
+      syncBtn();
+    });
+  }
 
   // A pipeline job outlives the page: if one is queued or running for
   // this case, show it again instead of leaving the analyst guessing.
@@ -8959,12 +8981,14 @@ function renderAnalysisAction(c, summary) {
     const cid = encodeURIComponent(c.id || "");
     return `
       <p class="muted small">Analysis reflects all ${summary.collections} collection(s) currently in this case. Adding or removing evidence will mark this stale.</p>
-      <div class="pipeline-report-actions" style="margin-bottom:10px">
-        <a class="btn-link primary" href="/api/cases/${cid}/report.html" target="_blank" rel="noopener">View / Download HTML</a>
-        <a class="btn-link" href="/api/cases/${cid}/report.zip">Download Verified ZIP Bundle</a>
-        <a class="btn-link" href="/api/cases/${cid}/report.pdf" target="_blank" rel="noopener">Download PDF</a>
+      <div class="analysis-action-bar">
+        <div class="pipeline-report-actions">
+          <a class="btn-link primary" href="/api/cases/${cid}/report.html" target="_blank" rel="noopener">View / Download HTML</a>
+          <a class="btn-link" href="/api/cases/${cid}/report.zip">Download Verified ZIP Bundle</a>
+          <a class="btn-link" href="/api/cases/${cid}/report.pdf" target="_blank" rel="noopener">Download PDF</a>
+        </div>
+        <button id="analyze-btn" class="secondary">Re-run analysis</button>
       </div>
-      <button id="analyze-btn" class="secondary">Re-run analysis</button>
       <div id="analyze-error"></div>`;
   }
   // summary.findings/correlations > 0 while status isn't "analyzed" means
@@ -9291,8 +9315,8 @@ function timelineRow(e) {
   const hasChain = (e.correlations || []).some((c) => c.correlation_type === "activity_chain");
   return `<tr class="timeline-row" data-event="${esc(e.id)}" tabindex="0">
     <td class="mono small nowrap">${eventTimeCell(e)}</td>
-    <td class="small nowrap">${esc(e.artifact_label || e.artifact_type)}</td>
-    <td class="small nowrap">${esc(eventTypeLabel(e.event_type))}${memoryProvenanceBadges(e)}${hasChain ? ' <span class="badge conf chain-badge" title="Part of a reconstructed activity chain">chain</span>' : ""}</td>
+    <td class="small artifact-td">${esc(e.artifact_label || e.artifact_type)}</td>
+    <td class="small event-type-td">${esc(eventTypeLabel(e.event_type))}${memoryProvenanceBadges(e)}${hasChain ? ' <span class="badge conf chain-badge" title="Part of a reconstructed activity chain">chain</span>' : ""}</td>
     <td class="mono small nowrap">${esc(e.host)}</td>
     <td class="mono small nowrap">${esc(e.user)}</td>
     <td class="mono small nowrap">${esc(e.process_name)}</td>
@@ -9387,7 +9411,7 @@ function rowForEvent(e, relatedFindings, relatedCorrs) {
   return `<tr class="timeline-row" data-event="${esc(e.id)}" tabindex="0">
     <td class="mono small nowrap">${eventTimeCell(e)}</td>
     <td class="small nowrap">${categoryBadge(eventCategory(e))}</td>
-    <td class="small nowrap">${esc(eventTypeLabel(e.event_type))}${memoryProvenanceBadges(e)}${hasChain ? ' <span class="badge conf chain-badge" title="Part of a reconstructed activity chain">chain</span>' : ""}</td>
+    <td class="small event-type-td">${esc(eventTypeLabel(e.event_type))}${memoryProvenanceBadges(e)}${hasChain ? ' <span class="badge conf chain-badge" title="Part of a reconstructed activity chain">chain</span>' : ""}</td>
     <td class="mono small nowrap">${esc(e.host)}</td>
     <td class="mono small nowrap">${esc(e.user)}</td>
     <td class="mono small nowrap">${esc(e.process_name)}</td>
@@ -10811,10 +10835,11 @@ function renderInvestigationList(caseId, investigations) {
         (inv) => `
       <a class="investigation-row" href="#/cases/${caseId}/investigations/${esc(inv.investigation_id)}">
         <div class="row between">
-          <div>
+          <div class="inv-row-head">
             <span>${SEVERITY_EMOJI[inv.severity] || ""}</span>
-            ${severityBadge(inv.severity)} ${confBadge(inv.confidence)}
-            <strong style="margin-left:6px">${esc(inv.title)}</strong>
+            ${severityBadge(inv.severity)}
+            ${confBadge(inv.confidence)}
+            <strong>${esc(inv.title)}</strong>
           </div>
           <span class="muted small mono">score ${inv.risk_score}</span>
         </div>
@@ -11160,7 +11185,10 @@ async function renderCorrelationsTab(content, caseId) {
     api(`/cases/${caseId}/findings`).catch(() => []),
   ]);
   if (corrs.length === 0) {
-    content.innerHTML = `<p class="empty">No correlations yet. Run analysis first.</p>`;
+    const analyzed = overviewData && overviewData.c && (overviewData.c.status === "analyzed" || overviewData.c.analyzed_at);
+    content.innerHTML = analyzed
+      ? `<p class="empty">No cross-event correlations matched in this analysis.</p>`
+      : `<p class="empty">No correlations yet. Run analysis first.</p>`;
     return;
   }
   const eventsById = await fetchEventsById(caseId, corrs.flatMap((c) => c.event_ids || []))
@@ -11481,20 +11509,45 @@ async function toggleChainNodeDetail(caseId, node, eventId) {
 
 async function renderEvidenceTab(content, caseId, collections) {
   if (collections.length === 0) {
-    content.innerHTML = `<p class="empty">No evidence collections yet. Click "+ Add Evidence" above.</p>`;
+    content.innerHTML = `
+      <div class="panel">
+        <div class="row between">
+          <h2>Evidence</h2>
+          <button type="button" id="add-evidence-btn" class="secondary">Cancel</button>
+        </div>
+        <div id="tab-lock-banner"></div>
+        <p class="empty" style="padding:8px 0 4px">No evidence collections yet. Upload evidence files below, ingest from a local path, or watch a memory acquisition.</p>
+        ${renderAddEvidenceForm(caseId, true)}
+        <div id="memory-watch-list"></div>
+      </div>
+    `;
+    wireEvidenceHeader(caseId);
+    const watchListEl = document.getElementById("memory-watch-list");
+    wireMemoryWatch(caseId, watchListEl);
+    wireMemoryWatchForm(caseId, document.getElementById("memory-watch-panel"), watchListEl);
+    applyTabLifecycleLocks();
     return;
   }
   content.innerHTML = `
-    <div class="row between">
+    <div class="row between" style="margin-bottom:8px">
       <h2>Evidence</h2>
       <div class="row">
+        <button type="button" id="add-evidence-btn">+ Add Evidence</button>
         <button type="button" class="secondary small" id="evidence-select-all-btn">Select shown</button>
         <button type="button" class="secondary small" id="evidence-clear-btn">Clear</button>
       </div>
     </div>
+    <div id="tab-lock-banner"></div>
+    ${renderAddEvidenceForm(caseId, false)}
+    <div id="memory-watch-list"></div>
     <div id="evidence-bulk-bar" class="bulk-bar-host"></div>
     <div id="evidence-collections-detail"></div>
   `;
+  wireEvidenceHeader(caseId);
+  const watchListEl = document.getElementById("memory-watch-list");
+  wireMemoryWatch(caseId, watchListEl);
+  wireMemoryWatchForm(caseId, document.getElementById("memory-watch-panel"), watchListEl);
+  applyTabLifecycleLocks();
   const container = document.getElementById("evidence-collections-detail");
   for (const [i, col] of collections.entries()) {
     const card = h(`<div class="finding-card" style="cursor:default" data-collection="${esc(col.collection_id)}"><p class="empty">Loading files...</p></div>`);

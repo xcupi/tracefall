@@ -117,7 +117,9 @@ const reportHTML = `{{define "observation"}}
   .finding { border: 1px solid var(--line); padding: 4px 16px 10px; margin: 16px 0; }
   .finding h3 { margin-top: 12px; }
   .overview-chart { margin: 14px 0 18px; break-inside: avoid; }
-  .overview-chart svg { width: 100%; max-width: 880px; height: auto; display: block; }
+  .overview-chart svg { width: 100%; height: auto; display: block; }
+  table.summary-counts th, table.summary-counts td { text-align: center; width: 25%; }
+  table.summary-counts td { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
   ul { margin: 4px 0 8px 20px; padding: 0; }
   nav ol { margin: 6px 0 0 20px; padding: 0; }
   footer { margin-top: 40px; border-top: 1px solid var(--line); padding-top: 10px; color: var(--muted); font-size: 12px; }
@@ -173,9 +175,9 @@ const reportHTML = `{{define "observation"}}
   <strong>{{.Summary.Investigations}}</strong> grouped investigation(s), mapped to
   <strong>{{.Summary.Techniques}}</strong> MITRE ATT&amp;CK technique(s).
 </p>
-<table>
-  <tr>{{range .Summary.Severity}}<th class="num">{{.Name}}</th>{{end}}</tr>
-  <tr>{{range .Summary.Severity}}<td class="num">{{.N}}</td>{{end}}</tr>
+<table class="summary-counts">
+  <tr>{{range .Summary.Severity}}<th>{{.Name}}</th>{{end}}</tr>
+  <tr>{{range .Summary.Severity}}<td>{{.N}}</td>{{end}}</tr>
 </table>
 {{with overviewSVG .}}<figure class="overview-chart">{{.}}</figure>{{end}}
 {{if .Investigations}}
@@ -183,7 +185,7 @@ const reportHTML = `{{define "observation"}}
 <table>
   <tr><th>Investigation</th><th>Severity</th><th>Confidence</th><th class="num">Score</th><th>Period (UTC)</th></tr>
   {{range .Investigations}}
-  <tr><td>{{.Title}}</td><td><span class="badge {{sev .Severity}}">{{.Severity}}</span></td><td>{{.Confidence}}</td><td class="num">{{.Score}}</td><td class="mono nowrap">{{.Start}}<br>{{.End}}</td></tr>
+  <tr><td>{{.Title}}</td><td><span class="badge {{sev .Severity}}">{{.Severity}}</span></td><td>{{.Confidence}}</td><td class="num">{{.Score}}</td><td class="mono nowrap">{{if or .Start .End}}{{.Start}}{{if .End}}<br>{{.End}}{{end}}{{else}}<span class="muted">&mdash;</span>{{end}}</td></tr>
   {{end}}
 </table>
 {{else}}
@@ -194,7 +196,7 @@ const reportHTML = `{{define "observation"}}
 <p class="small muted">Digests are those recorded when the evidence was ingested. "Integrity" is the outcome of the most recent re-verification.</p>
 {{range .Evidence}}
 <table>
-  <tr><th colspan="2">{{.Label}} &mdash; {{.OriginalName}}</th></tr>
+  <tr><th colspan="2">{{.Label}}{{if .OriginalName}} &mdash; {{.OriginalName}}{{end}}</th></tr>
   <tr><th>Source type</th><td>{{.SourceType}}</td></tr>
   <tr><th>Digest scope</th><td>{{.HashKind}}</td></tr>
   <tr><th>SHA-256</th><td class="mono">{{.SHA256}}</td></tr>
