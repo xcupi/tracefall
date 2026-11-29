@@ -858,6 +858,19 @@ func TestUACBypassRegistryRule(t *testing.T) {
 			RegistryPath: `HKLM\SOFTWARE\Classes\exefile\Shell\Open\command`,
 			FilePath:     `"%1" %*`,
 		},
+		// Negative: stock Windows 10/11 UsrClass.dat wsreset DelegateExecute COM CLSID must NOT trigger
+		{
+			ID: "uac-neg-wsreset-stock", CaseID: "c1", Host: "WKSTN-01", Timestamp: base.Add(4 * time.Minute),
+			EventType: model.EventRegistryPersistence, ArtifactType: model.ArtifactRegistryHive,
+			RegistryPath: `HKCU\Software\Classes\AppX82a6gwre4fdg3bt635tn5ctqjf8msdd2\Shell\open\command\DelegateExecute`,
+			FilePath:     `{4ED3A719-CEA8-4BD9-910D-E252F997AFC2}`,
+			Extra: map[string]string{
+				"registry_persistence_type": "uac_bypass",
+				"registry_key":              `HKCU\Software\Classes\AppX82a6gwre4fdg3bt635tn5ctqjf8msdd2\Shell\open\command`,
+				"registry_value_name":       "DelegateExecute",
+				"registry_value_data":       `{4ED3A719-CEA8-4BD9-910D-E252F997AFC2}`,
+			},
+		},
 	}
 
 	got := r.Evaluate(events)
@@ -1000,6 +1013,31 @@ func TestDCSyncReplicationAbuseRule(t *testing.T) {
 			t.Fatalf("expected Zerologon-linked DCSync finding with both events, got %+v", got)
 		}
 	})
+
+	t.Run("exempts routine machine Get-Changes replication and distant 4742 rotations", func(t *testing.T) {
+		events := []model.Event{
+			{
+				ID: "rot-4742", CaseID: "c1", Host: "DC01", User: "ANONYMOUS LOGON", Timestamp: base,
+				EventType: model.EventAccountChange, ArtifactType: model.ArtifactWindowsEventLog, EventID: 4742,
+				Extra: map[string]string{"action": "computer_modified", "object_name": "DC01$"},
+			},
+			// Routine Get-Changes (1131f6aa) by DC01$ right after rotation -> must NOT trigger
+			{
+				ID: "routine-aa", CaseID: "c1", Host: "DC01", User: "DC01$", Timestamp: base.Add(time.Minute),
+				EventType: model.EventDirectoryServiceAccess, ArtifactType: model.ArtifactWindowsEventLog, EventID: 4662,
+				Extra: map[string]string{"properties": "{1131f6aa-9c07-11d1-f79f-00c04fc2dcd2}"},
+			},
+			// Get-Changes-All (1131f6ad) by DC01$ 3 hours later -> outside 10m window, must NOT trigger
+			{
+				ID: "distant-ad", CaseID: "c1", Host: "DC01", User: "DC01$", Timestamp: base.Add(3 * time.Hour),
+				EventType: model.EventDirectoryServiceAccess, ArtifactType: model.ArtifactWindowsEventLog, EventID: 4662,
+				Extra: map[string]string{"properties": "{1131f6ad-9c07-11d1-f79f-00c04fc2dcd2}"},
+			},
+		}
+		if got := r.Evaluate(events); len(got) != 0 {
+			t.Fatalf("expected 0 findings on routine DC replication/distant rotation, got %+v", got)
+		}
+	})
 }
 
 func TestZerologonNetlogonAbuseRule(t *testing.T) {
@@ -1052,6 +1090,29 @@ func TestZerologonNetlogonAbuseRule(t *testing.T) {
 			t.Errorf("severity = %s, want high: %+v", f.Severity, f)
 		}
 	}
+
+	t.Run("isolated routine 30-day ANONYMOUS 4742 rotation does not alert; remote NTLM 4624 corroborates", func(t *testing.T) {
+		routineOnly := []model.Event{
+			{
+				ID: "rot-1", CaseID: "c2", Host: "DC01", User: "ANONYMOUS LOGON", Timestamp: base,
+				EventType: model.EventAccountChange, ArtifactType: model.ArtifactWindowsEventLog, EventID: 4742,
+				Extra: map[string]string{"action": "computer_modified", "object_name": "DC01$", "password_last_set": "5/13/2024 8:36:49 PM"},
+			},
+		}
+		if f := r.Evaluate(routineOnly); len(f) != 0 {
+			t.Fatalf("isolated routine 4742 unexpectedly triggered: %+v", f)
+		}
+
+		corroborated := append(routineOnly, model.Event{
+			ID: "ntlm-1", CaseID: "c2", Host: "DC01", User: "DC01$", NetworkSource: "192.0.2.50", Timestamp: base.Add(2 * time.Second),
+			EventType: model.EventLogonSuccess, ArtifactType: model.ArtifactWindowsEventLog, EventID: 4624,
+			Extra: map[string]string{"auth_package": "NTLM"},
+		})
+		f := r.Evaluate(corroborated)
+		if len(f) != 1 || f[0].Severity != model.SeverityHigh || f[0].Confidence != model.ConfidenceHigh {
+			t.Fatalf("corroborated 4742 + remote NTLM 4624 got %+v, want 1 HIGH/HIGH finding", f)
+		}
+	})
 }
 
 func TestBITSSuspiciousDownloadRule(t *testing.T) {
@@ -1096,6 +1157,11 @@ func TestBITSSuspiciousDownloadRule(t *testing.T) {
 			ID: "b-neg-msedge", CaseID: "c1", Host: "WKSTN-01", Timestamp: base.Add(5 * time.Minute),
 			EventType: model.EventBITSTransfer, EventID: 59,
 			Extra: map[string]string{"remote_url": "https://msedge.b.tlu.dl.delivery.mp.microsoft.com/edge.cab"},
+		},
+		{
+			ID: "b-neg-onedrive-sfx", CaseID: "c1", Host: "WKSTN-01", Timestamp: base.Add(6 * time.Minute),
+			EventType: model.EventBITSTransfer, EventID: 59,
+			Extra: map[string]string{"remote_url": "https://oneclient.sfx.ms/Win/Installers/24.201.1006.0005/amd64/OneDriveSetup.exe"},
 		},
 	}
 
