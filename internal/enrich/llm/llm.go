@@ -110,7 +110,7 @@ func New(baseURL, key, model string) *Client {
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = DefaultBaseURL
 	}
-	c := &Client{BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), Key: strings.TrimSpace(key), Model: strings.TrimSpace(model), MaxTokens: 2048}
+	c := &Client{BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), Key: strings.TrimSpace(key), Model: strings.TrimSpace(model), MaxTokens: 8192}
 	c.HTTP = &http.Client{
 		Timeout: 3 * time.Minute,
 		// A redirect would carry the key and the text to another host.
