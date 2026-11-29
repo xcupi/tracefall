@@ -307,6 +307,110 @@ func TestMemory_SniffRecognisesKnownMagicAndMemoryExtensions(t *testing.T) {
 	}
 }
 
+func TestMemory_SniffRawBinThresholdAndMagicExclusions(t *testing.T) {
+	dir := t.TempDir()
+	mkSized := func(name string, head []byte, size int64) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(head) > 0 {
+			if _, err := f.Write(head); err != nil {
+				f.Close()
+				t.Fatal(err)
+			}
+		}
+		if err := f.Truncate(size); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	elfCore := make([]byte, 20)
+	copy(elfCore, "\x7fELF")
+	elfCore[16] = 4 // ET_CORE
+
+	elfExec := make([]byte, 20)
+	copy(elfExec, "\x7fELF")
+	elfExec[16] = 2 // ET_EXEC
+
+	const fullSize = minRawBinMemoryBytes
+	cases := []struct {
+		name string
+		head []byte
+		size int64
+		want bool
+	}{
+		// Large raw .bin dumps (FTK Imager / DumpIt / Belkasoft) without container/PE magic -> true
+		{"ram-zeros.bin", []byte{0, 0, 0, 0, 0, 0, 0, 0}, fullSize, true},
+		{"RAM-UPPER.BIN", []byte{0xeb, 0x3c, 0x90, 0x00, 0x11, 0x22, 0x33, 0x44}, fullSize + 4096, true},
+		// Explicit memory headers remain accepted even on small .bin files
+		{"pagedu64.bin", []byte("PAGEDU64"), 4096, true},
+		{"pagedump.bin", []byte("PAGEDUMP"), 4096, true},
+		{"lime.bin", []byte("EMiL\x01\x00\x00\x00"), 4096, true},
+		{"elfcore.bin", elfCore, 4096, true},
+		// Small .bin files without explicit memory magic must NEVER be classified as RAM dumps
+		{"firmware-4k.bin", []byte{0, 0, 0, 0, 0, 0, 0, 0}, 4096, false},
+		{"just-under-threshold.bin", []byte{0, 0, 0, 0, 0, 0, 0, 0}, fullSize - 1, false},
+		// Large .bin files with known non-memory container/binary magics must be rejected
+		{"pe.bin", []byte("MZ\x90\x00"), fullSize, false},
+		{"zip.bin", []byte("PK\x03\x04"), fullSize, false},
+		{"sqlite.bin", []byte("SQLite format 3\x00"), fullSize, false},
+		{"elf-exec.bin", elfExec, fullSize, false},
+		{"sevenz.bin", []byte("7z\xbc\xaf\x27\x1c"), fullSize, false},
+		{"gzip.bin", []byte("\x1f\x8b\x08\x00"), fullSize, false},
+		{"evtx.bin", []byte("ElfFile\x00"), fullSize, false},
+		{"hive.bin", []byte("regf"), fullSize, false},
+		{"ad1.bin", []byte("ADSEGMENTEDFILE\x00"), fullSize, false},
+		{"vhdx.bin", []byte("vhdxfile"), fullSize, false},
+		{"vmdk.bin", []byte("KDMV"), fullSize, false},
+		{"pdf.bin", []byte("%PDF-1.7"), fullSize, false},
+		{"minidump.bin", []byte("MDMP"), fullSize, false},
+	}
+
+	for _, tc := range cases {
+		p := mkSized(tc.name, tc.head, tc.size)
+		if got := sniffMemoryImage(p, tc.name); got != tc.want {
+			t.Errorf("%s (size=%d): sniffMemoryImage = %v, want %v", tc.name, tc.size, got, tc.want)
+		}
+	}
+}
+
+func TestMemory_DiscoverRawBinFromPath(t *testing.T) {
+	waitForMemoryScanGrace(t, 60*time.Second)
+	svc := newTestService(t)
+	c, err := svc.CreateCase("raw bin memory", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "memdump.bin")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(minRawBinMemoryBytes); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := svc.DiscoverEvidenceFromPath(c.ID, p)
+	if err != nil {
+		t.Fatalf("DiscoverEvidenceFromPath(memdump.bin): %v", err)
+	}
+	if res.Collection.SourceType != model.SourceTypeMemoryImage {
+		t.Fatalf("SourceType = %q, want %q", res.Collection.SourceType, model.SourceTypeMemoryImage)
+	}
+}
+
 func TestMemory_PipelineIngestsAnImageEndToEnd(t *testing.T) {
 	svc, c, img := memFixture(t, memDoc(), "host.vmem")
 	svc.pipe.poll = 10 * time.Millisecond

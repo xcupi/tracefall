@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/md5"
 	"crypto/sha1"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -129,13 +130,127 @@ func TestOpen_EmptyImageEnumeratesZeroEntries(t *testing.T) {
 func TestOpen_UnsupportedVersionIsRejected(t *testing.T) {
 	dir := t.TempDir()
 	img := build(t, `C:\Data`, []ad1gen.File{{Path: "a.txt", Data: []byte("x")}}, 0)
-	// Patch the version field (offset 512 + 16) from 4 to 3.
-	broken := append([]byte(nil), img...)
-	broken[512+16] = 3
-	p := writeTemp(t, dir, "v3.ad1", broken)
-	_, err := ad1.Open([]string{p}, ad1.DefaultLimits)
-	if !errors.Is(err, ad1.ErrUnsupportedVersion) {
-		t.Fatalf("Open v3 image: got %v, want ad1.ErrUnsupportedVersion", err)
+	for _, ver := range []uint32{0, 2, 5} {
+		broken := append([]byte(nil), img...)
+		binary.LittleEndian.PutUint32(broken[512+16:512+20], ver)
+		p := writeTemp(t, dir, "v"+strconv.FormatUint(uint64(ver), 10)+".ad1", broken)
+		_, err := ad1.Open([]string{p}, ad1.DefaultLimits)
+		if !errors.Is(err, ad1.ErrUnsupportedVersion) {
+			t.Fatalf("Open v%d image: got %v, want ad1.ErrUnsupportedVersion", ver, err)
+		}
+	}
+}
+
+func TestOpen_Version3IsSupported(t *testing.T) {
+	dir := t.TempDir()
+	rootName := `C:\Evidence\Triage`
+	fileA := []byte("ad1 v3 root level file")
+	fileB := []byte(strings.Repeat("ad1 v3 multi-chunk payload content. ", 120))
+	sum5 := md5.Sum(fileA)
+	sum1 := sha1.Sum(fileA)
+	mod := time.Date(2025, 11, 20, 14, 30, 0, 0, time.UTC)
+
+	files := []ad1gen.File{
+		{
+			Path:     "readme.txt",
+			Data:     fileA,
+			MD5:      hex.EncodeToString(sum5[:]),
+			SHA1:     hex.EncodeToString(sum1[:]),
+			Modified: mod,
+		},
+		{
+			Path: "Windows/System32/config/sample.dat",
+			Data: fileB,
+		},
+	}
+
+	img, err := ad1gen.BuildVersion(3, rootName, files, 64)
+	if err != nil {
+		t.Fatalf("ad1gen.BuildVersion(3): %v", err)
+	}
+
+	// Verify the on-disk v3 layout directly: version == 3 and the root name
+	// begins immediately at logical header offset 48 (file offset 512 + 48).
+	if gotVer := binary.LittleEndian.Uint32(img[512+16 : 512+20]); gotVer != 3 {
+		t.Fatalf("header version = %d, want 3", gotVer)
+	}
+	if gotName := string(img[512+48 : 512+48+len(rootName)]); gotName != rootName {
+		t.Fatalf("v3 header name at offset 48 = %q, want %q", gotName, rootName)
+	}
+	// Also verify a single-entry v3 image has 48 + nameLen == firstFileOffset.
+	singleImg, err := ad1gen.BuildVersion(3, rootName, []ad1gen.File{{Path: "only.txt", Data: []byte("ok")}}, 0)
+	if err != nil {
+		t.Fatalf("ad1gen.BuildVersion(3) single: %v", err)
+	}
+	firstOff := binary.LittleEndian.Uint64(singleImg[512+36 : 512+44])
+	if firstOff != uint64(ad1.LogicalImageV3FixedSize+len(rootName)) {
+		t.Fatalf("v3 single-entry firstFileOffset = %d, want %d (48 + nameLen)", firstOff, ad1.LogicalImageV3FixedSize+len(rootName))
+	}
+
+	p := writeTemp(t, dir, "legacy-v3.ad1", img)
+	c, err := ad1.Open([]string{p}, ad1.DefaultLimits)
+	if err != nil {
+		t.Fatalf("Open v3 image: %v", err)
+	}
+	defer c.Close()
+
+	if c.RootName() != rootName {
+		t.Errorf("RootName = %q, want %q", c.RootName(), rootName)
+	}
+
+	entries := map[string]ad1.Entry{}
+	if err := c.Walk(func(e ad1.Entry) error { entries[e.Path] = e; return nil }); err != nil {
+		t.Fatalf("Walk v3 image: %v", err)
+	}
+
+	for _, wantDir := range []string{"Windows", "Windows/System32", "Windows/System32/config"} {
+		e, ok := entries[wantDir]
+		if !ok || !e.IsDir {
+			t.Errorf("expected directory %q in v3 image, got %+v (ok=%v)", wantDir, e, ok)
+		}
+	}
+
+	readme, ok := entries["readme.txt"]
+	if !ok || readme.IsDir {
+		t.Fatalf("readme.txt missing or dir: %+v (ok=%v)", readme, ok)
+	}
+	if readme.SizeBytes != int64(len(fileA)) {
+		t.Errorf("readme.txt size = %d, want %d", readme.SizeBytes, len(fileA))
+	}
+	if readme.MD5 != hex.EncodeToString(sum5[:]) || readme.SHA1 != hex.EncodeToString(sum1[:]) {
+		t.Errorf("readme.txt hashes = (%q, %q), want (%q, %q)", readme.MD5, readme.SHA1, hex.EncodeToString(sum5[:]), hex.EncodeToString(sum1[:]))
+	}
+	if !readme.ModifiedAt.Equal(mod) {
+		t.Errorf("readme.txt ModifiedAt = %v, want %v", readme.ModifiedAt, mod)
+	}
+
+	var buf bytes.Buffer
+	n, err := c.Extract(readme, &buf)
+	if err != nil {
+		t.Fatalf("Extract readme.txt: %v", err)
+	}
+	if n != int64(len(fileA)) || !bytes.Equal(buf.Bytes(), fileA) {
+		t.Errorf("Extract readme.txt mismatch: got %q (%d bytes)", buf.String(), n)
+	}
+
+	nested, ok := entries["Windows/System32/config/sample.dat"]
+	if !ok || nested.IsDir {
+		t.Fatalf("nested file missing; have: %v", keysOf(entries))
+	}
+	prefix, err := c.ExtractPrefix(nested, 16)
+	if err != nil {
+		t.Fatalf("ExtractPrefix nested: %v", err)
+	}
+	if !bytes.Equal(prefix, fileB[:16]) {
+		t.Errorf("ExtractPrefix nested = %q, want %q", prefix, fileB[:16])
+	}
+	buf.Reset()
+	n, err = c.Extract(nested, &buf)
+	if err != nil {
+		t.Fatalf("Extract nested: %v", err)
+	}
+	if n != int64(len(fileB)) || !bytes.Equal(buf.Bytes(), fileB) {
+		t.Errorf("Extract nested mismatch: got %d bytes, want %d", n, len(fileB))
 	}
 }
 

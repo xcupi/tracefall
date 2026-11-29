@@ -716,3 +716,40 @@ func TestAD1_ServiceLevel_NonexistentPathIsNotMisclassified(t *testing.T) {
 		t.Error("nonexistent path incorrectly classified as an encrypted AD1")
 	}
 }
+
+func TestAD1_Version3DiscoverAndImport(t *testing.T) {
+	svc := newTestService(t)
+	c, err := svc.CreateCase("ad1-v3", "")
+	if err != nil {
+		t.Fatalf("creating case: %v", err)
+	}
+	img, err := ad1gen.BuildVersion(3, `C:\Evidence`, []ad1gen.File{
+		{Path: "EvtxECmd/v3_EvtxECmd_Output.csv", Data: []byte(bruteForceCSV)},
+	}, 0)
+	if err != nil {
+		t.Fatalf("ad1gen.BuildVersion(3): %v", err)
+	}
+	p := filepath.Join(t.TempDir(), "legacy_v3.ad1")
+	if err := os.WriteFile(p, img, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	disc, err := svc.DiscoverEvidenceFromPath(c.ID, p)
+	if err != nil {
+		t.Fatalf("DiscoverEvidenceFromPath(v3): %v", err)
+	}
+	if disc.Collection.SourceType != model.SourceTypeAD1 || disc.SupportedCount != 1 {
+		t.Fatalf("discover = %+v", disc)
+	}
+	ids, err := svc.EvidenceFileIDs(c.ID, disc.Collection.ID, EvidenceFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	imp, err := svc.ImportEvidence(c.ID, disc.Collection.ID, ids)
+	if err != nil {
+		t.Fatalf("ImportEvidence(v3): %v", err)
+	}
+	if len(imp.Imported) != 1 || imp.EventCount != 5 {
+		t.Fatalf("import = imported %d events %d errors %v", len(imp.Imported), imp.EventCount, imp.Errors)
+	}
+}

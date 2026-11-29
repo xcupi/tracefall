@@ -3,6 +3,7 @@ package detect
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"tracefall/internal/cmdsem"
@@ -53,7 +54,23 @@ var defenderDisableTogglePaths = map[string]string{
 }
 
 func (r defenderTamperingRule) Evaluate(events []model.Event) []model.Finding {
+	type defender5007Key struct {
+		caseID     string
+		host       string
+		kind       string
+		normTarget string
+	}
+	type defender5007Entry struct {
+		ev     model.Event
+		target string
+		newVal string
+		sev    string
+		conf   string
+	}
+
 	var out []model.Finding
+	groups := map[defender5007Key][]defender5007Entry{}
+
 	for _, e := range byType(events, model.EventAntimalwareConfigChange) {
 		if e.ArtifactType != "" && e.ArtifactType != model.ArtifactWindowsEventLog {
 			continue
@@ -89,20 +106,126 @@ func (r defenderTamperingRule) Evaluate(events []model.Event) []model.Finding {
 			if !ok {
 				continue
 			}
-			safeTarget := truncate(cmdsem.Redact(target), 200)
-			safeNew := truncate(cmdsem.Redact(newVal), 300)
-			title := fmt.Sprintf("Windows Defender tampering indicator (%s: %s) on %s", kind, safeTarget, orDash(e.Host))
-			desc := fmt.Sprintf(
+			k := defender5007Key{
+				caseID:     e.CaseID,
+				host:       strings.ToLower(strings.TrimSpace(e.Host)),
+				kind:       kind,
+				normTarget: normalizeDefender5007Target(kind, target),
+			}
+			groups[k] = append(groups[k], defender5007Entry{
+				ev:     e,
+				target: target,
+				newVal: newVal,
+				sev:    sev,
+				conf:   conf,
+			})
+		}
+	}
+
+	for k, entries := range groups {
+		sort.Slice(entries, func(i, j int) bool {
+			ti, tj := entries[i].ev.Timestamp, entries[j].ev.Timestamp
+			if !ti.Equal(tj) {
+				if ti.IsZero() {
+					return false
+				}
+				if tj.IsZero() {
+					return true
+				}
+				return ti.Before(tj)
+			}
+			if entries[i].ev.ID != entries[j].ev.ID {
+				return entries[i].ev.ID < entries[j].ev.ID
+			}
+			return entries[i].newVal < entries[j].newVal
+		})
+
+		allEvents := make([]model.Event, len(entries))
+		maxSev, maxConf := entries[0].sev, entries[0].conf
+		for i, ent := range entries {
+			allEvents[i] = ent.ev
+			if defenderLevelRank(ent.sev) > defenderLevelRank(maxSev) {
+				maxSev = ent.sev
+			}
+			if defenderConfRank(ent.conf) > defenderConfRank(maxConf) {
+				maxConf = ent.conf
+			}
+		}
+
+		rep := entries[0]
+		first, last := timeRange(allEvents)
+		safeTarget := truncate(cmdsem.Redact(rep.target), 200)
+		safeNew := truncate(cmdsem.Redact(rep.newVal), 300)
+
+		var title, desc string
+		if len(allEvents) == 1 {
+			title = fmt.Sprintf("Windows Defender tampering indicator (%s: %s) on %s", k.kind, safeTarget, orDash(rep.ev.Host))
+			desc = fmt.Sprintf(
 				"Windows Defender Operational Event 5007 on host %s at %s modified a security-sensitive Defender setting (%s: %q). "+
 					"New recorded value: %s. "+
 					"Adding exclusions or disabling real-time monitoring can impair malware detection, though authorized administrators and software deployment tools also configure exclusions. "+
 					"This observation does not by itself establish who made the change or malicious intent.",
-				orDash(e.Host), fmtTime(e.Timestamp), kind, safeTarget, safeNew)
-			out = append(out, newFinding(e.CaseID, r.ID(), title, sev, conf, desc, []string{"T1562.001"}, []model.Event{e}))
+				orDash(rep.ev.Host), fmtTime(rep.ev.Timestamp), k.kind, safeTarget, safeNew)
+		} else {
+			title = fmt.Sprintf("Windows Defender tampering indicator (%s: %s) on %s (%d occurrences)", k.kind, safeTarget, orDash(rep.ev.Host), len(allEvents))
+			desc = fmt.Sprintf(
+				"Windows Defender Operational Event 5007 on host %s recorded %d occurrences of a security-sensitive Defender setting modification (%s: %q) between %s and %s. "+
+					"Recorded value: %s. "+
+					"Adding exclusions or disabling real-time monitoring can impair malware detection, though authorized administrators and software deployment tools also configure exclusions. "+
+					"This observation does not by itself establish who made the change or malicious intent.",
+				orDash(rep.ev.Host), len(allEvents), k.kind, safeTarget, fmtTime(first), fmtTime(last), safeNew)
 		}
+
+		f := newFinding(k.caseID, r.ID(), title, maxSev, maxConf, desc, []string{"T1562.001"}, capEvents(allEvents))
+		f.FirstSeen, f.LastSeen = first, last
+		out = append(out, f)
 	}
+
 	sortExtFindings(out)
 	return out
+}
+
+func normalizeDefender5007Target(kind, target string) string {
+	s := strings.ToLower(strings.TrimSpace(target))
+	switch kind {
+	case "path exclusion added", "policy path exclusion modified":
+		s = strings.ReplaceAll(s, "/", `\`)
+		if len(s) > 3 {
+			s = strings.TrimRight(s, `\`)
+		}
+	case "extension exclusion added":
+		s = strings.TrimPrefix(s, "*")
+		s = strings.TrimPrefix(s, ".")
+	case "process exclusion added":
+		s = strings.ReplaceAll(s, "/", `\`)
+	}
+	return s
+}
+
+func defenderLevelRank(sev string) int {
+	switch sev {
+	case model.SeverityCritical:
+		return 4
+	case model.SeverityHigh:
+		return 3
+	case model.SeverityMedium:
+		return 2
+	case model.SeverityLow:
+		return 1
+	}
+	return 0
+}
+
+func defenderConfRank(conf string) int {
+	switch conf {
+	case model.ConfidenceHigh:
+		return 3
+	case model.ConfidenceMedium:
+		return 2
+	case model.ConfidenceLow:
+		return 1
+	}
+	return 0
 }
 
 func classifyDefender5007Tampering(newVal string) (kind, target, sev, conf string, ok bool) {

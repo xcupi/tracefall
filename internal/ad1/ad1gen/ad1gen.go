@@ -239,6 +239,16 @@ func padTo(s string, n int) string {
 // files, with root declared as rootName (e.g. `C:\Users\jdoe\Desktop`).
 // chunkSize of 0 defaults to 4096.
 func Build(rootName string, files []File, chunkSize uint32) ([]byte, error) {
+	return BuildVersion(4, rootName, files, chunkSize)
+}
+
+// BuildVersion returns a complete, single-segment, valid AD1 image for the
+// requested logical image version (3 or 4). Version 3 omits the 44-byte v4
+// header tail so the root name starts immediately at offset 48.
+func BuildVersion(version uint32, rootName string, files []File, chunkSize uint32) ([]byte, error) {
+	if version != 3 && version != 4 {
+		return nil, fmt.Errorf("ad1gen: unsupported version %d (want 3 or 4)", version)
+	}
 	if chunkSize == 0 {
 		chunkSize = 4096
 	}
@@ -252,21 +262,27 @@ func Build(rootName string, files []File, chunkSize uint32) ([]byte, error) {
 	// comment. So the header is written into b.buf first, and the tree
 	// is appended to that same buffer.
 	nameBytes := []byte(rootName)
-	logicalImageHeaderLen := int64(ad1.LogicalImageFixedSize) + int64(len(nameBytes))
+	fixedSize := int64(ad1.LogicalImageFixedSize)
+	if version == 3 {
+		fixedSize = int64(ad1.LogicalImageV3FixedSize)
+	}
+	logicalImageHeaderLen := fixedSize + int64(len(nameBytes))
 	b.writeStr(padTo(ad1.LogicalImageMagicText, 16))
-	b.putU32(4)         // version
+	b.putU32(version)   // version
 	b.putU32(1)         // unk1
 	b.putU32(chunkSize) // chunk_size
 	b.putU64(0)         // metadata_offset (unused by internal/ad1)
 	firstFileOffsetFieldPos := b.off()
 	b.putU64(0) // first_file_offset -- patched below
 	b.putU32(uint32(len(nameBytes)))
-	b.writeStr(padTo("AD", 4))
-	b.putU64(0x5c) // name_offset
-	b.putU64(0)    // attr_guid_offset
-	b.putU64(0)    // unk2
-	b.putU64(0)    // locs_guid_offset
-	b.putU64(0)    // unk3
+	if version == 4 {
+		b.writeStr(padTo("AD", 4))
+		b.putU64(0x5c) // name_offset
+		b.putU64(0)    // attr_guid_offset
+		b.putU64(0)    // unk2
+		b.putU64(0)    // locs_guid_offset
+		b.putU64(0)    // unk3
+	}
 	b.writeBytes(nameBytes)
 	if b.off() != logicalImageHeaderLen {
 		return nil, fmt.Errorf("ad1gen: internal error: logical image header length mismatch (wrote %d, expected %d)", b.off(), logicalImageHeaderLen)

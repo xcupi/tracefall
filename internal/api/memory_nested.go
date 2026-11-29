@@ -46,6 +46,13 @@ func nestedMemoryCandidate(path, name string) bool {
 		// dump. Only a file large enough to hold physical memory counts.
 		st, err := os.Stat(path)
 		return err == nil && st.Size() >= minNestedDumpBytes && hasMemoryMagic(path)
+	case ".bin":
+		// Inside a folder, even a .bin with PAGEDU64/PAGEDUMP magic (such as a
+		// small crash dump) must be large enough to hold physical memory. Large
+		// raw FTK Imager / DumpIt .bin dumps have no magic header and were
+		// already vetted against non-memory container/binary magics above.
+		st, err := os.Stat(path)
+		return err == nil && st.Size() >= minNestedDumpBytes
 	}
 	return true
 }

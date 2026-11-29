@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -94,6 +95,93 @@ func TestDefenderTamperingRule(t *testing.T) {
 		if len(f.Techniques) != 1 || f.Techniques[0] != "T1562.001" {
 			t.Errorf("%s: techniques = %v, want [T1562.001]", id, f.Techniques)
 		}
+	}
+}
+
+func TestDefenderTamperingRule_GroupsDuplicate5007Events(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	wd := `HKLM\SOFTWARE\Microsoft\Windows Defender\`
+	mk := func(id, host, newVal string, ts time.Time) model.Event {
+		return model.Event{
+			ID: id, CaseID: "c1", Host: host,
+			Timestamp: ts, ArtifactType: model.ArtifactWindowsEventLog,
+			EventType: model.EventAntimalwareConfigChange, EventID: 5007,
+			Extra: map[string]string{
+				"event_provider": "Microsoft-Windows-Windows Defender",
+				"event_channel":  "Microsoft-Windows-Windows Defender/Operational",
+				"new_value":      newVal,
+			},
+		}
+	}
+
+	var events []model.Event
+	// 55 repeated path exclusion events on SRV01 (varying case and trailing slash)
+	for i := 0; i < 55; i++ {
+		val := wd + `Exclusions\Paths\%ProgramData%\VendorApp = 0x0`
+		host := "SRV01"
+		if i%3 == 1 {
+			val = wd + `Exclusions\Paths\%programdata%\vendorapp\ = 0x0`
+			host = "srv01"
+		}
+		events = append(events, mk(fmt.Sprintf("dup-%02d", i), host, val, base.Add(time.Duration(i)*24*time.Hour)))
+	}
+	// Single occurrence of the same exclusion on a different host (SRV02) -> separate finding, original single-event title
+	events = append(events, mk("other-host", "SRV02", wd+`Exclusions\Paths\%ProgramData%\VendorApp = 0x0`, base.Add(2*time.Hour)))
+	// Single occurrence of a different exclusion on SRV01 -> separate finding
+	events = append(events, mk("other-path", "SRV01", wd+`Exclusions\Paths\C:\Tools\CustomApp = 0x0`, base.Add(3*time.Hour)))
+
+	r := defenderTamperingRule{}
+	got := r.Evaluate(events)
+	if len(got) != 3 {
+		t.Fatalf("got %d findings, want 3 (1 grouped + 2 distinct singletons): %+v", len(got), got)
+	}
+
+	// Verify order independence.
+	rev := make([]model.Event, len(events))
+	for i := range events {
+		rev[i] = events[len(events)-1-i]
+	}
+	if !reflect.DeepEqual(withoutCreatedAt(got), withoutCreatedAt(r.Evaluate(rev))) {
+		t.Fatalf("grouped 5007 findings depend on input order")
+	}
+
+	var grouped, otherHost, otherPath *model.Finding
+	for i := range got {
+		f := &got[i]
+		switch {
+		case strings.Contains(f.Title, "55 occurrences"):
+			grouped = f
+		case strings.Contains(f.Title, "on SRV02"):
+			otherHost = f
+		case strings.Contains(f.Title, `C:\Tools\CustomApp`):
+			otherPath = f
+		}
+	}
+	if grouped == nil {
+		t.Fatalf("missing grouped 55-occurrence finding: %+v", got)
+	}
+	if grouped.Severity != model.SeverityMedium || grouped.Confidence != model.ConfidenceMedium {
+		t.Errorf("grouped severity/confidence = %s/%s, want medium/medium", grouped.Severity, grouped.Confidence)
+	}
+	if !grouped.FirstSeen.Equal(base) || !grouped.LastSeen.Equal(base.Add(54*24*time.Hour)) {
+		t.Errorf("grouped time range = %v..%v, want %v..%v", grouped.FirstSeen, grouped.LastSeen, base, base.Add(54*24*time.Hour))
+	}
+	if len(grouped.SupportingEvents) != supportingCap {
+		t.Errorf("grouped supporting events len = %d, want bounded cap %d", len(grouped.SupportingEvents), supportingCap)
+	}
+	if grouped.SupportingEvents[0] != "dup-00" || grouped.SupportingEvents[len(grouped.SupportingEvents)-1] != "dup-54" {
+		t.Errorf("grouped supporting events endpoints = (%s, %s), want (dup-00, dup-54)",
+			grouped.SupportingEvents[0], grouped.SupportingEvents[len(grouped.SupportingEvents)-1])
+	}
+	if !strings.Contains(grouped.Description, "55 occurrences") || !strings.Contains(grouped.Description, fmtTime(base)) || !strings.Contains(grouped.Description, fmtTime(base.Add(54*24*time.Hour))) {
+		t.Errorf("grouped description missing count or first/last seen: %s", grouped.Description)
+	}
+
+	if otherHost == nil || strings.Contains(otherHost.Title, "occurrences") {
+		t.Errorf("single occurrence on SRV02 should keep original title without occurrences suffix: %+v", otherHost)
+	}
+	if otherPath == nil || strings.Contains(otherPath.Title, "occurrences") {
+		t.Errorf("single occurrence for distinct path should keep original title without occurrences suffix: %+v", otherPath)
 	}
 }
 
