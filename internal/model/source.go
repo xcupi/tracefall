@@ -11,23 +11,27 @@ import (
 // most of an event's memory; a case's worth of EventRefs fits where a
 // case's worth of full events does not.
 type EventRef struct {
-	ID           string
-	CollectionID string
-	Host         string
-	ProcessName  string
-	ArtifactType string
-	Timestamp    time.Time
+	ID            string
+	CollectionID  string
+	Host          string
+	ProcessName   string
+	ArtifactType  string
+	Timestamp     time.Time
+	NetworkSource string
+	NetworkDest   string
 }
 
 // RefOf projects an event to its EventRef.
 func RefOf(e Event) EventRef {
 	return EventRef{
-		ID:           e.ID,
-		CollectionID: e.CollectionID,
-		Host:         e.Host,
-		ProcessName:  e.ProcessName,
-		ArtifactType: e.ArtifactType,
-		Timestamp:    e.Timestamp,
+		ID:            e.ID,
+		CollectionID:  e.CollectionID,
+		Host:          e.Host,
+		ProcessName:   e.ProcessName,
+		ArtifactType:  e.ArtifactType,
+		Timestamp:     e.Timestamp,
+		NetworkSource: e.NetworkSource,
+		NetworkDest:   e.NetworkDest,
 	}
 }
 

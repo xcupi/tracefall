@@ -70,6 +70,11 @@ func All() []Rule {
 		// Packet captures. See rules_network.go.
 		rdpConnectionBurst{},
 		executableFromBareAddress{},
+		networkPortScan{},
+		sshConnectionBurst{},
+		smbLateralMovementCapture{},
+		openWireRCECapture{},
+		suspiciousHTTPPayloadCapture{},
 		browserDownloadOffensiveTool{},
 		edrContainmentActivity{}, // responder activity; see rules_edr_containment.go
 	}, append(append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), windowsExfilCredRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...)...)

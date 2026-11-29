@@ -17,11 +17,12 @@ type Limits struct {
 	MaxHTTP          int
 	MaxClock         int
 	MaxPendingDNS    int
+	MaxSMB           int
 }
 
 // DefaultLimits suit a capture of a few hundred megabytes.
 func DefaultLimits() Limits {
-	return Limits{MaxFlows: 200_000, MaxConversations: 200_000, MaxDNS: 200_000, MaxHTTP: 100_000, MaxClock: 50_000, MaxPendingDNS: 20_000}
+	return Limits{MaxFlows: 200_000, MaxConversations: 200_000, MaxDNS: 200_000, MaxHTTP: 100_000, MaxClock: 50_000, MaxPendingDNS: 20_000, MaxSMB: defaultMaxSMB}
 }
 
 // Conversation is all traffic between one client and one service: the same
@@ -52,6 +53,8 @@ type Conversation struct {
 	RDPCookie     string // mstshash from the connection request, if present
 	RDPProtocols  string // protocols the client offered
 	TLSServerName string // SNI from the first client hello seen
+	OpenWireClass string // Apache ActiveMQ OpenWire exploit class name, if observed
+	OpenWireURL   string // URL accompanying an OpenWire exploit payload, if observed
 
 	order int // creation order, for stable output
 }
@@ -126,6 +129,7 @@ type HTTPTransaction struct {
 	BodySize        uint64
 	BodySHA256      string
 	Signature       string // what the first bytes of the body are, by magic number
+	BodyIsText      bool   // true when the sniffed response prefix is printable UTF-8/ASCII text with no binary signature
 	Complete        bool   // body fully reassembled; false after a gap or when the capture ended
 	Incomplete      string // why not
 	ResponseAbsent  bool   // request without a response
@@ -170,6 +174,7 @@ type Analysis struct {
 	Conversations []*Conversation
 	DNS           []DNSRecord
 	HTTP          []HTTPTransaction
+	SMB           []SMBRecord
 	Clock         []ClockObservation
 	Notes         []string
 	Err           error // set when the read ended early; everything before it is valid
@@ -204,24 +209,27 @@ type convKey struct {
 }
 
 type flow struct {
-	conv       *Conversation
-	client     endpoint
-	server     endpoint
-	checked    bool // first client payload examined for RDP / TLS / HTTP
-	isHTTP     bool
-	httpBroken bool
-	req, resp  *httpDir
-	reqs       []*pendingRequest
-	finC, finS bool
-	ended      bool
-	rdp        bool
-	recorded   bool // its session, if any, has been written to the conversation
-	hasSyn     bool
-	synSeq     uint32
-	first      time.Time
-	last       time.Time
-	pkts       uint64
-	bytes      uint64
+	conv           *Conversation
+	client         endpoint
+	server         endpoint
+	checked        bool // first client payload examined for RDP / TLS / HTTP
+	isHTTP         bool
+	httpBroken     bool
+	req, resp      *httpDir
+	reqs           []*pendingRequest
+	finC, finS     bool
+	ended          bool
+	rdp            bool
+	isSMB          bool
+	smbSeen        map[string]bool
+	openWireProbes int
+	recorded       bool // its session, if any, has been written to the conversation
+	hasSyn         bool
+	synSeq         uint32
+	first          time.Time
+	last           time.Time
+	pkts           uint64
+	bytes          uint64
 }
 
 type analyzer struct {
@@ -424,6 +432,7 @@ func (a *analyzer) finish() {
 		}
 	}
 	sort.SliceStable(a.an.HTTP, func(i, j int) bool { return a.an.HTTP[i].RequestAt.Before(a.an.HTTP[j].RequestAt) })
+	sort.SliceStable(a.an.SMB, func(i, j int) bool { return a.an.SMB[i].Time.Before(a.an.SMB[j].Time) })
 	sort.SliceStable(a.an.DNS, func(i, j int) bool { return a.an.DNS[i].Time.Before(a.an.DNS[j].Time) })
 	sort.SliceStable(a.an.Clock, func(i, j int) bool { return a.an.Clock[i].CaptureAt.Before(a.an.Clock[j].CaptureAt) })
 	sort.SliceStable(a.an.Conversations, func(i, j int) bool {

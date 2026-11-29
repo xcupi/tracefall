@@ -182,6 +182,41 @@ func TestWebCVEAndExploitIndicators(t *testing.T) {
 	}
 }
 
+func TestIsTomcatManagerDeploy(t *testing.T) {
+	positives := []struct {
+		method, uri, status string
+	}{
+		{"POST", "/manager/html/upload", "200"},
+		{"POST", "/manager/html/upload?org.apache.catalina.filters.CSRF_NONCE=ABC123", "200"},
+		{"PUT", "/manager/text/deploy?path=/shell&update=true", "200"},
+		{"PUT", "/manager/text/deploy?path=/app", "201"},
+		{"post", "/tomcat/manager/html/upload", "200"},
+	}
+	for _, c := range positives {
+		if !IsTomcatManagerDeploy(c.method, c.uri, c.status) {
+			t.Errorf("expected IsTomcatManagerDeploy(%q, %q, %q) = true", c.method, c.uri, c.status)
+		}
+	}
+
+	negatives := []struct {
+		method, uri, status string
+	}{
+		{"GET", "/manager/html/upload", "200"},
+		{"POST", "/manager/html/upload", "401"},
+		{"POST", "/manager/html/upload", "403"},
+		{"POST", "/manager/html/upload", "404"},
+		{"POST", "/manager/text/deploy?path=/app", "200"},
+		{"PUT", "/manager/html/upload", "200"},
+		{"PUT", "/manager/text/deploy?path=/app", "401"},
+		{"POST", "/app/upload", "200"},
+	}
+	for _, c := range negatives {
+		if IsTomcatManagerDeploy(c.method, c.uri, c.status) {
+			t.Errorf("expected IsTomcatManagerDeploy(%q, %q, %q) = false", c.method, c.uri, c.status)
+		}
+	}
+}
+
 func contains(l []string, s string) bool {
 	for _, x := range l {
 		if x == s {

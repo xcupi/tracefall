@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"tracefall/internal/payload"
 )
@@ -64,8 +65,8 @@ func (m *msg) bodyWrite(p []byte) {
 		m.hasher = sha256.New()
 	}
 	m.hasher.Write(p)
-	if len(m.sniff) < 16 {
-		m.sniff = append(m.sniff, p[:min(len(p), 16-len(m.sniff))]...)
+	if len(m.sniff) < 64 {
+		m.sniff = append(m.sniff, p[:min(len(p), 64-len(m.sniff))]...)
 	}
 	m.size += uint64(len(p))
 }
@@ -425,11 +426,12 @@ func (a *analyzer) emitResponse(f *flow, m *msg, t time.Time) {
 		a.note("HTTP transaction table full: further transactions are not reported")
 		return
 	}
+	sig := payload.SniffType(m.sniff)
 	tx := HTTPTransaction{
 		ResponseAt: m.start, Client: f.client.ip, Server: f.server.ip, ClientPort: f.client.port, ServerPort: f.server.port,
 		Status: m.status, ContentType: m.ctype, ContentEncoding: m.cenc, ServerDate: m.date,
-		BodySize: m.size, Signature: payload.SniffType(m.sniff), Complete: m.complete && m.incomplete == "",
-		Incomplete: m.incomplete,
+		BodySize: m.size, Signature: sig, BodyIsText: m.size > 0 && sig == "" && isPrintableText(m.sniff),
+		Complete: m.complete && m.incomplete == "", Incomplete: m.incomplete,
 	}
 	tx.Disposition = dispositionFilename(m.disp)
 	if m.req != nil {
@@ -503,4 +505,37 @@ func dispositionFilename(v string) string {
 		name = name[:255]
 	}
 	return name
+}
+
+// isPrintableText reports whether a sniffed response body prefix is printable
+// UTF-8/ASCII text (and not a binary image, executable, or archive).
+func isPrintableText(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	// Strip optional UTF-8 BOM.
+	b = bytes.TrimPrefix(b, []byte{0xef, 0xbb, 0xbf})
+	if len(b) == 0 {
+		return false
+	}
+	hasVisible := false
+	for len(b) > 0 {
+		r, size := utf8.DecodeRune(b)
+		if r == utf8.RuneError && size == 1 {
+			// A valid multi-byte UTF-8 sequence may be truncated at the 64-byte sniff cap.
+			if len(b) < utf8.UTFMax && !utf8.FullRune(b) {
+				break
+			}
+			return false
+		}
+		switch {
+		case r == '\t' || r == '\r' || r == '\n' || r == '\f' || r == '\v':
+		case r >= 0x20 && r != 0x7f:
+			hasVisible = true
+		default:
+			return false
+		}
+		b = b[size:]
+	}
+	return hasVisible
 }

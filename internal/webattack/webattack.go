@@ -401,3 +401,25 @@ func IsPluginUploadRequest(uri string) bool {
 func IsPluginJSPExecution(uri string) bool {
 	return pluginJSPRe.MatchString(Decode(uri))
 }
+
+// IsTomcatManagerDeploy reports whether a request is an Apache Tomcat Manager
+// WAR upload or text deployment (POST to /manager/html/upload or PUT to
+// /manager/text/deploy) answered with a 2xx HTTP status.
+func IsTomcatManagerDeploy(method, uri, status string) bool {
+	if len(status) != 3 || status[0] != '2' {
+		return false
+	}
+	m := strings.ToUpper(strings.TrimSpace(method))
+	decoded := strings.ToLower(Decode(uri))
+	path := decoded
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	switch m {
+	case "POST":
+		return strings.Contains(path, "/manager/html/upload")
+	case "PUT":
+		return strings.Contains(path, "/manager/text/deploy")
+	}
+	return false
+}

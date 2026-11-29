@@ -15,6 +15,7 @@ func windowsExfilCredRules() []Rule {
 		powershellOffensiveScriptBlockRule{},
 		externalFTPExfiltrationRule{},
 		processMemoryCredentialDumpRule{},
+		doubleExtensionMasqueradingRule{},
 	}
 }
 
@@ -508,4 +509,165 @@ func init() {
 		Basis:      "Excluding Windows Error Reporting and Minidump/CrashDumps paths prevents routine crash-dump false positives while catching LSASS and KeePass (CVE-2023-32784) credential dumps.",
 		Techniques: []string{"T1003", "T1555.005"},
 	}
+
+	ruleDocs["double-extension-masquerading"] = RuleDoc{
+		Title:          "Double-extension executable masquerading as document or media file",
+		Detects:        "Executable or script filenames carrying a deceptive document/media extension before an executable suffix (such as .pdf.exe, .docx.exe, .xlsx.exe, .jpg.exe, .pdf.scr, .pdf.js, .pdf.vbs, .pdf.bat, .pdf.hta) in browser downloads, execution telemetry (process creation, Prefetch, UserAssist, MuiCache), shortcuts, or file-creation records.",
+		BaseSeverity:   model.SeverityMedium,
+		MaxSeverity:    model.SeverityHigh,
+		BaseConfidence: model.ConfidenceMedium,
+		MaxConfidence:  model.ConfidenceHigh,
+		Escalates: []string{
+			"Observed in execution telemetry (process creation, Prefetch, UserAssist, or MuiCache) rather than download or file creation alone (severity and confidence to high)",
+		},
+		Basis:      "Appending an executable extension after a document or image extension is a classic social-engineering masquerading technique (MITRE T1036.007) that rarely occurs in legitimate software outside OS component manifests.",
+		Techniques: []string{"T1036.007"},
+	}
+}
+
+// ---------- Rule 4: double-extension-masquerading ----------
+
+type doubleExtensionMasqueradingRule struct{}
+
+func (doubleExtensionMasqueradingRule) ID() string { return "double-extension-masquerading" }
+
+func (doubleExtensionMasqueradingRule) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{
+		model.EventBrowserDownload,
+		model.EventProcessCreate,
+		model.EventPrefetchExecution,
+		model.EventUserAssistActivity,
+		model.EventMUICacheEntry,
+		model.EventLnkTargetCreated,
+		model.EventLnkTargetModified,
+		model.EventLnkTargetAccessed,
+		model.EventFileCreate,
+		model.EventFilesystemCreated,
+	}}
+}
+
+var (
+	masqueradeDocExts = map[string]bool{
+		".pdf": true, ".doc": true, ".docx": true, ".xls": true, ".xlsx": true,
+		".ppt": true, ".pptx": true, ".rtf": true, ".txt": true, ".csv": true,
+		".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".bmp": true,
+		".mp3": true, ".mp4": true, ".mov": true, ".avi": true,
+	}
+	masqueradeExecExts = map[string]bool{
+		".exe": true, ".scr": true, ".bat": true, ".cmd": true, ".com": true,
+		".pif": true, ".vbs": true, ".vbe": true, ".js": true, ".jse": true,
+		".hta": true, ".wsf": true, ".ps1": true, ".msi": true,
+	}
+)
+
+func isDoubleExtensionMasquerade(rawPath string) (string, bool) {
+	p := strings.TrimSpace(strings.Trim(rawPath, `"'`))
+	if p == "" {
+		return "", false
+	}
+	low := strings.ToLower(strings.ReplaceAll(p, "/", `\`))
+	if strings.Contains(low, `\windows\winsxs\`) || strings.Contains(low, `\windows\servicing\`) {
+		return "", false
+	}
+	base := low
+	if idx := strings.LastIndexByte(base, '\\'); idx >= 0 {
+		base = base[idx+1:]
+	}
+	// Strip Prefetch hash suffix (e.g. IMF-INFO.PDF.EXE-1234ABCD.pf).
+	if strings.HasSuffix(base, ".pf") {
+		if dash := strings.LastIndexByte(base, '-'); dash > 0 {
+			base = base[:dash]
+		}
+	}
+	dot2 := strings.LastIndexByte(base, '.')
+	if dot2 <= 0 {
+		return "", false
+	}
+	ext2 := base[dot2:]
+	if !masqueradeExecExts[ext2] {
+		return "", false
+	}
+	stem := base[:dot2]
+	dot1 := strings.LastIndexByte(stem, '.')
+	if dot1 <= 0 {
+		return "", false
+	}
+	ext1 := stem[dot1:]
+	if !masqueradeDocExts[ext1] {
+		return "", false
+	}
+	origBase := p
+	if idx := strings.LastIndexAny(origBase, `\/`); idx >= 0 {
+		origBase = origBase[idx+1:]
+	}
+	return origBase, true
+}
+
+func (r doubleExtensionMasqueradingRule) Evaluate(events []model.Event) []model.Finding {
+	type key struct{ host, base string }
+	groups := map[key][]model.Event{}
+	displayName := map[key]string{}
+	executed := map[key]bool{}
+
+	for _, e := range events {
+		cands := []string{e.FilePath, e.ProcessPath, e.ProcessName, e.Extra["target_path"], e.Extra["url"]}
+		for _, c := range cands {
+			name, ok := isDoubleExtensionMasquerade(c)
+			if !ok {
+				continue
+			}
+			k := key{host: strings.ToLower(e.Host), base: strings.ToLower(name)}
+			groups[k] = append(groups[k], e)
+			if displayName[k] == "" {
+				displayName[k] = name
+			}
+			switch e.EventType {
+			case model.EventProcessCreate, model.EventPrefetchExecution, model.EventUserAssistActivity, model.EventMUICacheEntry:
+				executed[k] = true
+			}
+			break
+		}
+	}
+
+	keys := make([]key, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].host != keys[j].host {
+			return keys[i].host < keys[j].host
+		}
+		return keys[i].base < keys[j].base
+	})
+
+	var out []model.Finding
+	for _, k := range keys {
+		evs := groups[k]
+		sort.SliceStable(evs, func(i, j int) bool { return evs[i].Timestamp.Before(evs[j].Timestamp) })
+		name := displayName[k]
+		sev, conf := model.SeverityMedium, model.ConfidenceMedium
+		statusNote := "observed in file/download telemetry"
+		if executed[k] {
+			sev, conf = model.SeverityHigh, model.ConfidenceHigh
+			statusNote = "observed in execution telemetry"
+		}
+		arts := map[string]bool{}
+		for _, ev := range evs {
+			if ev.ArtifactType != "" {
+				arts[ev.ArtifactType] = true
+			}
+		}
+		artList := make([]string, 0, len(arts))
+		for a := range arts {
+			artList = append(artList, a)
+		}
+		sort.Strings(artList)
+		title := fmt.Sprintf("Double-extension executable masquerading: %s", name)
+		desc := fmt.Sprintf(
+			"File %q uses a deceptive document/media extension followed by an executable suffix and was %s (%d event(s) across %s). "+
+				"Double extensions are commonly used in phishing and social-engineering lures to disguise executables as benign documents (MITRE T1036.007).",
+			name, statusNote, len(evs), strings.Join(artList, ", "))
+		out = append(out, newFinding(evs[0].CaseID, r.ID(), title, sev, conf, desc, []string{"T1036.007"}, capEvents(evs)))
+	}
+	return out
 }

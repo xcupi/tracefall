@@ -75,3 +75,60 @@ func TestMSSQLProviderChannelGateAndParity(t *testing.T) {
 		t.Fatalf("parity failure\n%+v\n%+v", n.Events[0], c.Events[0])
 	}
 }
+
+func TestMSSQLApplicationEVTX_PositionalData1(t *testing.T) {
+	var e18456 model.Event
+	ok := winevent.Normalize(&e18456, winevent.Input{
+		Channel:  "Application",
+		Provider: "MSSQLSERVER",
+		EventID:  18456,
+		Data: map[string]string{
+			"Data1": "sa,  Reason: Password did not match that for the login provided.,  [CLIENT: 203.0.113.84]",
+		},
+	})
+	if !ok {
+		t.Fatal("Event 18456 with Data1 was not normalized")
+	}
+	if e18456.EventType != model.EventSQLLoginFailed {
+		t.Errorf("EventType = %q, want %q", e18456.EventType, model.EventSQLLoginFailed)
+	}
+	if e18456.Extra["login"] != "sa" || e18456.User != "sa" {
+		t.Errorf("login/User = %q/%q, want sa", e18456.Extra["login"], e18456.User)
+	}
+	if e18456.Extra["client"] != "203.0.113.84" || e18456.NetworkSource != "203.0.113.84" {
+		t.Errorf("client/NetworkSource = %q/%q, want 203.0.113.84", e18456.Extra["client"], e18456.NetworkSource)
+	}
+
+	// Explicit named LoginName/ClientIP must take precedence over Data1.
+	var eNamed model.Event
+	winevent.Normalize(&eNamed, winevent.Input{
+		Channel:  "Application",
+		Provider: "MSSQLSERVER",
+		EventID:  18456,
+		Data: map[string]string{
+			"LoginName": "appuser",
+			"ClientIP":  "198.51.100.10",
+			"Data1":     "sa,  Reason: Password did not match.,  [CLIENT: 203.0.113.84]",
+		},
+	})
+	if eNamed.User != "appuser" || eNamed.NetworkSource != "198.51.100.10" {
+		t.Errorf("named values overwritten: user=%q src=%q", eNamed.User, eNamed.NetworkSource)
+	}
+
+	// Event 15457 preserves positional Data1 ("xp_cmdshell, 0, 1") cleanly.
+	var e15457 model.Event
+	ok = winevent.Normalize(&e15457, winevent.Input{
+		Channel:  "Application",
+		Provider: "MSSQLSERVER",
+		EventID:  15457,
+		Data: map[string]string{
+			"Data1": "xp_cmdshell, 0, 1",
+		},
+	})
+	if !ok {
+		t.Fatal("Event 15457 with Data1 was not normalized")
+	}
+	if e15457.EventType != model.EventSQLMessage || e15457.Extra["sql_data.Data1"] != "xp_cmdshell, 0, 1" {
+		t.Errorf("unexpected 15457 normalization: %+v", e15457)
+	}
+}
