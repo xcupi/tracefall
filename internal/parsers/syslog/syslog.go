@@ -477,6 +477,9 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 			batch.Events = append(batch.Events, ev)
 			batch.Raw = append(batch.Raw, model.RawEvidence{SourceReference: ref, Raw: rawLine})
 			cov.Mapped++
+			if ev.Timestamp.IsZero() {
+				cov.Undated++
+			}
 			pending += len(rawLine) + len(ev.CommandLine)
 			if len(batch.Events) >= batchEvents || pending >= batchByteLimit {
 				if err := flushBatch(); err != nil {

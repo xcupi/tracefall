@@ -76,6 +76,7 @@ func (p Parser) ParseStream(ctx context.Context, path string, pc parsers.ParseCo
 			if overflowEmitted >= maxOverflow || !isPriorityUsnRecord(r) {
 				overflowFiltered++
 				cov.Unmapped++
+				cov.Ntfs.UnmappedUnsupported++
 				return nil
 			}
 			e, raw := p.eventFor(r, filepath.Base(path))

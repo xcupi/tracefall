@@ -197,12 +197,14 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 			if r.IsDirectory || overflowEmitted >= maxOverflow {
 				overflowFiltered++
 				cov.Unmapped++
+				cov.Ntfs.UnmappedUnsupported++
 				return nil
 			}
 			timestomped := isTimestompedMFTRecord(r, n)
 			if !timestomped && !isPriorityMFTNameCandidate(n.Name) {
 				overflowFiltered++
 				cov.Unmapped++
+				cov.Ntfs.UnmappedUnsupported++
 				return nil
 			}
 			full, complete, err := d.path(ctx, n)
@@ -213,17 +215,25 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 				if strings.Contains(strings.ToLower(strings.ReplaceAll(full, "/", `\`)), `\windows\winsxs\`) {
 					overflowFiltered++
 					cov.Unmapped++
+					cov.Ntfs.UnmappedUnsupported++
 					return nil
 				}
 			} else if !isPriorityMFTFile(full, n.Name) {
 				overflowFiltered++
 				cov.Unmapped++
+				cov.Ntfs.UnmappedUnsupported++
 				return nil
 			}
 			events, raw := p.eventsFor(r, n, full, complete, filepath.Base(path))
 			if remaining := maxOverflow - overflowEmitted; len(events) > remaining {
 				events = events[:remaining]
 				raw = raw[:remaining]
+			}
+			if len(events) == 0 {
+				overflowFiltered++
+				cov.Unmapped++
+				cov.Ntfs.UnmappedUnsupported++
+				return nil
 			}
 			for i := range events {
 				events[i].Extra["mft_record_offset"] = strconv.FormatUint(r.RecordNumber*uint64(d.stride), 10)

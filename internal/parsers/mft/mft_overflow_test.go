@@ -298,4 +298,9 @@ func TestParseStream_PriorityOverflowRetainsHighValueAndTimestompedPastThreshold
 	if !strings.Contains(strings.Join(cov.Notes, " "), "MFT forensic priority overflow mode") {
 		t.Errorf("expected priority overflow note in coverage, got: %v", cov.Notes)
 	}
+	// Verify isolate_stream NTFS unmapped class sum invariant.
+	unmappedSum := cov.Ntfs.UnmappedNonBase + cov.Ntfs.UnmappedNoName + cov.Ntfs.UnmappedNoTime + cov.Ntfs.UnmappedUndated + cov.Ntfs.UnmappedUnsupported
+	if unmappedSum != cov.Unmapped || cov.Unmapped != cov.RecordsRead-cov.Mapped {
+		t.Errorf("NTFS stream coverage invariant violated: unmappedSum=%d cov=%+v ntfs=%+v", unmappedSum, cov, cov.Ntfs)
+	}
 }
