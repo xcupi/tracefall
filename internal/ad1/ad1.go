@@ -7,8 +7,8 @@
 // dissect.evidence project (https://github.com/fox-it/dissect.evidence,
 // Fox-IT/NCC Group), cross-checked against pyad1
 // (https://github.com/pcbje/pyad1) and AD1-tools
-// (https://github.com/al3ks1s/AD1-tools). Only AD1v4 (the version FTK
-// Imager has produced for years) is supported -- see Open's version check.
+// (https://github.com/al3ks1s/AD1-tools). AD1 logical image versions 3 and 4
+// are supported -- see Open's version check.
 //
 // This package only READS. It never writes to, truncates, or otherwise
 // modifies the segment files it's given; every exported operation opens
@@ -74,8 +74,8 @@ var (
 	// package doc comment.
 	ErrEncrypted = errors.New("ad1: AD1 image is encrypted (ADCRYPT) -- decryption is not supported")
 	// ErrUnsupportedVersion means the logical image header declares a
-	// version other than 4.
-	ErrUnsupportedVersion = errors.New("ad1: unsupported AD1 logical image version (only version 4 is supported)")
+	// version other than 3 or 4.
+	ErrUnsupportedVersion = errors.New("ad1: unsupported AD1 logical image version (only versions 3 and 4 are supported)")
 	// ErrCorrupt means a structurally invalid header, an out-of-bounds
 	// offset/length, or a truncated read was encountered while parsing.
 	// Never silently treated as an empty/valid image.
@@ -190,8 +190,8 @@ func readSegmentHeader(r io.Reader) (segmentHeader, error) {
 	return h, nil
 }
 
-// logicalImageHeader is LogicalImageHeader (AD1v4 layout only -- see
-// Open's version check).
+// logicalImageHeader is LogicalImageHeader (AD1v3 and AD1v4 layouts -- see
+// readLogicalImageHeader).
 type logicalImageHeader struct {
 	version         uint32
 	chunkSize       uint32
@@ -200,27 +200,43 @@ type logicalImageHeader struct {
 	name            string
 }
 
-const LogicalImageFixedSize = 92 // see package doc comment's offset derivation
+const (
+	// LogicalImageV3FixedSize is the fixed header size (bytes 0..48) shared by
+	// AD1v3 and AD1v4 before v4's 44-byte trailing fields. In AD1v3 the root
+	// name immediately follows byte 48.
+	LogicalImageV3FixedSize = 48
+	// LogicalImageFixedSize is the fixed header size for AD1v4 (48-byte common
+	// prefix + 44-byte v4-only tail before the root name).
+	LogicalImageFixedSize = 92 // see package doc comment's offset derivation
+
+	logicalImageV4ExtraSize = LogicalImageFixedSize - LogicalImageV3FixedSize
+)
 
 func readLogicalImageHeader(r io.Reader, limits Limits) (logicalImageHeader, error) {
-	buf := make([]byte, LogicalImageFixedSize)
-	if _, err := io.ReadFull(r, buf); err != nil {
+	var base [LogicalImageV3FixedSize]byte
+	if _, err := io.ReadFull(r, base[:]); err != nil {
 		return logicalImageHeader{}, fmt.Errorf("%w: reading logical image header: %v", ErrCorrupt, err)
 	}
-	if !bytes.Equal(buf[0:16], MagicField(LogicalImageMagicText)) {
+	if !bytes.Equal(base[0:16], MagicField(LogicalImageMagicText)) {
 		return logicalImageHeader{}, fmt.Errorf("%w: bad logical image magic", ErrCorrupt)
 	}
 	h := logicalImageHeader{
-		version:         binary.LittleEndian.Uint32(buf[16:20]),
-		chunkSize:       binary.LittleEndian.Uint32(buf[24:28]),
-		metadataOffset:  binary.LittleEndian.Uint64(buf[28:36]),
-		firstFileOffset: binary.LittleEndian.Uint64(buf[36:44]),
+		version:         binary.LittleEndian.Uint32(base[16:20]),
+		chunkSize:       binary.LittleEndian.Uint32(base[24:28]),
+		metadataOffset:  binary.LittleEndian.Uint64(base[28:36]),
+		firstFileOffset: binary.LittleEndian.Uint64(base[36:44]),
 	}
-	nameLen := binary.LittleEndian.Uint32(buf[44:48])
-	if h.version != 4 {
-		// Don't even attempt to read the version-dependent tail --
-		// version 3's layout differs and isn't supported (see
-		// ErrUnsupportedVersion's doc comment).
+	nameLen := binary.LittleEndian.Uint32(base[44:48])
+	switch h.version {
+	case 3:
+		// Version 3 has no 44-byte trailing fixed header; nameBuf begins
+		// immediately at byte 48.
+	case 4:
+		var extra [logicalImageV4ExtraSize]byte
+		if _, err := io.ReadFull(r, extra[:]); err != nil {
+			return logicalImageHeader{}, fmt.Errorf("%w: reading logical image v4 header tail: %v", ErrCorrupt, err)
+		}
+	default:
 		return logicalImageHeader{}, ErrUnsupportedVersion
 	}
 	if nameLen == 0 || int(nameLen) > limits.MaxNameBytes {
@@ -327,7 +343,7 @@ type Container struct {
 // tree yet (see Walk). Returns ErrEncrypted if the first segment is
 // ADCRYPT-encrypted, ErrSegmentsMissing if the first segment declares
 // more total segments than were provided, and ErrUnsupportedVersion for
-// anything other than AD1v4.
+// anything other than AD1v3 or AD1v4.
 func Open(segmentPaths []string, limits Limits) (*Container, error) {
 	if len(segmentPaths) == 0 {
 		return nil, fmt.Errorf("%w: no segment files provided", ErrCorrupt)

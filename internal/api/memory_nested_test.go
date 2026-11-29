@@ -111,6 +111,40 @@ func TestMemory_NestedDumpsNeedMemoryMagicAndSize(t *testing.T) {
 	if !nestedMemoryCandidate(named, "host.lime") {
 		t.Fatal("a memory-specific name is a candidate")
 	}
+
+	// Small .bin files (even with PAGEDU64 magic) must not be treated as full
+	// nested memory dumps, while a 64 MiB+ raw .bin without container/PE magic
+	// IS accepted as a nested raw memory image.
+	smallBin := filepath.Join(dir, "small-crash.bin")
+	if err := os.WriteFile(smallBin, append([]byte("PAGEDU64"), make([]byte, 4096)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if nestedMemoryCandidate(smallBin, "small-crash.bin") {
+		t.Fatal("a small .bin crash dump must not be taken for a nested full memory image")
+	}
+
+	largePEBin := filepath.Join(dir, "large-pe.bin")
+	if f, err := os.Create(largePEBin); err != nil {
+		t.Fatal(err)
+	} else {
+		_, _ = f.Write([]byte("MZ\x90\x00"))
+		_ = f.Truncate(minNestedDumpBytes)
+		_ = f.Close()
+	}
+	if nestedMemoryCandidate(largePEBin, "large-pe.bin") {
+		t.Fatal("a large PE .bin must not be taken for a nested memory image")
+	}
+
+	largeRawBin := filepath.Join(dir, "ram.bin")
+	if f, err := os.Create(largeRawBin); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = f.Truncate(minNestedDumpBytes)
+		_ = f.Close()
+	}
+	if !nestedMemoryCandidate(largeRawBin, "ram.bin") {
+		t.Fatal("a 64 MiB+ raw .bin without container/PE magic should be a nested memory candidate")
+	}
 }
 
 func TestMemory_ResumedPipelineFindsTheNestedImageFromTheCase(t *testing.T) {

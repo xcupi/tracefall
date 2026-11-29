@@ -818,10 +818,18 @@ func (s *Service) noteMemoryReport(caseID, collectionID, note string) {
 	_ = s.writeMemoryReport(caseID, collectionID, rep)
 }
 
+// minRawBinMemoryBytes is the minimum size required before a .bin file without
+// an explicit memory-dump header (PAGEDU64/PAGEDUMP/EMiL/ELF core) is treated
+// as a raw physical memory dump (e.g. FTK Imager / DumpIt / Belkasoft). Small
+// firmware, resource, or data .bin files inside disk triages are never
+// misclassified as RAM dumps.
+const minRawBinMemoryBytes = 64 << 20
+
 // sniffMemoryImage reports whether a regular file looks like a memory
 // image Tracefall hands to Volatility. Known magics are decisive; for a raw
-// dump, which has none, the file name is the only hint, so a wrong guess
-// fails clearly at identification instead of being treated as evidence.
+// dump, which has none, the file name (and size threshold for .bin) is the
+// only hint, so a wrong guess fails clearly at identification instead of
+// being treated as evidence.
 func sniffMemoryImage(path, name string) bool {
 	if memory.LooksLikeArchive(path) || memory.LooksLikeArchive(name) {
 		// A 7z archive is treated as a wrapped memory image only when it is
@@ -840,21 +848,37 @@ func sniffMemoryImage(path, name string) bool {
 	if err != nil || st.IsDir() || st.Size() == 0 {
 		return false
 	}
-	var head [20]byte
+	var head [24]byte
 	n, _ := f.ReadAt(head[:], 0)
 	h := head[:n]
 	has := func(p string) bool { return len(h) >= len(p) && string(h[:len(p)]) == p }
 	switch {
-	case has("PK\x03\x04"), has("PK\x05\x06"), has("EVF\x09"), has("EVF2"), has("MDMP"):
-		return false // archive, EWF image, or a process minidump (not a full memory dump)
 	case has("EMiL"), has("PAGEDU64"), has("PAGEDUMP"):
 		return true
-	case has("\x7fELF") && len(h) >= 18 && h[16] == 4: // ELF core file (winpmem)
-		return true
+	case has("\x7fELF"):
+		// Accept ELF core dumps (e.g. winpmem / LiME ELF) and reject
+		// regular ELF executables, shared objects, and relocatables.
+		return len(h) >= 18 && h[16] == 4
+	case has("PK\x03\x04"), has("PK\x05\x06"),
+		has("EVF\x09"), has("EVF2"),
+		has("MDMP"),
+		has("MZ"),
+		has("7z\xbc\xaf"),
+		has("\x1f\x8b"),
+		has("SQLite format 3"),
+		has("ElfFile\x00"),
+		has("regf"),
+		has("ADSEGMENTEDFILE"), has("ADCRYPT\x00"),
+		has("vhdxfile"),
+		has("KDMV"),
+		has("%PDF"):
+		return false // archive, disk/AD1 image, executable, document, or artifact format (not a full memory dump)
 	}
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".vmem", ".mem", ".dmp", ".dump", ".lime", ".raw":
 		return true
+	case ".bin":
+		return st.Size() >= minRawBinMemoryBytes
 	}
 	return false
 }

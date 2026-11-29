@@ -41,7 +41,7 @@ together inside a single isolated case.
 Required:
   --evidence <path>       Evidence file or directory (repeatable). Accepts KAPE
                           ZIPs, AD1, E01/VHD/VHDX/VMDK/raw disk images, memory
-                          dumps (.dmp/.vmem/.mem/.raw), or artifact directories.
+                          dumps (.dmp/.vmem/.mem/.raw/.bin), or artifact directories.
 
 Optional flags:
   --case <name>           Case name (default: derived from timestamp/evidence)
