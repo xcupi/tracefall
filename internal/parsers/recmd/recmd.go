@@ -21,6 +21,7 @@ import (
 	"tracefall/internal/normalize"
 	"tracefall/internal/parsers"
 	"tracefall/internal/parsers/regpersist"
+	"tracefall/internal/procclass"
 )
 
 const parserName = "recmd@1"
@@ -191,6 +192,9 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 		if persistType != "" {
 			extra["registry_persistence_type"] = persistType
 		}
+		if bulkASEPMode && !isRECmdPersistenceLead(persistType, keyPath, valueName, valueData) {
+			extra["persistence_lead"] = "false"
+		}
 
 		ev := model.Event{
 			Timestamp: ts,
@@ -296,8 +300,9 @@ func classifyASEPRow(keyPath, valueName string) (string, string, bool) {
 		}
 	}
 
-	// Winlogon (including Notify subkeys and alternate hive path prefixes).
-	if strings.Contains(lower, `\winlogon`) {
+	// Winlogon (including Notify subkeys and alternate hive path prefixes,
+	// excluding stock Group Policy Client Extensions under Winlogon\GPExtensions).
+	if strings.Contains(lower, `\winlogon`) && !strings.Contains(lower, `\winlogon\gpextensions`) {
 		switch valLower {
 		case "shell", "userinit", "taskman", "appsetup", "vmapplet", "uihost", "ginadll", "dllname", "system", "mpnotify":
 			return model.EventRegistryPersistence, string(regpersist.KindWinlogon), true
@@ -422,6 +427,39 @@ func classifyASEPRow(keyPath, valueName string) (string, string, bool) {
 	}
 
 	return "", "", false
+}
+
+// isRECmdPersistenceLead reports whether an ASEP row from a static bulk RECmd
+// hive export should generate a persistence lead (vs remaining in the timeline
+// as baseline configuration with persistence_lead="false"). Matches the binary
+// hive parser's snapshot-lead contract so hundreds of stock Windows driver
+// ImagePaths, KnownDLLs, Active Setup components, and default Startup folders
+// do not flood triage while suspicious/non-stock values still alert.
+func isRECmdPersistenceLead(persistType, keyPath, valueName, valueData string) bool {
+	valLower := strings.ToLower(strings.TrimSpace(valueData))
+	switch persistType {
+	case string(regpersist.KindServiceImagePath):
+		return procclass.HasSuspiciousPath(valueData) ||
+			strings.Contains(valLower, "powershell") ||
+			strings.Contains(valLower, "cmd.exe") ||
+			strings.Contains(valLower, "mshta") ||
+			strings.Contains(valLower, "rundll32") ||
+			strings.Contains(valLower, "regsvr32") ||
+			strings.Contains(valLower, "wscript") ||
+			strings.Contains(valLower, "cscript")
+	case "user_shell_folders":
+		return !strings.HasSuffix(valLower, `\microsoft\windows\start menu\programs\startup`)
+	case "known_dlls", "active_setup", "print_monitor", "startup_approved", "terminal_server", "uac_policy", "netsh_helper":
+		return procclass.HasSuspiciousPath(valueData)
+	case "shell_open_command":
+		return procclass.HasSuspiciousPath(valueData) ||
+			strings.Contains(valLower, "powershell") ||
+			strings.Contains(valLower, "mshta") ||
+			strings.Contains(valLower, "wscript") ||
+			strings.Contains(valLower, "cscript") ||
+			strings.Contains(valLower, "cmd.exe")
+	}
+	return true
 }
 
 func hasPathSegmentSuffixOrPrefix(lower, seg string) bool {
