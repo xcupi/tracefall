@@ -125,7 +125,7 @@ func TestShadowCopyDeletionRule(t *testing.T) {
 }
 
 func TestNTFSTimestompingIndicatorRule(t *testing.T) {
-	fnTime := time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC)
+	fnTime := time.Date(2026, 4, 10, 12, 0, 0, 123456700, time.UTC)
 	mk := func(id, path, recType string, siTime time.Time) model.Event {
 		return model.Event{
 			ID: id, CaseID: "c1", Host: "SRV01",
@@ -136,23 +136,29 @@ func TestNTFSTimestompingIndicatorRule(t *testing.T) {
 			Extra: map[string]string{
 				"mft_file_reference": "1024-1",
 				"record_type":        recType,
-				"fn_created":         fnTime.Format("2006-01-02T15:04:05.9999999Z"),
+				"fn_created":         fnTime.Format(time.RFC3339Nano),
 			},
 		}
 	}
 
 	events := []model.Event{
-		// Backdated executable by 30 days -> medium/medium.
-		mk("m-exec", `C:\Windows\System32\evil.exe`, "file", fnTime.Add(-30*24*time.Hour)),
-		// Backdated benign document in non-routine path by 3 days -> low/low.
+		// Backdated executable in System32 with zeroed $SI sub-seconds -> medium/medium.
+		mk("m-exec-zero", `C:\Windows\System32\evil.exe`, "file", time.Date(2026, 3, 11, 12, 0, 0, 0, time.UTC)),
+		// Backdated executable in suspicious user-writable Temp path -> medium/medium.
+		mk("m-temp-exe", `C:\Users\alice\AppData\Local\Temp\stage.exe`, "file", fnTime.Add(-48*time.Hour)),
+		// Backdated script in neutral non-OS path (non-zero subsec) -> low/low.
+		mk("m-tools-ps1", `C:\Tools\script.ps1`, "file", fnTime.Add(-72*time.Hour)),
+		// Negatives (real-world anti-FP):
+		// Routine System32 DLL installed by Windows Setup with non-zero sub-seconds -> must NOT fire.
+		mk("m-sys32-wim", `C:\Windows\System32\legit.dll`, "file", fnTime.Add(-365*24*time.Hour)),
+		// Non-executable text/schema file -> must NOT fire.
 		mk("m-doc", `C:\Data\report.txt`, "file", fnTime.Add(-72*time.Hour)),
-		// Backdated text file in suspicious user-writable Temp path -> medium/medium.
-		mk("m-temp", `C:\Users\alice\AppData\Local\Temp\stage.dat`, "file", fnTime.Add(-48*time.Hour)),
-		// Forward-dated by 5 days -> low/low.
-		mk("m-fwd", `C:\Tools\script.ps1`, "file", fnTime.Add(5*24*time.Hour)),
-		// Negatives:
+		// UWP package binary under AppData\Local\Packages -> must NOT fire.
+		mk("m-uwp", `C:\Users\alice\AppData\Local\Packages\App_123\tool.dll`, "file", fnTime.Add(-365*24*time.Hour)),
+		// Forward-dated ($SI > $FN) -> must NOT fire.
+		mk("m-fwd", `C:\Tools\forward.ps1`, "file", fnTime.Add(5*24*time.Hour)),
 		// Delta <= 24h (23 hours) -> must not fire.
-		mk("m-within24", `C:\Windows\System32\ok.exe`, "file", fnTime.Add(-23*time.Hour)),
+		mk("m-within24", `C:\Tools\ok.exe`, "file", fnTime.Add(-23*time.Hour)),
 		// Directory -> must not fire.
 		mk("m-dir", `C:\Tools\NewFolder`, "directory", fnTime.Add(-100*time.Hour)),
 		// Routine WinSxS path -> must not fire.
@@ -169,8 +175,8 @@ func TestNTFSTimestompingIndicatorRule(t *testing.T) {
 
 	r := ntfsTimestompingIndicatorRule{}
 	got := r.Evaluate(events)
-	if len(got) != 4 {
-		t.Fatalf("got %d findings, want 4: %+v", len(got), got)
+	if len(got) != 3 {
+		t.Fatalf("got %d findings, want 3: %+v", len(got), got)
 	}
 
 	byID := map[string]model.Finding{}
@@ -180,17 +186,14 @@ func TestNTFSTimestompingIndicatorRule(t *testing.T) {
 			t.Errorf("%s: techniques=%v, want [T1070.006]", f.SupportingEvents[0], f.Techniques)
 		}
 	}
-	if byID["m-exec"].Severity != model.SeverityMedium || byID["m-exec"].Confidence != model.ConfidenceMedium {
-		t.Errorf("m-exec = %s/%s, want medium/medium", byID["m-exec"].Severity, byID["m-exec"].Confidence)
+	if byID["m-exec-zero"].Severity != model.SeverityMedium || byID["m-exec-zero"].Confidence != model.ConfidenceMedium {
+		t.Errorf("m-exec-zero = %s/%s, want medium/medium", byID["m-exec-zero"].Severity, byID["m-exec-zero"].Confidence)
 	}
-	if byID["m-temp"].Severity != model.SeverityMedium || byID["m-temp"].Confidence != model.ConfidenceMedium {
-		t.Errorf("m-temp = %s/%s, want medium/medium", byID["m-temp"].Severity, byID["m-temp"].Confidence)
+	if byID["m-temp-exe"].Severity != model.SeverityMedium || byID["m-temp-exe"].Confidence != model.ConfidenceMedium {
+		t.Errorf("m-temp-exe = %s/%s, want medium/medium", byID["m-temp-exe"].Severity, byID["m-temp-exe"].Confidence)
 	}
-	if byID["m-doc"].Severity != model.SeverityLow || byID["m-doc"].Confidence != model.ConfidenceLow {
-		t.Errorf("m-doc = %s/%s, want low/low", byID["m-doc"].Severity, byID["m-doc"].Confidence)
-	}
-	if byID["m-fwd"].Severity != model.SeverityLow || byID["m-fwd"].Confidence != model.ConfidenceLow {
-		t.Errorf("m-fwd = %s/%s, want low/low", byID["m-fwd"].Severity, byID["m-fwd"].Confidence)
+	if byID["m-tools-ps1"].Severity != model.SeverityLow || byID["m-tools-ps1"].Confidence != model.ConfidenceLow {
+		t.Errorf("m-tools-ps1 = %s/%s, want low/low", byID["m-tools-ps1"].Severity, byID["m-tools-ps1"].Confidence)
 	}
 }
 

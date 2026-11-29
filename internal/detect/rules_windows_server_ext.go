@@ -199,7 +199,10 @@ func (ntfsTimestompingIndicatorRule) Inputs() model.EventFilter {
 	return model.EventFilter{Types: []string{model.EventFilesystemCreated}}
 }
 
-const timestompThreshold = 24 * time.Hour
+const (
+	timestompThreshold   = 24 * time.Hour
+	maxTimestompFindings = 25
+)
 
 var routineTimestompPathFragments = []string{
 	`\windows\winsxs\`,
@@ -207,7 +210,25 @@ var routineTimestompPathFragments = []string{
 	`\windows\softwaredistribution\`,
 	`\windows\installer\`,
 	`\windows\assembly\`,
+	`\windows\microsoft.net\`,
+	`\windows\ime\`,
+	`\windows\system32\driverstore\`,
+	`\program files\windowsapps\`,
+	`\appdata\local\packages\`,
+	`\programdata\microsoft\windows defender\`,
 	`\$recycle.bin\`,
+}
+
+// osBinaryDirFragments are Windows OS system binary locations where Windows
+// Setup/WIM extraction routinely produces $SI.Created < $FN.Created with
+// non-zero sub-second timestamps. In these paths we only flag when $SI.Created
+// has zeroed sub-seconds (.0000000) while $FN.Created retains sub-second
+// precision — the classic Win32 SetFileTime / timestomp signature.
+var osBinaryDirFragments = []string{
+	`\windows\system32\`,
+	`\windows\syswow64\`,
+	`\windows\systemapps\`,
+	`\windows\immersivecontrolpanel\`,
 }
 
 var timestompHighInterestExts = map[string]bool{
@@ -220,6 +241,16 @@ var timestompHighInterestExts = map[string]bool{
 func isRoutineMFTPath(path string) bool {
 	lower := strings.ToLower(strings.ReplaceAll(path, "/", `\`))
 	for _, frag := range routineTimestompPathFragments {
+		if strings.Contains(lower, frag) {
+			return true
+		}
+	}
+	return false
+}
+
+func isOSBinaryDir(path string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(path, "/", `\`))
+	for _, frag := range osBinaryDirFragments {
 		if strings.Contains(lower, frag) {
 			return true
 		}
@@ -252,6 +283,11 @@ func (r ntfsTimestompingIndicatorRule) Evaluate(events []model.Event) []model.Fi
 		if isMFTMetafile(e.FilePath, e.Extra["file_name"]) || isRoutineMFTPath(e.FilePath) {
 			continue
 		}
+		// Focus on executable/script payloads; data/schema/text files routinely
+		// inherit older $SI timestamps from archives, UWP packages, and copies.
+		if !isTimestompExecOrScript(e.FilePath) {
+			continue
+		}
 		fnRaw := strings.TrimSpace(e.Extra["fn_created"])
 		if fnRaw == "" {
 			continue
@@ -261,26 +297,28 @@ func (r ntfsTimestompingIndicatorRule) Evaluate(events []model.Event) []model.Fi
 			continue
 		}
 
-		diff := fnCreated.Sub(e.Timestamp) // positive => $SI.Created is earlier than $FN.Created
-		absDiff := diff
-		if absDiff < 0 {
-			absDiff = -absDiff
-		}
-		if absDiff <= timestompThreshold {
+		// Require backdating ($SI.Created earlier than $FN.Created by > 24h).
+		diff := fnCreated.Sub(e.Timestamp)
+		if diff <= timestompThreshold {
 			continue
 		}
 
-		siEarlier := diff > 0
-		severity, confidence := model.SeverityLow, model.ConfidenceLow
-		directionDesc := fmt.Sprintf("$STANDARD_INFORMATION created time (%s) is %s LATER than $FILE_NAME created time (%s)",
-			fmtTime(e.Timestamp), formatHourDelta(absDiff), fmtTime(fnCreated))
-		if siEarlier {
-			directionDesc = fmt.Sprintf("$STANDARD_INFORMATION created time (%s) is %s EARLIER than $FILE_NAME created time (%s)",
-				fmtTime(e.Timestamp), formatHourDelta(absDiff), fmtTime(fnCreated))
-			if isTimestompExecOrScript(e.FilePath) || procclass.HasSuspiciousPath(e.FilePath) {
-				severity, confidence = model.SeverityMedium, model.ConfidenceMedium
-			}
+		zeroedSubsec := e.Timestamp.Nanosecond() == 0 && fnCreated.Nanosecond() != 0
+		if isOSBinaryDir(e.FilePath) && !zeroedSubsec {
+			continue
 		}
+
+		severity, confidence := model.SeverityLow, model.ConfidenceLow
+		if procclass.HasSuspiciousPath(e.FilePath) || zeroedSubsec {
+			severity, confidence = model.SeverityMedium, model.ConfidenceMedium
+		}
+
+		subsecNote := ""
+		if zeroedSubsec {
+			subsecNote = " ($SI sub-second component is zeroed while $FN retains sub-second precision)"
+		}
+		directionDesc := fmt.Sprintf("$STANDARD_INFORMATION created time (%s) is %s EARLIER than $FILE_NAME created time (%s)%s",
+			fmtTime(e.Timestamp), formatHourDelta(diff), fmtTime(fnCreated), subsecNote)
 
 		title := fmt.Sprintf("NTFS $SI/$FN creation timestamp discrepancy: %s", orDash(e.FilePath))
 		desc := fmt.Sprintf(
@@ -291,7 +329,23 @@ func (r ntfsTimestompingIndicatorRule) Evaluate(events []model.Event) []model.Fi
 			orDash(e.Extra["mft_file_reference"]), orDash(e.FilePath), directionDesc)
 		out = append(out, newFinding(e.CaseID, r.ID(), title, severity, confidence, desc, []string{"T1070.006"}, []model.Event{e}))
 	}
-	sortExtFindings(out)
+	// Prioritize medium severity before low, then deterministic chronological/event order,
+	// and cap per-evaluation findings so bulk archive extractions cannot flood a case.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Severity != out[j].Severity {
+			return out[i].Severity == model.SeverityMedium
+		}
+		if !out[i].FirstSeen.Equal(out[j].FirstSeen) {
+			return out[i].FirstSeen.Before(out[j].FirstSeen)
+		}
+		if len(out[i].SupportingEvents) > 0 && len(out[j].SupportingEvents) > 0 && out[i].SupportingEvents[0] != out[j].SupportingEvents[0] {
+			return out[i].SupportingEvents[0] < out[j].SupportingEvents[0]
+		}
+		return out[i].Title < out[j].Title
+	})
+	if len(out) > maxTimestompFindings {
+		out = out[:maxTimestompFindings]
+	}
 	return out
 }
 
