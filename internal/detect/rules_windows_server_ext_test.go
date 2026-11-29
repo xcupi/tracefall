@@ -12,58 +12,106 @@ import (
 
 func TestEventLogClearedRule(t *testing.T) {
 	base := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
-	events := []model.Event{
-		{
-			ID: "e-1102", CaseID: "c1", Host: "DC01", User: "admin", Timestamp: base,
+	mk1102 := func(id, host string, off time.Duration) model.Event {
+		return model.Event{
+			ID: id, CaseID: "c1", Host: host, User: "admin", Timestamp: base.Add(off),
 			ArtifactType: model.ArtifactWindowsEventLog, EventType: model.EventLogCleared, EventID: 1102,
 			Extra: map[string]string{
 				"event_provider": "Microsoft-Windows-Eventlog", "event_channel": "Security",
 				"cleared_channel": "Security", "outcome": "success",
 			},
-		},
-		{
-			ID: "e-104", CaseID: "c1", Host: "DC01", User: "admin", Timestamp: base.Add(time.Minute),
+		}
+	}
+	mk104 := func(id, host, cleared string, off time.Duration) model.Event {
+		return model.Event{
+			ID: id, CaseID: "c1", Host: host, User: "admin", Timestamp: base.Add(off),
 			ArtifactType: model.ArtifactWindowsEventLog, EventType: model.EventLogCleared, EventID: 104,
 			Extra: map[string]string{
 				"event_provider": "Microsoft-Windows-Eventlog", "event_channel": "System",
-				"cleared_channel": "Microsoft-Windows-PowerShell/Operational", "outcome": "success",
+				"cleared_channel": cleared, "outcome": "success",
 			},
-		},
-		{
-			ID: "e-4719", CaseID: "c1", Host: "DC01", User: "admin", Timestamp: base.Add(2 * time.Minute),
-			ArtifactType: model.ArtifactWindowsEventLog, EventType: model.EventAuditPolicyChange, EventID: 4719,
-			Extra: map[string]string{
-				"event_provider": "Microsoft-Windows-Security-Auditing", "event_channel": "Security",
-				"audit_subcategory_guid": "{0CCE9215-69AE-11D9-BED3-505054503030}", "outcome": "success",
-			},
-		},
-		// Negatives: failed outcome, wrong provider, wrong EventID.
-		{
-			ID: "e-neg-fail", CaseID: "c1", Host: "DC01", Timestamp: base.Add(3 * time.Minute),
-			ArtifactType: model.ArtifactWindowsEventLog, EventType: model.EventLogCleared, EventID: 1102,
-			Extra: map[string]string{"event_provider": "Microsoft-Windows-Eventlog", "event_channel": "Security", "outcome": "failure"},
-		},
-		{
-			ID: "e-neg-prov", CaseID: "c1", Host: "DC01", Timestamp: base.Add(4 * time.Minute),
-			ArtifactType: model.ArtifactWindowsEventLog, EventType: model.EventLogCleared, EventID: 1102,
-			Extra: map[string]string{"event_provider": "OtherProvider", "event_channel": "Security", "outcome": "success"},
-		},
+		}
 	}
 
 	r := eventLogClearedRule{}
-	got := r.Evaluate(events)
-	if len(got) != 3 {
-		t.Fatalf("got %d findings, want 3: %+v", len(got), got)
-	}
-	if got[0].SupportingEvents[0] != "e-1102" || got[0].Severity != model.SeverityHigh || got[0].Techniques[0] != "T1070.001" {
-		t.Errorf("1102 finding unexpected: %+v", got[0])
-	}
-	if got[1].SupportingEvents[0] != "e-104" || got[1].Severity != model.SeverityMedium || got[1].Techniques[0] != "T1070.001" {
-		t.Errorf("104 finding unexpected: %+v", got[1])
-	}
-	if got[2].SupportingEvents[0] != "e-4719" || got[2].Severity != model.SeverityMedium || got[2].Techniques[0] != "T1070.001" {
-		t.Errorf("4719 finding unexpected: %+v", got[2])
-	}
+
+	t.Run("multi-channel burst including Security 1102 emits one grouped high finding", func(t *testing.T) {
+		events := []model.Event{
+			mk1102("b-sec", "DC01", 0),
+			mk104("b-ps", "DC01", "Microsoft-Windows-PowerShell/Operational", 30*time.Second),
+			mk104("b-sys", "DC01", "System", 90*time.Second),
+		}
+		got := r.Evaluate(events)
+		if len(got) != 1 {
+			t.Fatalf("got %d findings, want 1 grouped burst finding: %+v", len(got), got)
+		}
+		f := got[0]
+		if f.Severity != model.SeverityHigh || f.Confidence != model.ConfidenceHigh {
+			t.Errorf("burst severity/confidence = %s/%s, want high/high", f.Severity, f.Confidence)
+		}
+		if len(f.SupportingEvents) != 3 {
+			t.Errorf("burst supporting events = %v, want 3 events", f.SupportingEvents)
+		}
+		if len(f.Techniques) != 1 || f.Techniques[0] != "T1070.001" {
+			t.Errorf("burst techniques = %v, want [T1070.001]", f.Techniques)
+		}
+		if !strings.Contains(f.Title, "3 channels") {
+			t.Errorf("unexpected burst title: %q", f.Title)
+		}
+	})
+
+	t.Run("multi-channel 104-only burst within 5 minutes emits one grouped high finding", func(t *testing.T) {
+		events := []model.Event{
+			mk104("c-ps", "SRV02", "Microsoft-Windows-PowerShell/Operational", 0),
+			mk104("c-app", "SRV02", "Application", 2*time.Minute),
+		}
+		got := r.Evaluate(events)
+		if len(got) != 1 {
+			t.Fatalf("got %d findings, want 1: %+v", len(got), got)
+		}
+		if got[0].Severity != model.SeverityHigh || len(got[0].SupportingEvents) != 2 {
+			t.Errorf("unexpected 104 burst finding: %+v", got[0])
+		}
+	})
+
+	t.Run("standalone 1102 fires high; single-channel 104 and 4719 do not duplicate baseline rules", func(t *testing.T) {
+		events := []model.Event{
+			mk1102("e-1102", "DC01", 0),
+			// >5 minutes later: standalone single-channel 104 must NOT fire here (handled by windows-event-log-cleared).
+			mk104("e-104-single", "DC01", "Microsoft-Windows-PowerShell/Operational", 10*time.Minute),
+			// Same channel cleared twice in 1 minute (only 1 distinct channel) must NOT trigger multi-channel burst.
+			mk104("e-104-dup1", "SRV03", "Application", 0),
+			mk104("e-104-dup2", "SRV03", "Application", time.Minute),
+			// Standalone 4719 must NOT fire here (handled by windows-audit-policy-changed).
+			{
+				ID: "e-4719", CaseID: "c1", Host: "DC01", User: "admin", Timestamp: base.Add(2 * time.Minute),
+				ArtifactType: model.ArtifactWindowsEventLog, EventType: model.EventAuditPolicyChange, EventID: 4719,
+				Extra: map[string]string{
+					"event_provider": "Microsoft-Windows-Security-Auditing", "event_channel": "Security",
+					"audit_subcategory_guid": "{0CCE9215-69AE-11D9-BED3-505054503030}", "outcome": "success",
+				},
+			},
+			// Negatives: failed outcome, wrong provider.
+			{
+				ID: "e-neg-fail", CaseID: "c1", Host: "DC01", Timestamp: base.Add(15 * time.Minute),
+				ArtifactType: model.ArtifactWindowsEventLog, EventType: model.EventLogCleared, EventID: 1102,
+				Extra: map[string]string{"event_provider": "Microsoft-Windows-Eventlog", "event_channel": "Security", "outcome": "failure"},
+			},
+			{
+				ID: "e-neg-prov", CaseID: "c1", Host: "DC01", Timestamp: base.Add(20 * time.Minute),
+				ArtifactType: model.ArtifactWindowsEventLog, EventType: model.EventLogCleared, EventID: 1102,
+				Extra: map[string]string{"event_provider": "OtherProvider", "event_channel": "Security", "outcome": "success"},
+			},
+		}
+
+		got := r.Evaluate(events)
+		if len(got) != 1 {
+			t.Fatalf("got %d findings, want 1 (only standalone 1102): %+v", len(got), got)
+		}
+		if got[0].SupportingEvents[0] != "e-1102" || got[0].Severity != model.SeverityHigh || got[0].Techniques[0] != "T1070.001" {
+			t.Errorf("1102 finding unexpected: %+v", got[0])
+		}
+	})
 }
 
 func TestShadowCopyDeletionRule(t *testing.T) {

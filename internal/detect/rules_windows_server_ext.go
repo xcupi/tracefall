@@ -39,20 +39,28 @@ func sortExtFindings(out []model.Finding) {
 
 // ---------- Rule 1: event-log-cleared ----------
 
+const logClearBurstWindow = 5 * time.Minute
+
 type eventLogClearedRule struct{}
 
 func (eventLogClearedRule) ID() string { return "event-log-cleared" }
 
 func (eventLogClearedRule) Inputs() model.EventFilter {
-	return model.EventFilter{Types: []string{model.EventLogCleared, model.EventAuditPolicyChange}}
+	return model.EventFilter{Types: []string{model.EventLogCleared}}
+}
+
+func clearedChannelFor(e model.Event) string {
+	if e.EventID == 1102 {
+		return firstNonEmptyStr(e.Extra["cleared_channel"], "Security")
+	}
+	return firstNonEmptyStr(e.Extra["cleared_channel"], "System")
 }
 
 func (r eventLogClearedRule) Evaluate(events []model.Event) []model.Finding {
-	var out []model.Finding
-	for _, e := range events {
-		if e.EventType != model.EventLogCleared && e.EventType != model.EventAuditPolicyChange {
-			continue
-		}
+	type scopeKey struct{ caseID, scope string }
+	byScope := map[scopeKey][]model.Event{}
+
+	for _, e := range byType(events, model.EventLogCleared) {
 		if e.ArtifactType != "" && e.ArtifactType != model.ArtifactWindowsEventLog {
 			continue
 		}
@@ -62,66 +70,126 @@ func (r eventLogClearedRule) Evaluate(events []model.Event) []model.Finding {
 		prov := e.Extra["event_provider"]
 		ch := e.Extra["event_channel"]
 
-		var title, desc, sev string
-		var techniques []string
-
-		switch {
-		case e.EventType == model.EventLogCleared && e.EventID == 1102:
+		switch e.EventID {
+		case 1102:
 			if prov != "" && !strings.EqualFold(prov, "Microsoft-Windows-Eventlog") {
 				continue
 			}
 			if ch != "" && !strings.EqualFold(ch, "Security") {
 				continue
 			}
-			sev = model.SeverityHigh
-			techniques = []string{"T1070.001"}
-			title = fmt.Sprintf("Windows Security event log cleared (Event 1102) on %s", orDash(e.Host))
-			desc = fmt.Sprintf(
-				"Windows Security event log clearing (Event ID 1102) was recorded on host %s at %s by actor %s. "+
-					"Clearing the Security audit log can be used to remove intrusion evidence, though authorized maintenance also emits Event 1102. "+
-					"This observation does not establish malicious intent or which prior records were lost; corroborate with change tickets and centralized log forwarding.",
-				orDash(e.Host), fmtTime(e.Timestamp), orDash(e.User))
-
-		case e.EventType == model.EventLogCleared && e.EventID == 104:
+		case 104:
 			if prov != "" && !strings.EqualFold(prov, "Microsoft-Windows-Eventlog") {
 				continue
 			}
 			if ch != "" && !strings.EqualFold(ch, "System") {
 				continue
 			}
-			sev = model.SeverityMedium
-			techniques = []string{"T1070.001"}
-			cleared := orDash(e.Extra["cleared_channel"])
-			title = fmt.Sprintf("Windows event log cleared: %s (Event 104) on %s", cleared, orDash(e.Host))
-			desc = fmt.Sprintf(
-				"Windows Event Log recorded clearing of channel %q (Event ID 104) on host %s at %s by actor %s. "+
-					"Log clearing can indicate anti-forensic activity, though routine administration can also clear operational logs. "+
-					"This record does not establish malicious intent or which records were lost.",
-				cleared, orDash(e.Host), fmtTime(e.Timestamp), orDash(e.User))
-
-		case e.EventType == model.EventAuditPolicyChange && e.EventID == 4719:
-			if prov != "" && !strings.EqualFold(prov, "Microsoft-Windows-Security-Auditing") {
-				continue
-			}
-			if ch != "" && !strings.EqualFold(ch, "Security") {
-				continue
-			}
-			sev = model.SeverityMedium
-			techniques = []string{"T1070.001", "T1562.002"}
-			subcat := orDash(e.Extra["audit_subcategory_guid"])
-			title = fmt.Sprintf("Windows system audit policy modified (Event 4719) on %s", orDash(e.Host))
-			desc = fmt.Sprintf(
-				"Windows Security auditing recorded a system audit policy change (Event ID 4719, subcategory %s) on host %s at %s by actor %s. "+
-					"Disabling or weakening audit subcategories impairs forensic visibility, though Group Policy and authorized administration also generate Event 4719. "+
-					"Verify the effective audit policy and change authorization.",
-				subcat, orDash(e.Host), fmtTime(e.Timestamp), orDash(e.User))
-
 		default:
 			continue
 		}
 
-		out = append(out, newFinding(e.CaseID, r.ID(), title, sev, model.ConfidenceHigh, desc, techniques, []model.Event{e}))
+		sk := scopeKey{caseID: e.CaseID, scope: avScope(e)}
+		byScope[sk] = append(byScope[sk], e)
 	}
+
+	keys := make([]scopeKey, 0, len(byScope))
+	for k := range byScope {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].caseID != keys[j].caseID {
+			return keys[i].caseID < keys[j].caseID
+		}
+		return keys[i].scope < keys[j].scope
+	})
+
+	var out []model.Finding
+	for _, sk := range keys {
+		evs := byScope[sk]
+		sort.Slice(evs, func(i, j int) bool {
+			if !evs[i].Timestamp.Equal(evs[j].Timestamp) {
+				if evs[i].Timestamp.IsZero() {
+					return false
+				}
+				if evs[j].Timestamp.IsZero() {
+					return true
+				}
+				return evs[i].Timestamp.Before(evs[j].Timestamp)
+			}
+			return evs[i].ID < evs[j].ID
+		})
+
+		// Partition dated events into 5-minute clusters per host; undated events
+		// stay singletons so zero timestamps never merge unrelated records.
+		var clusters [][]model.Event
+		for _, e := range evs {
+			if len(clusters) == 0 || e.Timestamp.IsZero() || clusters[len(clusters)-1][0].Timestamp.IsZero() ||
+				e.Timestamp.Sub(clusters[len(clusters)-1][0].Timestamp) > logClearBurstWindow {
+				clusters = append(clusters, []model.Event{e})
+			} else {
+				clusters[len(clusters)-1] = append(clusters[len(clusters)-1], e)
+			}
+		}
+
+		for _, cluster := range clusters {
+			chanDisplay := map[string]string{}
+			actorSeen := map[string]bool{}
+			var actors []string
+			for _, e := range cluster {
+				ch := clearedChannelFor(e)
+				key := strings.ToLower(strings.TrimSpace(ch))
+				if _, exists := chanDisplay[key]; !exists {
+					chanDisplay[key] = ch
+				}
+				if u := strings.TrimSpace(e.User); u != "" && !actorSeen[strings.ToLower(u)] {
+					actorSeen[strings.ToLower(u)] = true
+					actors = append(actors, u)
+				}
+			}
+
+			if len(chanDisplay) >= 2 {
+				channels := make([]string, 0, len(chanDisplay))
+				for _, name := range chanDisplay {
+					channels = append(channels, name)
+				}
+				sort.Strings(channels)
+				sort.Strings(actors)
+				actorText := "(unknown)"
+				if len(actors) > 0 {
+					actorText = strings.Join(actors, ", ")
+				}
+				first := cluster[0]
+				last := cluster[len(cluster)-1]
+				title := fmt.Sprintf("Multi-channel Windows event log clearing burst (%d channels) on %s", len(channels), orDash(first.Host))
+				desc := fmt.Sprintf(
+					"Windows Event Log recorded %d log-clearing events across %d distinct channels (%s) on host %s between %s and %s by actor(s) %s. "+
+						"Clearing multiple event log channels in rapid succession is a high-signal indicator of anti-forensic log wiping, "+
+						"though automated maintenance scripts can also clear multiple logs. This observation does not establish malicious intent or which prior records were lost; corroborate with change tickets and centralized log forwarding.",
+					len(cluster), len(channels), strings.Join(channels, ", "), orDash(first.Host),
+					fmtTime(first.Timestamp), fmtTime(last.Timestamp), actorText)
+				out = append(out, newFinding(first.CaseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1070.001"}, capEvents(cluster)))
+				continue
+			}
+
+			// Not a multi-channel burst: escalate standalone Security 1102 clearing
+			// only; single-channel System 104 and standalone 4719 remain covered by
+			// windows-event-log-cleared / windows-audit-policy-changed without duplication.
+			for _, e := range cluster {
+				if e.EventID != 1102 {
+					continue
+				}
+				title := fmt.Sprintf("Windows Security event log cleared (Event 1102) on %s", orDash(e.Host))
+				desc := fmt.Sprintf(
+					"Windows Security event log clearing (Event ID 1102) was recorded on host %s at %s by actor %s. "+
+						"Clearing the Security audit log can be used to remove intrusion evidence, though authorized maintenance also emits Event 1102. "+
+						"This observation does not establish malicious intent or which prior records were lost; corroborate with change tickets and centralized log forwarding.",
+					orDash(e.Host), fmtTime(e.Timestamp), orDash(e.User))
+				out = append(out, newFinding(e.CaseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1070.001"}, []model.Event{e}))
+			}
+		}
+	}
+
 	sortExtFindings(out)
 	return out
 }

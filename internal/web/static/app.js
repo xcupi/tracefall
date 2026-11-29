@@ -1172,6 +1172,8 @@ const EVENT_CATEGORIES = {
   bits_transfer: "network",
   directory_service_access: "account",
   directory_service_modify: "account",
+  certificate_service: "account",
+  dns_server_audit: "system",
   session_end: "authentication",
   system_boot: "other",
   // An su attempt is a change of account, so it is an authentication event.
