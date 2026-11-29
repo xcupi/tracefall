@@ -72,7 +72,7 @@ func All() []Rule {
 		executableFromBareAddress{},
 		browserDownloadOffensiveTool{},
 		edrContainmentActivity{}, // responder activity; see rules_edr_containment.go
-	}, append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...)...)
+	}, append(append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), windowsExfilCredRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...)...)
 }
 
 // ---------- Rule 1: Office application spawning PowerShell ----------
@@ -1043,10 +1043,16 @@ func (r servicePersistence) Evaluate(events []model.Event) []model.Finding {
 			isBenignStockHypervisorOrOSService(e.Extra["service_name"], e.FilePath) {
 			continue
 		}
-		suspicious := procclass.HasSuspiciousPath(e.FilePath) || procclass.IsScriptHost(e.ProcessName) || procclass.IsPowerShell(e.ProcessName)
+		winRootSusp := isSuspiciousWindowsRootServiceExe(e.FilePath)
+		suspicious := procclass.HasSuspiciousPath(e.FilePath) || procclass.IsScriptHost(e.ProcessName) || procclass.IsPowerShell(e.ProcessName) || winRootSusp
 		severity, confidence := model.SeverityLow, model.ConfidenceLow
+		techniques := []string{"T1543.003"}
 		if suspicious {
 			severity, confidence = model.SeverityHigh, model.ConfidenceMedium
+			if winRootSusp {
+				confidence = model.ConfidenceHigh
+				techniques = []string{"T1569.002", "T1543.003"}
+			}
 		}
 		title := fmt.Sprintf("Service installed: %s", orDash(e.Extra["service_name"]))
 		desc := fmt.Sprintf(
@@ -1054,13 +1060,57 @@ func (r servicePersistence) Evaluate(events []model.Event) []model.Finding {
 				"installation is a weak indicator on its own -- reported as an observed persistence mechanism, "+
 				"not a malware verdict; see correlated findings for corroborating evidence.",
 			orDash(e.Extra["service_name"]), e.Host, fmtTime(e.Timestamp), orDash(cmdsem.Redact(e.FilePath)), orDash(e.Extra["start_type"]))
-		if suspicious {
+		if winRootSusp {
+			desc += " The service binary is a non-standard executable placed directly in the Windows root directory (%SystemRoot%\\), a classic remote service execution signature (T1569.002)."
+		} else if suspicious {
 			desc += " The service binary is in a user-writable/non-standard location, or invokes a scripting interpreter -- both raise confidence."
 		}
 		findings = append(findings, newFinding(e.CaseID, r.ID(), title, severity, confidence, desc,
-			[]string{"T1543.003"}, []model.Event{e}))
+			techniques, []model.Event{e}))
 	}
 	return findings
+}
+
+var benignWindowsRootServiceExes = map[string]bool{
+	"sysmon.exe": true, "sysmon64.exe": true,
+	"explorer.exe": true, "hh.exe": true, "regedit.exe": true,
+	"notepad.exe": true, "winhlp32.exe": true, "splwow64.exe": true,
+	"bfsvc.exe": true, "helppane.exe": true, "write.exe": true,
+	"twunk_32.exe": true, "msiexec.exe": true,
+}
+
+// isSuspiciousWindowsRootServiceExe detects non-standard executables installed
+// directly under %SystemRoot%\ or C:\Windows\ (with no subdirectory), a classic
+// remote-execution service staging pattern used by PsExec/SMBExec frameworks.
+func isSuspiciousWindowsRootServiceExe(imagePath string) bool {
+	raw := strings.TrimSpace(imagePath)
+	if raw == "" {
+		return false
+	}
+	if strings.HasPrefix(raw, `"`) {
+		if end := strings.Index(raw[1:], `"`); end > 0 {
+			raw = raw[1 : 1+end]
+		}
+	} else if sp := strings.IndexByte(raw, ' '); sp > 0 {
+		raw = raw[:sp]
+	}
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(raw), "/", `\`))
+	var rest string
+	switch {
+	case strings.HasPrefix(norm, `%systemroot%\`):
+		rest = norm[len(`%systemroot%\`):]
+	case strings.HasPrefix(norm, `%windir%\`):
+		rest = norm[len(`%windir%\`):]
+	case len(norm) > len(`c:\windows\`) && norm[1:11] == `:\windows\`:
+		rest = norm[11:]
+	default:
+		return false
+	}
+	// Must be directly in the Windows root folder (no subdirectory such as system32\).
+	if rest == "" || strings.Contains(rest, `\`) || !strings.HasSuffix(rest, ".exe") {
+		return false
+	}
+	return !benignWindowsRootServiceExes[rest]
 }
 
 // isBenignDefenderMpKslDriverService recognizes transient Microsoft Defender
