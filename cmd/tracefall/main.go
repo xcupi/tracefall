@@ -117,6 +117,46 @@ func volatilityWorkersFromEnv(getenv func(string) string) (int, error) {
 	return n, nil
 }
 
+// configureVolatilityFromEnv registers Volatility 3 on svc when
+// TRACEFALL_VOLATILITY is set. Shared by server mode and `tracefall analyze`
+// so both honour the exact same memory-analysis environment variables.
+func configureVolatilityFromEnv(svc *api.Service, getenv func(string) string, logger *slog.Logger) error {
+	if getenv == nil {
+		return nil
+	}
+	vol := getenv("TRACEFALL_VOLATILITY")
+	if vol == "" {
+		return nil
+	}
+	mcfg := memory.Config{
+		Vol:              vol,
+		SymbolDirs:       splitList(getenv("TRACEFALL_VOLATILITY_SYMBOLS")),
+		CacheDir:         getenv("TRACEFALL_VOLATILITY_CACHE"),
+		AllowUnsandboxed: getenv("TRACEFALL_VOLATILITY_ALLOW_UNSANDBOXED") == "1",
+	}
+	if v := getenv("TRACEFALL_VOLATILITY_TIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("TRACEFALL_VOLATILITY_TIMEOUT: %w", err)
+		}
+		mcfg.Timeout = d
+	}
+	workers, err := volatilityWorkersFromEnv(getenv)
+	if err != nil {
+		return err
+	}
+	mcfg.Workers = workers
+	runner, err := memory.NewRunner(mcfg)
+	if err != nil {
+		return fmt.Errorf("memory analysis: %w", err)
+	}
+	svc.SetMemoryRunner(runner)
+	if logger != nil {
+		logger.Info("memory analysis enabled", "isolation", string(runner.Isolation()), "workers", runner.Workers())
+	}
+	return nil
+}
+
 func main() {
 	// Offline subcommand: checking a report bundle needs no database,
 	// no server and no configuration, so it runs before any of them.
@@ -125,6 +165,11 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "verify-report" {
 		os.Exit(verifyReportCmd(os.Args[2:], os.Stdout))
+	}
+	// Headless batch CLI mode: full ingest -> correlate -> detect -> optional AI
+	// -> report generation end-to-end without starting an HTTP server.
+	if len(os.Args) > 1 && os.Args[1] == "analyze" {
+		os.Exit(analyzeCmd(os.Args[2:], os.Stdout, os.Stderr, os.Getenv))
 	}
 	// Offline subcommand: reading a kernel PDB identity out of an image (or
 	// running Volatility's own PDB converter) needs no database, no server and
@@ -248,34 +293,9 @@ func main() {
 	// Memory analysis is optional: it needs Volatility 3, which Tracefall
 	// does not ship. Without it, memory images are refused with a message
 	// that says how to enable it; everything else works as before.
-	if vol := os.Getenv("TRACEFALL_VOLATILITY"); vol != "" {
-		mcfg := memory.Config{
-			Vol:              vol,
-			SymbolDirs:       splitList(os.Getenv("TRACEFALL_VOLATILITY_SYMBOLS")),
-			CacheDir:         os.Getenv("TRACEFALL_VOLATILITY_CACHE"),
-			AllowUnsandboxed: os.Getenv("TRACEFALL_VOLATILITY_ALLOW_UNSANDBOXED") == "1",
-		}
-		if v := os.Getenv("TRACEFALL_VOLATILITY_TIMEOUT"); v != "" {
-			d, err := time.ParseDuration(v)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "TRACEFALL_VOLATILITY_TIMEOUT: %v\n", err)
-				os.Exit(1)
-			}
-			mcfg.Timeout = d
-		}
-		workers, err := volatilityWorkersFromEnv(os.Getenv)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "%v\n", err)
-			os.Exit(1)
-		}
-		mcfg.Workers = workers
-		runner, err := memory.NewRunner(mcfg)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "memory analysis: %v\n", err)
-			os.Exit(1)
-		}
-		svc.SetMemoryRunner(runner)
-		slog.Info("memory analysis enabled", "isolation", string(runner.Isolation()), "workers", runner.Workers())
+	if err := configureVolatilityFromEnv(svc, os.Getenv, logger); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
 	}
 
 	// Integration credentials are server-owned, not case records. The UI can

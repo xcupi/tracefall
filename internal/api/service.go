@@ -774,6 +774,18 @@ func (s *Service) DiscoverEvidenceFromPath(caseID, path string) (DiscoverResult,
 		if sniffDiskImage(path) {
 			return s.discoverDiskImageFromPath(caseID, path)
 		}
+		// A ZIP archive (e.g. a KAPE triage package): opened read-only and
+		// processed through the same staging, integrity-hashing, and safe
+		// extraction path as an uploaded archive. The original file on disk
+		// is never modified or moved.
+		if sniffZIPFile(path) {
+			f, err := os.Open(path)
+			if err != nil {
+				return DiscoverResult{}, fmt.Errorf("%w: %s", ErrEvidencePathNotFound, path)
+			}
+			defer f.Close()
+			return s.DiscoverEvidenceFromUpload(caseID, f, filepath.Base(path))
+		}
 		// A memory image, recognised by magic or a memory-style name.
 		if sniffMemoryImage(path, path) {
 			return s.discoverMemoryImageFromPath(caseID, path)
@@ -831,6 +843,28 @@ func (s *Service) DiscoverEvidenceFromPath(caseID, path string) (DiscoverResult,
 		fmt.Sprintf("Evidence discovered from local path %q: %d file(s), %d supported", path, res.DiscoveredCount, res.SupportedCount))
 	res.RelatedCollections = s.discoverNestedMemoryImages(caseID, path)
 	return res, nil
+}
+
+// sniffZIPFile reports whether path is a ZIP archive, either by ZIP magic
+// bytes (PK\x03\x04, PK\x05\x06, PK\x07\x08) or a .zip filename extension so a
+// corrupt .zip is classified as an invalid archive rather than an unsupported
+// file type.
+func sniffZIPFile(path string) bool {
+	if strings.EqualFold(filepath.Ext(path), ".zip") {
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var head [4]byte
+	n, _ := f.ReadAt(head[:], 0)
+	if n < 4 {
+		return false
+	}
+	h := string(head[:4])
+	return h == "PK\x03\x04" || h == "PK\x05\x06" || h == "PK\x07\x08"
 }
 
 // DiscoverEvidenceFromUpload accepts an uploaded KAPE package as a ZIP
