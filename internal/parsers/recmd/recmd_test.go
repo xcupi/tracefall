@@ -205,3 +205,39 @@ func TestParse_RegistryASEPsPrecisionAndScale(t *testing.T) {
 		t.Fatalf("ParseStream of 40,020-row ASEP CSV took %v, want < 2s", elapsed)
 	}
 }
+
+func TestParseBulkASEP_SnapshotPersistenceLeadGating(t *testing.T) {
+	dir := t.TempDir()
+	csvPath := filepath.Join(dir, "20250101_RECmd_Batch_RegistryASEPs_Output.csv")
+	content := strings.Join([]string{
+		"HivePath,HiveType,Description,Category,KeyPath,ValueName,ValueType,ValueData,LastWriteTimestamp",
+		`C:\Windows\System32\config\SYSTEM,SYSTEM,Services,ASEP,ROOT\ControlSet001\Services\BthA2dp,ImagePath,RegExpandSz,\SystemRoot\System32\drivers\BthA2dp.sys,2025-01-01 00:00:00`,
+		`C:\Windows\System32\config\SYSTEM,SYSTEM,Services,ASEP,ROOT\ControlSet001\Services\BadSvc,ImagePath,RegExpandSz,C:\Users\Public\implant.exe,2025-01-01 00:00:01`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,Winlogon,ASEP,ROOT\Microsoft\Windows NT\CurrentVersion\Winlogon\GPExtensions\{BA649533-0AAC-4E04-B9BC-4DBAE0325B12},DllName,RegSz,gptext.dll,2025-01-01 00:00:02`,
+		`C:\Users\alice\NTUSER.DAT,NTUSER,Startup,ASEP,ROOT\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders,Startup,RegExpandSz,%USERPROFILE%\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup,2025-01-01 00:00:03`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(csvPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := New().Parse(csvPath)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(res.Events) != 3 {
+		t.Fatalf("got %d events, want 3 (GPExtensions excluded): %+v", len(res.Events), res.Events)
+	}
+	byKey := map[string]string{}
+	for _, ev := range res.Events {
+		byKey[ev.RegistryPath] = ev.Extra["persistence_lead"]
+	}
+	if byKey[`ROOT\ControlSet001\Services\BthA2dp\ImagePath`] != "false" {
+		t.Errorf("stock driver ImagePath should have persistence_lead=false, got %q", byKey[`ROOT\ControlSet001\Services\BthA2dp\ImagePath`])
+	}
+	if byKey[`ROOT\ControlSet001\Services\BadSvc\ImagePath`] == "false" {
+		t.Errorf("suspicious user-path service ImagePath must remain a lead")
+	}
+	if byKey[`ROOT\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders\Startup`] != "false" {
+		t.Errorf("default Startup User Shell Folder should have persistence_lead=false")
+	}
+}
