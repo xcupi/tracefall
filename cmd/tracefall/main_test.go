@@ -66,3 +66,43 @@ func TestBrowserURL(t *testing.T) {
 		}
 	}
 }
+
+func TestVolatilityWorkersFromEnv(t *testing.T) {
+	valid := map[string]int{
+		"":    0,
+		"   ": 0,
+		"1":   1,
+		"2":   2,
+		"3":   3,
+		"4":   4,
+		" 3 ": 3,
+	}
+	for raw, want := range valid {
+		got, err := volatilityWorkersFromEnv(func(k string) string {
+			if k == "TRACEFALL_VOLATILITY_WORKERS" {
+				return raw
+			}
+			return ""
+		})
+		if err != nil || got != want {
+			t.Errorf("TRACEFALL_VOLATILITY_WORKERS=%q -> (%d, %v), want (%d, nil)", raw, got, err, want)
+		}
+	}
+
+	invalid := []string{"0", "-1", "5", "16", "abc", "2.5"}
+	for _, raw := range invalid {
+		got, err := volatilityWorkersFromEnv(func(k string) string {
+			if k == "TRACEFALL_VOLATILITY_WORKERS" {
+				return raw
+			}
+			return ""
+		})
+		if err == nil {
+			t.Errorf("TRACEFALL_VOLATILITY_WORKERS=%q -> (%d, nil), want error", raw, got)
+			continue
+		}
+		if !strings.Contains(err.Error(), "TRACEFALL_VOLATILITY_WORKERS") {
+			t.Errorf("error %q does not name TRACEFALL_VOLATILITY_WORKERS", err.Error())
+		}
+	}
+}

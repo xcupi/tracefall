@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -383,5 +384,267 @@ func TestRealVolatility_ListsPluginsAndReportsItsVersion(t *testing.T) {
 	}
 	if v, err := r.Version(context.Background()); err != nil || !strings.Contains(v, ".") {
 		t.Errorf("version = %q %v", v, err)
+	}
+}
+
+func TestNewRunner_WorkersDefaultAndClamp(t *testing.T) {
+	vol, _ := newFake(t)
+	cases := []struct {
+		in   int
+		want int
+	}{
+		{-5, 2},
+		{0, 2},
+		{1, 1},
+		{2, 2},
+		{3, 3},
+		{4, 4},
+		{9, 4},
+	}
+	for _, tc := range cases {
+		r := newRunner(t, vol, func(c *Config) {
+			c.AllowUnsandboxed = true
+			c.Workers = tc.in
+		})
+		if got := r.Workers(); got != tc.want {
+			t.Errorf("Workers(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestCollect_ParallelWorkersRunConcurrentlyWithDeterministicOrder(t *testing.T) {
+	// Fake vol that sleeps per plugin, records the --cache-path it received,
+	// writes to a cache marker file, and checks for pre-seeded identifier.cache.
+	const parallelVolPy = `#!/usr/bin/python3
+import json, os, sys, time
+a = sys.argv[1:]
+PLUGINS = [
+    "windows.info.Info",
+    "windows.pslist.PsList",
+    "windows.psscan.PsScan",
+    "windows.malware.malfind.Malfind",
+]
+if a and a[0] == "-h":
+    print("Volatility 3 Framework 2.99.0")
+    print("    plugin:")
+    for p in PLUGINS:
+        print("    " + p)
+    sys.exit(0)
+cache = a[a.index("--cache-path") + 1]
+plugin = [x for x in a if x.startswith("windows.")][-1]
+if plugin == "windows.info.Info":
+    with open(os.path.join(cache, "identifier.cache"), "w") as fh:
+        fh.write("warm-seed")
+    print()
+    print(json.dumps([{"Variable": "SystemTime", "Value": "2026-02-01 09:30:00+00:00", "__children": []}]))
+    sys.exit(0)
+# Each of the 3 plugins sleeps 350ms; 3 workers should finish well under serial 1050ms.
+time.sleep(0.35)
+seeded = os.path.exists(os.path.join(cache, "identifier.cache"))
+print()
+print(json.dumps([{"Plugin": plugin, "CacheDir": cache, "Seeded": seeded, "__children": []}]))
+`
+	volDir := t.TempDir()
+	vol := filepath.Join(volDir, "vol")
+	if err := os.WriteFile(vol, []byte(parallelVolPy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img := filepath.Join(t.TempDir(), "mem.raw")
+	if err := os.WriteFile(img, []byte("synthetic"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	baseCache := t.TempDir()
+	r, err := NewRunner(Config{
+		Vol:              vol,
+		CacheDir:         baseCache,
+		Timeout:          30 * time.Second,
+		PluginTimeout:    10 * time.Second,
+		Workers:          3,
+		AllowUnsandboxed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu       sync.Mutex
+		progress []string
+	)
+	start := time.Now()
+	a, err := Collect(context.Background(), r, img, func(p string) {
+		mu.Lock()
+		progress = append(progress, p)
+		mu.Unlock()
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	// Serial execution of 3 x 350ms plugins would take >= 1.05s; with 3 workers
+	// it should complete in ~0.4-0.7s. Give generous headroom for CI/race overhead
+	// while still proving concurrent execution.
+	if elapsed >= 950*time.Millisecond {
+		t.Errorf("parallel Collect with Workers=3 took %s; expected concurrent execution faster than serial (>= 1.05s)", elapsed)
+	}
+
+	// Deterministic plugin ordering matching plan order.
+	if len(a.Plugins) != len(plan) {
+		t.Fatalf("len(a.Plugins) = %d, want %d", len(a.Plugins), len(plan))
+	}
+	for i, p := range plan {
+		if a.Plugins[i].Logical != p.logical {
+			t.Errorf("a.Plugins[%d].Logical = %q, want %q", i, a.Plugins[i].Logical, p.logical)
+		}
+	}
+
+	// Verify all 3 runnable plugins succeeded, got distinct worker cache dirs,
+	// and received the pre-seeded identifier.cache from Identify.
+	seenCaches := map[string]bool{}
+	for _, logical := range []string{"pslist", "psscan", "malfind"} {
+		var found *PluginResult
+		for i := range a.Plugins {
+			if a.Plugins[i].Logical == logical {
+				found = &a.Plugins[i]
+				break
+			}
+		}
+		if found == nil || found.Status != StatusOK || len(found.Rows) != 1 {
+			t.Fatalf("%s: unexpected result %+v", logical, found)
+		}
+		cd, _ := found.Rows[0]["CacheDir"].(string)
+		seeded, _ := found.Rows[0]["Seeded"].(bool)
+		if !strings.HasPrefix(cd, filepath.Join(baseCache, "worker-")) {
+			t.Errorf("%s cache dir = %q, want under %s/worker-*", logical, cd, baseCache)
+		}
+		if !seeded {
+			t.Errorf("%s did not see pre-seeded identifier.cache in %q", logical, cd)
+		}
+		seenCaches[cd] = true
+	}
+	if len(seenCaches) != 3 {
+		t.Errorf("expected 3 distinct worker cache directories, got %v", seenCaches)
+	}
+	if len(progress) != 4 { // info + 3 plugins
+		t.Errorf("progress calls = %v, want 4", progress)
+	}
+}
+
+func TestCollect_ParallelContextCancellationStopsPendingWorkers(t *testing.T) {
+	const slowVolPy = `#!/usr/bin/python3
+import json, sys, time
+a = sys.argv[1:]
+PLUGINS = [
+    "windows.info.Info",
+    "windows.pslist.PsList",
+    "windows.psscan.PsScan",
+    "windows.malware.malfind.Malfind",
+    "windows.cmdline.CmdLine",
+    "windows.netscan.NetScan",
+]
+if a and a[0] == "-h":
+    print("Volatility 3 Framework 2.99.0")
+    print("    plugin:")
+    for p in PLUGINS:
+        print("    " + p)
+    sys.exit(0)
+plugin = [x for x in a if x.startswith("windows.")][-1]
+if plugin == "windows.info.Info":
+    print()
+    print(json.dumps([{"Variable": "SystemTime", "Value": "2026-02-01 09:30:00+00:00", "__children": []}]))
+    sys.exit(0)
+time.sleep(30)
+print()
+print("[]")
+`
+	volDir := t.TempDir()
+	vol := filepath.Join(volDir, "vol")
+	if err := os.WriteFile(vol, []byte(slowVolPy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img := filepath.Join(t.TempDir(), "mem.raw")
+	if err := os.WriteFile(img, []byte("synthetic"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewRunner(Config{
+		Vol:              vol,
+		CacheDir:         t.TempDir(),
+		Timeout:          30 * time.Second,
+		PluginTimeout:    20 * time.Second,
+		Workers:          3,
+		AllowUnsandboxed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var (
+		mu      sync.Mutex
+		started []string
+	)
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		cancel()
+	}()
+
+	start := time.Now()
+	_, err = Collect(ctx, r, img, func(p string) {
+		mu.Lock()
+		started = append(started, p)
+		mu.Unlock()
+	})
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("cancelled Collect took %s; workers did not stop promptly", elapsed)
+	}
+	// At most info + 3 concurrent slots should have started before cancellation;
+	// pending plugins (cmdline, netscan) must not be started after cancel.
+	if len(started) > 4 {
+		t.Errorf("started %d plugins (%v) despite cancellation with Workers=3", len(started), started)
+	}
+}
+
+func TestCommand_WorkerCacheDirSandboxIsolation(t *testing.T) {
+	vol, _ := newFake(t)
+	baseCache := t.TempDir()
+	workerCache := filepath.Join(baseCache, "worker-1")
+	if err := os.MkdirAll(workerCache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shimFile := filepath.Join(baseCache, "tracefall_vol7z.py")
+	if err := os.WriteFile(shimFile, []byte("# shim"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := newRunner(t, vol, func(c *Config) {
+		c.CacheDir = baseCache
+		c.AllowUnsandboxed = true
+	})
+	r.isolation = IsolationSandbox
+	r.bwrap = "/usr/bin/bwrap"
+
+	imgPath := filepath.Join(t.TempDir(), "mem.raw")
+	cmd, err := r.command(context.Background(), runTarget{
+		location: imgPath,
+		binds:    []string{imgPath},
+		shim:     shimFile,
+		python:   "/usr/bin/python3",
+		cacheDir: workerCache,
+	}, []string{"--cache-path", workerCache, "-f", imgPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := strings.Join(cmd.Args, "\n")
+	if !strings.Contains(argv, "--bind\n"+workerCache+"\n"+workerCache) {
+		t.Errorf("worker cache dir not bound writable:\n%s", argv)
+	}
+	if strings.Contains(argv, "--bind\n"+baseCache+"\n"+baseCache) {
+		t.Errorf("parent cache dir must not be bound writable for a worker slot:\n%s", argv)
+	}
+	if !strings.Contains(argv, "--ro-bind\n"+shimFile+"\n"+shimFile) {
+		t.Errorf("7z shim file must be bound read-only when worker cache dir is isolated:\n%s", argv)
 	}
 }

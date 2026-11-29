@@ -114,6 +114,10 @@ type Config struct {
 	DumpMaxBytes int64
 	// AllowUnsandboxed permits running without bubblewrap.
 	AllowUnsandboxed bool
+	// Workers bounds how many independent read-only Volatility plugins Collect
+	// runs concurrently. Zero or negative defaults to 2; values above 4 are
+	// clamped to 4. TRACEFALL_VOLATILITY_WORKERS sets it.
+	Workers int
 	// Python is the interpreter used when the image is inside a 7z archive;
 	// it must be able to import volatility3. Empty means it is discovered
 	// from the configured `vol` itself: its shebang, or the interpreter its
@@ -140,12 +144,16 @@ type Runner struct {
 	helpOnce sync.Once
 	helpOut  string
 	helpErr  error
+
+	shimMu sync.Mutex
 }
 
 const (
 	defaultTimeout       = 2 * time.Hour
 	defaultPluginTimeout = 30 * time.Minute
 	defaultMaxOutput     = 256 << 20
+	defaultWorkers       = 2
+	maxWorkers           = 4
 	stderrKeep           = 8 << 10
 )
 
@@ -194,6 +202,12 @@ func NewRunner(cfg Config) (*Runner, error) {
 	if cfg.MaxOutputBytes <= 0 {
 		cfg.MaxOutputBytes = defaultMaxOutput
 	}
+	if cfg.Workers <= 0 {
+		cfg.Workers = defaultWorkers
+	}
+	if cfg.Workers > maxWorkers {
+		cfg.Workers = maxWorkers
+	}
 	r := &Runner{cfg: cfg, vol: vol, isolation: IsolationNone}
 	if bw, err := exec.LookPath("bwrap"); err == nil && sandboxUsable(bw) {
 		r.bwrap, r.isolation = bw, IsolationSandbox
@@ -206,6 +220,20 @@ func NewRunner(cfg Config) (*Runner, error) {
 
 // Isolation reports how runs are contained.
 func (r *Runner) Isolation() Isolation { return r.isolation }
+
+// Workers reports the bounded concurrency Collect uses for read-only plugins.
+func (r *Runner) Workers() int { return r.workers() }
+
+func (r *Runner) workers() int {
+	w := r.cfg.Workers
+	if w <= 0 {
+		return defaultWorkers
+	}
+	if w > maxWorkers {
+		return maxWorkers
+	}
+	return w
+}
 
 // sandboxUsable checks that bubblewrap can actually create the namespaces
 // here (user namespaces may be disabled even when bwrap is installed).
@@ -263,9 +291,13 @@ func (r *Runner) command(ctx context.Context, t runTarget, args []string) (*exec
 	if len(t.pyPath) > 0 {
 		pyEnv = strings.Join(t.pyPath, string(os.PathListSeparator))
 	}
+	cacheDir := t.cacheDir
+	if cacheDir == "" {
+		cacheDir = r.cfg.CacheDir
+	}
 	if r.isolation == IsolationNone {
 		cmd := exec.CommandContext(ctx, program, argv...)
-		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + r.cfg.CacheDir, "LANG=C.UTF-8", "PYTHONDONTWRITEBYTECODE=1"}
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + cacheDir, "LANG=C.UTF-8", "PYTHONDONTWRITEBYTECODE=1"}
 		if pyEnv != "" {
 			cmd.Env = append(cmd.Env, "PYTHONPATH="+pyEnv)
 		}
@@ -318,6 +350,9 @@ func (r *Runner) command(ctx context.Context, t runTarget, args []string) (*exec
 	for _, p := range r.cfg.ExtraROBinds {
 		ro(p)
 	}
+	for _, p := range r.pyvenvBinds() {
+		ro(p)
+	}
 	for _, p := range r.cfg.SymbolDirs {
 		ro(p)
 	}
@@ -326,7 +361,7 @@ func (r *Runner) command(ctx context.Context, t runTarget, args []string) (*exec
 	// private --tmpfs /tmp. Give each such parent directory its own private
 	// tmpfs mount, bind the evidence file(s) inside it, and remount that parent
 	// read-only (unless CacheDir itself sits under that same directory).
-	cacheReal := resolvePath(r.cfg.CacheDir)
+	cacheReal := resolvePath(cacheDir)
 	var tmpEvidenceDirs []string
 	tmpEvidenceSeen := map[string]bool{}
 	for _, p := range t.binds {
@@ -350,8 +385,11 @@ func (r *Runner) command(ctx context.Context, t runTarget, args []string) (*exec
 	}
 	if t.shim != "" {
 		ro(filepath.Dir(t.python))
+		if resolvePath(cacheDir) != resolvePath(r.cfg.CacheDir) {
+			ro(t.shim)
+		}
 	}
-	b = append(b, "--bind", r.cfg.CacheDir, r.cfg.CacheDir, "--remount-ro", "/", "--")
+	b = append(b, "--bind", cacheDir, cacheDir, "--remount-ro", "/", "--")
 	b = append(b, program)
 	b = append(b, argv...)
 	return exec.CommandContext(ctx, r.bwrap, b...), nil
@@ -399,10 +437,7 @@ func (r *Runner) run(ctx context.Context, t runTarget, args []string, stdoutLimi
 	runCtx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
 	defer cancel()
 
-	saved := r.cfg.ExtraROBinds
-	r.cfg.ExtraROBinds = append(append([]string(nil), saved...), r.pyvenvBinds()...)
 	cmd, err := r.command(runCtx, t, args)
-	r.cfg.ExtraROBinds = saved
 	if err != nil {
 		return nil, RunInfo{}, err
 	}
@@ -516,17 +551,29 @@ func (r *Runner) Run(ctx context.Context, image, plugin string, extra ...string)
 // RunInto is Run for a plugin that writes files. outDir must lie inside the
 // runner's cache directory, which is the only writable path the sandbox has.
 func (r *Runner) RunInto(ctx context.Context, image, outDir, plugin string, extra ...string) ([]byte, RunInfo, error) {
+	return r.runIntoWithCache(ctx, image, outDir, r.cfg.CacheDir, plugin, extra...)
+}
+
+func (r *Runner) runWithCache(ctx context.Context, image, cacheDir, plugin string, extra ...string) ([]byte, RunInfo, error) {
+	return r.runIntoWithCache(ctx, image, "", cacheDir, plugin, extra...)
+}
+
+func (r *Runner) runIntoWithCache(ctx context.Context, image, outDir, cacheDir, plugin string, extra ...string) ([]byte, RunInfo, error) {
+	if cacheDir == "" {
+		cacheDir = r.cfg.CacheDir
+	}
 	t, err := r.target(image)
 	if err != nil {
 		return nil, RunInfo{}, err
 	}
+	t.cacheDir = cacheDir
 	args := []string{"-q", "-r", "json", "-f", t.location}
 	for _, d := range r.cfg.SymbolDirs {
 		args = append(args, "-s", d)
 	}
-	args = append(args, "--cache-path", r.cfg.CacheDir)
+	args = append(args, "--cache-path", cacheDir)
 	if outDir != "" {
-		rel, err := filepath.Rel(r.cfg.CacheDir, outDir)
+		rel, err := filepath.Rel(cacheDir, outDir)
 		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 			return nil, RunInfo{}, fmt.Errorf("memory: output directory %q is not inside the cache directory", outDir)
 		}
@@ -535,6 +582,71 @@ func (r *Runner) RunInto(ctx context.Context, image, outDir, plugin string, extr
 	args = append(args, plugin)
 	args = append(args, extra...)
 	return r.run(ctx, t, args, r.cfg.MaxOutputBytes)
+}
+
+// prepareWorkerCacheDirs returns one cache directory per parallel worker slot.
+// For a single worker the runner's base CacheDir is used directly. For multiple
+// workers each slot gets its own subdirectory (<CacheDir>/worker-<slot>)
+// pre-seeded with top-level cache files produced by Identify (such as
+// Volatility's identifier.cache SQLite DB), preventing concurrent vol processes
+// from contending on the same SQLite file while keeping every sandbox write
+// confined to a single cache directory.
+func prepareWorkerCacheDirs(base string, workers int) ([]string, error) {
+	if workers <= 1 {
+		return []string{base}, nil
+	}
+	entries, _ := os.ReadDir(base)
+	dirs := make([]string, workers)
+	for i := 0; i < workers; i++ {
+		dir := filepath.Join(base, fmt.Sprintf("worker-%d", i))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("memory: worker cache directory: %w", err)
+		}
+		for _, e := range entries {
+			if !e.Type().IsRegular() {
+				continue
+			}
+			name := e.Name()
+			if name == "tracefall_vol7z.py" || strings.HasSuffix(name, ".tmp") ||
+				strings.HasSuffix(name, "-wal") || strings.HasSuffix(name, "-shm") || strings.HasSuffix(name, "-journal") {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil || info.Size() <= 0 || info.Size() > 64<<20 {
+				continue
+			}
+			_ = copyCacheFile(filepath.Join(base, name), filepath.Join(dir, name))
+		}
+		dirs[i] = dir
+	}
+	return dirs, nil
+}
+
+func copyCacheFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".cache-seed-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := io.Copy(tmp, in); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func (r *Runner) help(ctx context.Context) (string, error) {
