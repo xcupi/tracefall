@@ -215,6 +215,7 @@ type vtRun struct {
 	mu     sync.Mutex
 	st     VTRunStatus
 	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 func (r *vtRun) snapshot() VTRunStatus { r.mu.Lock(); defer r.mu.Unlock(); return r.st }
@@ -222,9 +223,21 @@ func (r *vtRun) snapshot() VTRunStatus { r.mu.Lock(); defer r.mu.Unlock(); retur
 type enrichManager struct {
 	mu   sync.Mutex
 	runs map[string]*vtRun
+	wg   sync.WaitGroup
 }
 
 func newEnrichManager() *enrichManager { return &enrichManager{runs: map[string]*vtRun{}} }
+
+func (m *enrichManager) stopAndWait() {
+	m.mu.Lock()
+	for _, r := range m.runs {
+		if r != nil && r.cancel != nil {
+			r.cancel()
+		}
+	}
+	m.mu.Unlock()
+	m.wg.Wait()
+}
 
 // VTStatus is what the API reports about VirusTotal for a case.
 type VTStatus struct {
@@ -346,12 +359,17 @@ func (s *Service) StartVirusTotal(caseID string) (VTStatus, error) {
 		reason = "limited to the " + al.limiting() + "'s remaining allowance; start again later for the rest"
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	run := &vtRun{cancel: cancel, st: VTRunStatus{State: "running", Total: len(pending), StartedAt: time.Now().UTC().Format(time.RFC3339), Reason: reason}}
+	runDone := make(chan struct{})
+	run := &vtRun{cancel: cancel, done: runDone, st: VTRunStatus{State: "running", Total: len(pending), StartedAt: time.Now().UTC().Format(time.RFC3339), Reason: reason}}
 	if len(pending) == 0 {
 		run.st.State, run.st.FinishedAt, run.st.Reason = "finished", run.st.StartedAt, "nothing left to look up"
 		cancel()
+		close(runDone)
 	}
 	s.enrich.runs[caseID] = run
+	if len(pending) > 0 {
+		s.enrich.wg.Add(1)
+	}
 	s.enrich.mu.Unlock()
 
 	if len(pending) > 0 {
@@ -383,18 +401,25 @@ func (s *Service) CancelVirusTotal(caseID string) error {
 }
 
 func (s *Service) runVirusTotal(ctx context.Context, caseID string, pending []VTCandidate, run *vtRun) {
+	defer s.enrich.wg.Done()
+	defer close(run.done)
 	finish := func(state, reason string) {
 		run.mu.Lock()
-		run.st.State, run.st.FinishedAt = state, time.Now().UTC().Format(time.RFC3339)
-		if reason != "" {
-			run.st.Reason = reason
-		}
 		st := run.st
+		if reason != "" {
+			st.Reason = reason
+		}
 		run.mu.Unlock()
 		run.cancel()
 		s.audit(caseID, model.AuditEnrichmentFinished, model.TargetCase, caseID, fmt.Sprintf(
 			"VirusTotal lookup %s: %d of %d answered (%d known to VirusTotal, %d not found, %d errors).%s",
 			state, st.Done-st.Errors, st.Total, st.Found, st.NotFound, st.Errors, map[bool]string{true: " " + st.Reason + ".", false: ""}[st.Reason != ""]))
+		run.mu.Lock()
+		run.st.State, run.st.FinishedAt = state, time.Now().UTC().Format(time.RFC3339)
+		if reason != "" {
+			run.st.Reason = reason
+		}
+		run.mu.Unlock()
 	}
 	consecutive := 0
 	for _, c := range pending {

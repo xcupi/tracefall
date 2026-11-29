@@ -133,6 +133,15 @@ func migrate(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_events_case_dedup ON events(case_id, dedup_hash)`); err != nil {
 		return fmt.Errorf("creating events dedup index: %w", err)
 	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_events_case_type_ts ON events(case_id, event_type, timestamp)`); err != nil {
+		return fmt.Errorf("creating events type/timestamp index: %w", err)
+	}
+	if _, err := db.Exec(`DROP INDEX IF EXISTS idx_events_case_type`); err != nil {
+		return fmt.Errorf("dropping superseded events type index: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_events_case_artifact_ts ON events(case_id, artifact_type, timestamp)`); err != nil {
+		return fmt.Errorf("creating events artifact/timestamp index: %w", err)
+	}
 	// Phase 14: idx_events_case_ts (case_id, timestamp) is now a strict
 	// PREFIX of idx_events_case_ts_id (case_id, timestamp, id), which
 	// schema.go creates. Keeping both would make every event insert

@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 
 	"tracefall/internal/model"
@@ -25,35 +26,139 @@ func (c caseEvents) Each(needExtra func(string) bool, fn func(model.Event) error
 	return c.s.ForEachEventLazy(c.caseID, needExtra, fn)
 }
 
-// Load selects by event type or artifact type through the case's indexes. An
-// empty filter (neither All nor any name) selects nothing.
+// EachIdentity streams distinct (collection_id, host, identity-bearing extra)
+// projections for the case so hostid.Inventory can be built without loading or
+// JSON-decoding every event row in a large NTFS/USN case.
+func (c caseEvents) EachIdentity(fn func(model.Event) error) error {
+	q := `SELECT DISTINCT collection_id, host,
+		CASE WHEN instr(extra_json, '"domain"') > 0
+		       OR instr(extra_json, '"host_role"') > 0
+		       OR instr(extra_json, '"os_product_name"') > 0
+		       OR instr(extra_json, '"os_current_build"') > 0
+		     THEN extra_json ELSE '' END
+		FROM events
+		WHERE case_id = ? AND host != '' AND ` + srcVisible("source_file_id")
+	rows, err := c.s.db.Query(q, c.caseID)
+	if err != nil {
+		return fmt.Errorf("loading identity projections: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var collID, host, extraJSON string
+		if err := rows.Scan(&collID, &host, &extraJSON); err != nil {
+			return err
+		}
+		e := model.Event{
+			CaseID:       c.caseID,
+			CollectionID: collID,
+			Host:         host,
+		}
+		if extraJSON != "" {
+			e.Extra = decodeExtraJSON(extraJSON)
+		}
+		if err := fn(e); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// Load selects by event type or artifact type through the case's composite
+// indexes (idx_events_case_type_ts and idx_events_case_artifact_ts). An empty
+// filter (neither All nor any name) selects nothing.
 func (c caseEvents) Load(f model.EventFilter) ([]model.Event, error) {
 	if f.All {
 		return c.s.ListEvents(c.caseID)
 	}
-	if len(f.Types) == 0 && len(f.Artifacts) == 0 {
+	types := uniqueStrings(f.Types)
+	artifacts := uniqueStrings(f.Artifacts)
+	if len(types) == 0 && len(artifacts) == 0 {
 		return nil, nil
 	}
-	var clauses []string
-	args := []any{c.caseID}
-	if len(f.Types) > 0 {
-		clauses = append(clauses, "event_type IN ("+placeholders(len(f.Types))+")")
-		for _, t := range f.Types {
-			args = append(args, t)
-		}
-	}
-	if len(f.Artifacts) > 0 {
-		clauses = append(clauses, "artifact_type IN ("+placeholders(len(f.Artifacts))+")")
-		for _, a := range f.Artifacts {
-			args = append(args, a)
-		}
-	}
-	where := `(` + strings.Join(clauses, " OR ") + `)`
+	var names []string
 	if len(f.Names) > 0 {
-		names := f.NamesLower()
+		names = f.NamesLower()
 		if len(names) == 0 {
 			return nil, nil // names were asked for and none is usable: select nothing
 		}
+	}
+	within := uniqueStrings(f.Within)
+	if len(within) > 0 && len(artifacts) > 0 {
+		allowed := make(map[string]bool, len(within))
+		for _, w := range within {
+			allowed[w] = true
+		}
+		filtered := artifacts[:0]
+		for _, a := range artifacts {
+			if allowed[a] {
+				filtered = append(filtered, a)
+			}
+		}
+		artifacts = filtered
+	}
+	if len(types) == 0 && len(artifacts) == 0 {
+		return nil, nil
+	}
+
+	// Single-branch queries run directly against idx_events_case_type_ts or
+	// idx_events_case_artifact_ts. Splitting Types OR Artifacts into separate
+	// indexed queries avoids SQLite falling back to a case-wide scan over
+	// millions of unrelated NTFS/USN rows when an OR mixes two columns.
+	if len(types) > 0 && len(artifacts) == 0 {
+		return c.loadIndexedBranch("event_type", types, names, within)
+	}
+	if len(artifacts) > 0 && len(types) == 0 {
+		return c.loadIndexedBranch("artifact_type", artifacts, names, nil)
+	}
+
+	byType, err := c.loadIndexedBranch("event_type", types, names, within)
+	if err != nil {
+		return nil, err
+	}
+	byArtifact, err := c.loadIndexedBranch("artifact_type", artifacts, names, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(byType) == 0 {
+		return byArtifact, nil
+	}
+	if len(byArtifact) == 0 {
+		return byType, nil
+	}
+
+	seen := make(map[string]bool, len(byType))
+	out := make([]model.Event, 0, len(byType)+len(byArtifact))
+	for _, e := range byType {
+		seen[e.ID] = true
+		out = append(out, e)
+	}
+	added := false
+	for _, e := range byArtifact {
+		if !seen[e.ID] {
+			seen[e.ID] = true
+			out = append(out, e)
+			added = true
+		}
+	}
+	if added {
+		sort.Slice(out, func(i, j int) bool {
+			if !out[i].Timestamp.Equal(out[j].Timestamp) {
+				return out[i].Timestamp.Before(out[j].Timestamp)
+			}
+			return out[i].ID < out[j].ID
+		})
+	}
+	return out, nil
+}
+
+func (c caseEvents) loadIndexedBranch(col string, vals, names, within []string) ([]model.Event, error) {
+	args := make([]any, 0, 1+len(vals)+len(names)*7+len(within))
+	args = append(args, c.caseID)
+	where := col + " IN (" + placeholders(len(vals)) + ")"
+	for _, v := range vals {
+		args = append(args, v)
+	}
+	if len(names) > 0 {
 		var nc []string
 		for _, n := range names {
 			esc := likeEscape(n)
@@ -67,17 +172,19 @@ func (c caseEvents) Load(f model.EventFilter) ([]model.Event, error) {
 		}
 		where += ` AND (` + strings.Join(nc, " OR ") + `)`
 	}
-	if len(f.Within) > 0 {
-		ph := make([]string, len(f.Within))
-		for i, a := range f.Within {
-			ph[i] = "?"
+	if len(within) > 0 {
+		where += ` AND artifact_type IN (` + placeholders(len(within)) + `)`
+		for _, a := range within {
 			args = append(args, a)
 		}
-		where += ` AND artifact_type IN (` + strings.Join(ph, ",") + `)`
 	}
+	// Unary '+' on timestamp prevents SQLite from choosing idx_events_case_ts_id
+	// (a full case scan) solely to satisfy ORDER BY (timestamp, id), ensuring
+	// every filtered query uses idx_events_case_type_ts or
+	// idx_events_case_artifact_ts both with and without ANALYZE statistics.
 	// Ordered as ListEvents orders, so a filtered consumer sees its events in
 	// the same relative order a full load would give it.
-	q := `SELECT ` + eventCols + ` FROM events WHERE case_id = ? AND ` + srcVisible("source_file_id") + ` AND ` + where + ` ORDER BY timestamp ASC, id ASC`
+	q := `SELECT ` + eventCols + ` FROM events WHERE case_id = ? AND ` + where + ` AND ` + srcVisible("source_file_id") + ` ORDER BY +timestamp ASC, id ASC`
 	rows, err := c.s.db.Query(q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("loading filtered events: %w", err)
@@ -92,6 +199,21 @@ func (c caseEvents) Load(f model.EventFilter) ([]model.Event, error) {
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func uniqueStrings(xs []string) []string {
+	if len(xs) <= 1 {
+		return xs
+	}
+	seen := make(map[string]bool, len(xs))
+	out := make([]string, 0, len(xs))
+	for _, x := range xs {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // Refs reads every event as an EventRef. It never builds the parsed Extra

@@ -311,7 +311,7 @@ func TestSearchSemantics_OrderIsIndependentOfTheQueryPlan(t *testing.T) {
 		"", // whatever SQLite picks
 		"INDEXED BY idx_events_case_ts_id",
 		"INDEXED BY idx_events_case",
-		"INDEXED BY idx_events_case_type",
+		"INDEXED BY idx_events_case_type_ts",
 		"INDEXED BY idx_events_case_dedup",
 	}
 	for _, sort := range []EventSort{EventSortTimeDesc, EventSortTimeAsc} {

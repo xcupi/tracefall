@@ -2,16 +2,25 @@ package main
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"strings"
 
 	"tracefall/internal/report"
 )
 
-// maxVerifyFileBytes bounds one file read from a bundle being verified,
-// so a hostile archive cannot exhaust memory. A real report bundle is
-// megabytes; the cap is generous and only protects the verifier.
-const maxVerifyFileBytes = 1 << 30
+var (
+	// maxVerifyManifestBytes bounds manifest.json read into memory. A real
+	// manifest is kilobytes; 16 MiB is generous while protecting memory.
+	maxVerifyManifestBytes int64 = 16 << 20
+
+	// maxVerifyStreamEntryBytes bounds bytes streamed through SHA-256 for any
+	// single zip entry, preventing zip bombs while allowing multi-gigabyte
+	// attachments such as cited-events.json to verify in O(1) memory.
+	maxVerifyStreamEntryBytes int64 = 64 << 30
+)
 
 // verifyReportCmd implements `tracefall verify-report <bundle.zip>`.
 //
@@ -28,22 +37,16 @@ func verifyReportCmd(args []string, out io.Writer) int {
 		fmt.Fprintln(out, "usage: tracefall verify-report <report-bundle.zip>")
 		return 2
 	}
-	files, err := readBundle(args[0])
+	manifest, digests, err := scanBundleDigests(args[0])
 	if err != nil {
 		fmt.Fprintln(out, "cannot verify:", err)
 		return 2
-	}
-	var manifest []byte
-	for _, f := range files {
-		if f.Name == report.ManifestName {
-			manifest = f.Data
-		}
 	}
 	if manifest == nil {
 		fmt.Fprintf(out, "cannot verify: the bundle has no %s\n", report.ManifestName)
 		return 2
 	}
-	mismatches, err := report.Verify(manifest, files)
+	mismatches, err := report.VerifyDigests(manifest, digests)
 	if err != nil {
 		fmt.Fprintln(out, "cannot verify:", err)
 		return 2
@@ -55,36 +58,68 @@ func verifyReportCmd(args []string, out io.Writer) int {
 		fmt.Fprintln(out, "The bundle does NOT match its manifest.")
 		return 1
 	}
-	fmt.Fprintf(out, "OK  %d file(s) match %s (SHA-256).\n", len(files)-1, report.ManifestName)
+	fmt.Fprintf(out, "OK  %d file(s) match %s (SHA-256).\n", len(digests), report.ManifestName)
 	fmt.Fprintln(out, "Note: a manifest shows the files are unchanged since it was made; it is not a signature.")
 	return 0
 }
 
-func readBundle(path string) ([]report.File, error) {
+// scanBundleDigests reads only manifest.json into RAM (bounded by
+// maxVerifyManifestBytes) and streams every other zip entry through SHA-256
+// with constant memory. Malformed or duplicate zip member names are rejected.
+func scanBundleDigests(path string) (manifest []byte, digests map[string]string, err error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer zr.Close()
 
-	var files []report.File
+	digests = make(map[string]string, len(zr.File))
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
 		}
+		if f.Name == "" || strings.ContainsAny(f.Name, `/\`) || strings.Contains(f.Name, "..") {
+			return nil, nil, fmt.Errorf("unsafe bundle member name %q", f.Name)
+		}
+		if f.Name == report.ManifestName {
+			if manifest != nil {
+				return nil, nil, fmt.Errorf("duplicate bundle member %q", f.Name)
+			}
+			rc, err := f.Open()
+			if err != nil {
+				return nil, nil, fmt.Errorf("reading %s: %w", f.Name, err)
+			}
+			data, err := io.ReadAll(io.LimitReader(rc, maxVerifyManifestBytes+1))
+			rc.Close()
+			if err != nil {
+				return nil, nil, fmt.Errorf("reading %s: %w", f.Name, err)
+			}
+			if int64(len(data)) > maxVerifyManifestBytes {
+				return nil, nil, fmt.Errorf("%s is larger than the verifier will read", f.Name)
+			}
+			manifest = data
+			continue
+		}
+		if _, exists := digests[f.Name]; exists {
+			return nil, nil, fmt.Errorf("duplicate bundle member %q", f.Name)
+		}
 		rc, err := f.Open()
 		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", f.Name, err)
+			return nil, nil, fmt.Errorf("reading %s: %w", f.Name, err)
 		}
-		data, err := io.ReadAll(io.LimitReader(rc, maxVerifyFileBytes+1))
-		rc.Close()
-		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", f.Name, err)
+		h := sha256.New()
+		n, copyErr := io.Copy(h, io.LimitReader(rc, maxVerifyStreamEntryBytes+1))
+		closeErr := rc.Close()
+		if copyErr != nil {
+			return nil, nil, fmt.Errorf("reading %s: %w", f.Name, copyErr)
 		}
-		if len(data) > maxVerifyFileBytes {
-			return nil, fmt.Errorf("%s is larger than the verifier will read", f.Name)
+		if closeErr != nil {
+			return nil, nil, fmt.Errorf("closing %s: %w", f.Name, closeErr)
 		}
-		files = append(files, report.File{Name: f.Name, Data: data})
+		if n > maxVerifyStreamEntryBytes {
+			return nil, nil, fmt.Errorf("%s is larger than the verifier will read", f.Name)
+		}
+		digests[f.Name] = hex.EncodeToString(h.Sum(nil))
 	}
-	return files, nil
+	return manifest, digests, nil
 }

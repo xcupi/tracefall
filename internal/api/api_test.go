@@ -24,7 +24,14 @@ func newTestService(t *testing.T) *Service {
 	}
 	t.Cleanup(func() { db.Close() })
 	files := casefiles.NewStore(t.TempDir())
-	return newPermissiveService(db, files)
+	svc := newPermissiveService(db, files)
+	// Registered after db.Close so LIFO cleanup stops and drains background
+	// enrichment/review-batch goroutines before SQLite closes and TempDir runs.
+	t.Cleanup(func() {
+		svc.enrich.stopAndWait()
+		svc.batches.stopAndWait()
+	})
+	return svc
 }
 
 func routerFor(svc *Service) http.Handler {

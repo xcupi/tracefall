@@ -112,6 +112,16 @@ func waitRun(t *testing.T, svc *Service, id string) VTRunStatus {
 			t.Fatal(err)
 		}
 		if st.Run != nil && st.Run.State != "running" {
+			svc.enrich.mu.Lock()
+			run := svc.enrich.runs[id]
+			svc.enrich.mu.Unlock()
+			if run != nil && run.done != nil {
+				select {
+				case <-run.done:
+				case <-time.After(time.Until(deadline)):
+					t.Fatal("the run goroutine did not exit")
+				}
+			}
 			return *st.Run
 		}
 		time.Sleep(10 * time.Millisecond)

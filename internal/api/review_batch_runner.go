@@ -19,15 +19,28 @@ type batchManager struct {
 	mu            sync.Mutex
 	runs          map[string]*batchActive
 	policyBlocked map[string]int
+	wg            sync.WaitGroup
 }
 type batchActive struct {
 	id       string
 	external bool
 	cancel   context.CancelFunc
+	done     chan struct{}
 }
 
 func newBatchManager() *batchManager {
 	return &batchManager{runs: map[string]*batchActive{}, policyBlocked: map[string]int{}}
+}
+
+func (m *batchManager) stopAndWait() {
+	m.mu.Lock()
+	for _, r := range m.runs {
+		if r != nil && r.cancel != nil {
+			r.cancel()
+		}
+	}
+	m.mu.Unlock()
+	m.wg.Wait()
 }
 
 func (s *Service) readBatchPlan(caseID, runID string) (ReviewBatchPlan, error) {
@@ -129,10 +142,14 @@ func (s *Service) StartReviewBatches(caseID, runID, key string, ack bool) (Revie
 		return p, errReviewPreviewChanged
 	}
 	runCtx, cancel := context.WithTimeout(context.Background(), time.Duration(p.Budget.OverallSeconds)*time.Second)
-	s.batches.runs[caseID] = &batchActive{id: runID, external: !local, cancel: cancel}
+	done := make(chan struct{})
+	s.batches.runs[caseID] = &batchActive{id: runID, external: !local, cancel: cancel, done: done}
 	s.audit(caseID, "case_review_batches_started", model.TargetCase, caseID, fmt.Sprintf("Approved parsed-snapshot batch plan %s; %d/%d initial packets enabled, %d request ceiling, no automatic retries. External acknowledgement=%t. Exact initial payloads frozen; optional commentary is not evidence.", runID, p.EnabledBatches, p.TotalBatches, p.Budget.Requests, !local && ack))
 	handed = true
+	s.batches.wg.Add(1)
 	go func() {
+		defer s.batches.wg.Done()
+		defer close(done)
 		defer release()
 		defer cancel()
 		defer func() { s.batches.mu.Lock(); delete(s.batches.runs, caseID); s.batches.mu.Unlock() }()

@@ -118,14 +118,24 @@ func TestVirusTotal_ARunIsCutToTheAllowanceAndEveryRequestIsCounted(t *testing.T
 func TestVirusTotal_ARunStopsWhenAnotherRunUsesTheAllowanceFirst(t *testing.T) {
 	mux, svc := newTestRouterWithService(t)
 	stub := newVTStub(t, svc)
-	stub.answers[hA] = ok(vtKnown)
-	stub.delay = 120 * time.Millisecond
+	firstInFlight := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	stub.answers[hA] = func(w http.ResponseWriter) {
+		close(firstInFlight)
+		<-releaseFirst
+		ok(vtKnown)(w)
+	}
 	withLimits(t, 500, 3)
 	id := caseWithHashes(t, svc, mux, map[string]string{"sha256": hA}, map[string]string{"sha1": hB}, map[string]string{"md5": hC})
 	setLevel(t, mux, id, "hashes")
 	doJSON(t, mux, "POST", "/api/cases/"+id+"/enrich/virustotal", nil, nil)
-	time.Sleep(60 * time.Millisecond)
+	select {
+	case <-firstInFlight:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first VirusTotal request never started")
+	}
 	record(t, svc, time.Now().UTC(), 2) // another case's run takes the rest
+	close(releaseFirst)
 	run := waitRun(t, svc, id)
 	if run.State != "stopped" || !strings.Contains(run.Reason, "month request allowance is used up") {
 		t.Errorf("run = %+v", run)
