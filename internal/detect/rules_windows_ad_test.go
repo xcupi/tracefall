@@ -347,10 +347,20 @@ func TestNTDSVSSCredentialDumpRule(t *testing.T) {
 		}
 	})
 
-	t.Run("standalone shadow copy mount without cred copy stays medium", func(t *testing.T) {
+	t.Run("routine workstation or collection VSS activity without credential evidence produces zero findings", func(t *testing.T) {
 		events := []model.Event{
 			{
-				ID: "ntfs-mount-only", CaseID: "c2", Host: "DC02", Timestamp: base,
+				ID: "vss-routine-7036", CaseID: "c2", Host: "WKSTN-02", Timestamp: base,
+				EventType: model.EventServiceMessage, EventID: 7036,
+				Extra: map[string]string{"service_name": "Volume Shadow Copy", "service_state": "running"},
+			},
+			{
+				ID: "vss-routine-4799", CaseID: "c2", Host: "WKSTN-02", Timestamp: base.Add(2 * time.Second),
+				EventType: model.EventAccountChange, EventID: 4799, ProcessName: "vssvc.exe",
+				Extra: map[string]string{"action": "local_group_enumerated", "object_name": "Administrators"},
+			},
+			{
+				ID: "ntfs-mount-only", CaseID: "c2", Host: "WKSTN-02", Timestamp: base.Add(5 * time.Second),
 				EventType: model.EventServiceMessage, EventID: 4,
 				Extra: map[string]string{
 					"action":         "ntfs_volume_mounted",
@@ -359,13 +369,65 @@ func TestNTDSVSSCredentialDumpRule(t *testing.T) {
 					"category":       "ntfs_shadow_copy_mount",
 				},
 			},
+			{
+				ID: "vss-list-readonly", CaseID: "c2", Host: "WKSTN-02", Timestamp: base.Add(10 * time.Second),
+				EventType: model.EventProcessCreate, ProcessName: "vssadmin.exe",
+				CommandLine: `vssadmin.exe list shadows`,
+			},
 		}
-		got := r.Evaluate(events)
-		if len(got) != 1 {
-			t.Fatalf("got %d findings, want 1", len(got))
+		if got := r.Evaluate(events); len(got) != 0 {
+			t.Fatalf("routine workstation/collection VSS activity should produce 0 findings, got %+v", got)
 		}
-		if got[0].Severity != model.SeverityMedium || got[0].Confidence != model.ConfidenceMedium {
-			t.Errorf("standalone VSS severity/confidence = %s/%s, want medium/medium", got[0].Severity, got[0].Confidence)
+	})
+
+	t.Run("explicit NTDS/VSS extraction commands and Security 4663 emit HIGH", func(t *testing.T) {
+		cmds := []struct {
+			host string
+			proc string
+			cmd  string
+		}{
+			{"DC-A", "vssadmin.exe", `vssadmin create shadow /for=C:`},
+			{"DC-B", "ntdsutil.exe", `ntdsutil "ac i ntds" "ifm" "create full C:\Temp\ifm" q q`},
+			{"DC-C", "diskshadow.exe", `diskshadow.exe /s C:\Temp\shadow.dsh`},
+			{"DC-D", "esentutl.exe", `esentutl.exe /y /vss C:\Windows\NTDS\ntds.dit /d C:\Temp\ntds.dit`},
+			{"DC-E", "wmic.exe", `wmic shadowcopy call create Volume='C:\'`},
+		}
+		for i, tc := range cmds {
+			got := r.Evaluate([]model.Event{{
+				ID:          fmt.Sprintf("cmd-%d", i),
+				CaseID:      "c6",
+				Host:        tc.host,
+				Timestamp:   base.Add(time.Duration(i) * time.Minute),
+				EventType:   model.EventProcessCreate,
+				ProcessName: tc.proc,
+				CommandLine: tc.cmd,
+			}})
+			if len(got) != 1 || got[0].Severity != model.SeverityHigh || got[0].Confidence != model.ConfidenceHigh {
+				t.Errorf("command %q got %+v, want 1 HIGH/HIGH finding", tc.cmd, got)
+			}
+		}
+
+		// Security 4663 object access on ntds.dit or shadow-copy SAM hive -> HIGH.
+		sec4663 := []model.Event{
+			{
+				ID: "sec-4663-ntds", CaseID: "c7", Host: "DC-F", Timestamp: base,
+				EventType: model.EventFilesystemAccessed, EventID: 4663,
+				FilePath: `C:\Windows\NTDS\ntds.dit`,
+			},
+			{
+				ID: "sec-4663-sam", CaseID: "c7", Host: "DC-G", Timestamp: base,
+				EventType: model.EventFilesystemAccessed, EventID: 4663,
+				Extra: map[string]string{"object_name": `\Device\HarddiskVolumeShadowCopy1\Windows\System32\config\SAM`},
+			},
+		}
+		got := r.Evaluate(sec4663)
+		if len(got) != 2 {
+			t.Fatalf("Security 4663 credential accesses got %d findings, want 2: %+v", len(got), got)
+		}
+		for _, f := range got {
+			if f.Severity != model.SeverityHigh || f.Confidence != model.ConfidenceHigh {
+				t.Errorf("Security 4663 finding %q got %s/%s, want high/high", f.Title, f.Severity, f.Confidence)
+			}
 		}
 	})
 

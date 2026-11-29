@@ -10,9 +10,21 @@ import (
 	"tracefall/internal/parsers"
 )
 
-// ParseStream keeps only one synchronous batch. Legacy Parse retains its event
-// ceiling; import instead relies on the unchanged worker and staging budgets.
+// ParseStream keeps only one synchronous batch. Baseline records up to
+// DefaultStreamPriorityThreshold emit unconditionally (strictly above legacy
+// Parse's DefaultMaxEvents); beyond that threshold, ParseStream switches into
+// forensic-priority-only overflow mode up to DefaultMaxOverflowEvents so high-
+// value artifacts survive without unbounded OS churn bloat.
 func (p Parser) ParseStream(ctx context.Context, path string, pc parsers.ParseContext, sink parsers.RecordSink) (*model.ParseCoverage, error) {
+	streamThreshold := p.streamPriorityThreshold
+	if streamThreshold <= 0 {
+		streamThreshold = DefaultStreamPriorityThreshold
+	}
+	maxOverflow := p.maxOverflowEvents
+	if maxOverflow <= 0 {
+		maxOverflow = DefaultMaxOverflowEvents
+	}
+
 	cov := &model.ParseCoverage{EmittedEvents: new(int), Ntfs: &model.NtfsCoverage{Source: model.NtfsSourceUSN}}
 	var batch parsers.ParseResult
 	sinkFailed := false
@@ -47,6 +59,7 @@ func (p Parser) ParseStream(ctx context.Context, path string, pc parsers.ParseCo
 		}
 		cov.Notes = append(cov.Notes, fmt.Sprintf("USN sparse processing: logical=%d bytes, allocated=%d bytes, planned_scan=%d bytes in %d ranges, planned skipped filesystem holes=%d bytes; complete=%t. Logical record offsets and stored USNs are preserved; skipped holes are not recovered history.", s.LogicalBytes, s.AllocatedBytes, s.PlannedScanBytes, len(s.Ranges), s.SkippedHoleBytes, s.Complete))
 	}
+	var regularEmitted, overflowEmitted, overflowFiltered int
 	err := ntfs.ScanUsnJournal(path, ntfs.UsnScanOptions{Strict: true, NonRecordRegion: gap, Limits: p.limits, Cancelled: cancelled, EnableSparse: p.EnableSparse, Allocation: allocation, SparseCoverage: sparseCoverage}, func(r ntfs.UsnRecord) error {
 		cov.RecordsRead++
 		if r.MajorVersion != 2 && r.MajorVersion != 3 {
@@ -59,16 +72,38 @@ func (p Parser) ParseStream(ctx context.Context, path string, pc parsers.ParseCo
 			cov.Ntfs.UnmappedUndated++
 			return nil
 		}
+		if regularEmitted >= streamThreshold {
+			if overflowEmitted >= maxOverflow || !isPriorityUsnRecord(r) {
+				overflowFiltered++
+				cov.Unmapped++
+				return nil
+			}
+			e, raw := p.eventFor(r, filepath.Base(path))
+			e.Extra["usn_overflow_priority"] = "true"
+			batch.Events = append(batch.Events, e)
+			batch.Raw = append(batch.Raw, raw)
+			cov.Mapped++
+			*cov.EmittedEvents++
+			overflowEmitted++
+			if len(batch.Events) >= 128 {
+				return flush()
+			}
+			return nil
+		}
 		e, raw := p.eventFor(r, filepath.Base(path))
 		batch.Events = append(batch.Events, e)
 		batch.Raw = append(batch.Raw, raw)
 		cov.Mapped++
 		*cov.EmittedEvents++
+		regularEmitted++
 		if len(batch.Events) >= 128 {
 			return flush()
 		}
 		return nil
 	})
+	if overflowFiltered > 0 {
+		cov.Notes = append(cov.Notes, fmt.Sprintf("USN forensic priority overflow mode activated after %d baseline events: retained %d high-priority overflow events and filtered %d lower-priority records out of %d total records.", streamThreshold, overflowEmitted, overflowFiltered, cov.RecordsRead))
+	}
 	if skippedBytes > 0 {
 		cov.Notes = append(cov.Notes, fmt.Sprintf("USN contains %d bytes in nonzero non-record alignment words (first at offset %d); these bytes were not decoded as journal records. Source coverage is incomplete.", skippedBytes, firstSkipped))
 	}
