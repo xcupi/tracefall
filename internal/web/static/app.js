@@ -940,6 +940,7 @@ const ARTIFACT_TYPE_LABELS = {
   linux_systemd_unit: "Linux systemd unit",
   linux_ssh_authorized_keys: "Linux SSH authorized_keys",
   mongodb_log: "MongoDB JSON log (mongod.log)",
+  postgresql_log: "PostgreSQL server log",
   windows_notification: "Windows Push Notifications (wpndatabase.db)",
   notepadpp_session: "Notepad++ Session & Backup",
 };
@@ -1249,6 +1250,8 @@ const EVENT_CATEGORIES = {
   ssh_authorized_key: "persistence",
   windows_notification: "user_activity",
   editor_session: "user_activity",
+  file_delete: "filesystem",
+  database_query: "system",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",

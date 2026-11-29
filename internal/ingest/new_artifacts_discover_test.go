@@ -67,10 +67,22 @@ func TestDiscover_WinServerAndLinuxArtifactsNoCollisions(t *testing.T) {
 		{"var/log/mongodb/mongod.log", []byte("not a mongodb json log\n"), "", false},
 		{"var/log/mongodb/mongod.log.1.gz", []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00}, "", false},
 
-		// POSIX shell history variants.
+		// POSIX shell and DB CLI history variants.
 		{"root/.ash_history", []byte("id\nwhoami\n"), model.ArtifactBashHistory, true},
 		{"root/.zsh_history", []byte(": 1735450800:0;id\n"), model.ArtifactBashHistory, true},
 		{"root/.sh_history", []byte("uname -a\n"), model.ArtifactBashHistory, true},
+		{"var/lib/postgresql/.psql_history", []byte("SELECT version();\n"), model.ArtifactBashHistory, true},
+		{"root/.mysql_history", []byte("SHOW DATABASES;\n"), model.ArtifactBashHistory, true},
+
+		// PostgreSQL server logs vs compressed / non-PostgreSQL files.
+		{"var/log/postgresql/postgresql-12-main.log", []byte("2024-10-24 06:49:37.710 UTC [69316] postgres@postgres STATEMENT:  SELECT 1;\n"), model.ArtifactPostgreSQLLog, true},
+		{"var/log/postgresql/postgresql.log.1", []byte("2024-10-24 06:49:30.001 UTC [1001] LOG:  database system is ready to accept connections\n"), model.ArtifactPostgreSQLLog, true},
+		{"var/log/postgresql/postgresql-12-main.log", []byte("not a postgres log\n"), "", false},
+		{"var/log/postgresql/postgresql-12-main.log.1.gz", []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00}, "", false},
+
+		// Rotated Grafana v8 log & Tomcat/Atlassian access log.
+		{"var/log/grafana/grafana.log.2022-11-22.001", []byte(`t=2022-11-22T04:15:30+0000 lvl=info msg="Request Completed" logger=context method=GET path=/ status=200 remote_addr=198.51.100.5` + "\n"), model.ArtifactGrafanaLog, true},
+		{"opt/atlassian/logs/conf_access_log.2024-01-25.log", []byte("[25/Jan/2024:11:41:26 +0000] - http-nio-8090-exec-8 198.51.100.42 POST /template/aui/text-inline.vm HTTP/1.1 200 260ms 6909 - python-requests/2.28.2\n"), model.ArtifactWebAccessLog, true},
 
 		// Linux persistence vs generic .ini / .service / binary files.
 		{"etc/crontab", []byte("* * * * * root /bin/true\n"), model.ArtifactLinuxPersistence, true},

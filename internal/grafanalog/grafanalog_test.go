@@ -100,3 +100,21 @@ func TestParseLine_IsDeterministic(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLine_GrafanaV8NoColonOffsetAndLvl(t *testing.T) {
+	v8 := `t=2022-11-22T04:15:30+0000 lvl=info msg="Request Completed" logger=context userId=0 orgId=0 uname= method=GET path=/public/plugins/alertlist/../../../../../../../../etc/passwd status=200 remote_addr=198.51.100.5 time_ms=2 size=1234 referer=`
+	e, ok := ParseLine(v8)
+	if !ok {
+		t.Fatal("Grafana v8 line with +0000 offset and lvl= was not recognised")
+	}
+	if e.EventType != model.EventWebRequest {
+		t.Fatalf("event_type = %q, want %q", e.EventType, model.EventWebRequest)
+	}
+	wantTS := time.Date(2022, 11, 22, 4, 15, 30, 0, time.UTC)
+	if !e.Timestamp.Equal(wantTS) {
+		t.Errorf("timestamp = %v, want %v", e.Timestamp, wantTS)
+	}
+	if e.NetworkSource != "198.51.100.5" || e.Extra["method"] != "GET" || e.Extra["status"] != "200" || e.Extra["grafana_level"] != "info" || e.Extra["uri"] != "/public/plugins/alertlist/../../../../../../../../etc/passwd" {
+		t.Errorf("unexpected fields: %+v", e)
+	}
+}

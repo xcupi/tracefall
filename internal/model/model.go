@@ -658,6 +658,11 @@ const (
 	// mongodb.log, and plain rotations) carrying RFC 3339 timestamps.
 	ArtifactMongoDBLog = "mongodb_log"
 
+	// ArtifactPostgreSQLLog is a PostgreSQL server text log file
+	// (postgresql*.log*) recording server lifecycle, authentication events,
+	// errors, and SQL statements.
+	ArtifactPostgreSQLLog = "postgresql_log"
+
 	// ArtifactWindowsNotification is the Windows Push Notification database
 	// (wpndatabase.db, SQLite), recording delivered toast/tile/badge
 	// notifications with UTC Windows FILETIME arrival times and XML payloads.
@@ -712,6 +717,10 @@ const (
 	// wrote a file, most useful for observing a payload being dropped to
 	// disk before it's executed.
 	EventFileCreate = "file_create"
+	// EventFileDelete is Sysmon Event ID 23 (FileDelete) -- a process
+	// deleted a file, useful for spotting anti-forensics or temporary
+	// staging cleanup.
+	EventFileDelete = "file_delete"
 	// EventRegistryPersistence is a registry persistence location other
 	// than a Run/RunOnce key -- Winlogon Shell/Userinit, IFEO Debugger
 	// hijacking, AppInit_DLLs, or a service's ImagePath -- classified by
@@ -1147,6 +1156,11 @@ const (
 	// EventEditorSession is one editor session tab, recent file, search history
 	// entry, or unsaved backup buffer snapshot recovered from Notepad++.
 	EventEditorSession = "editor_session"
+
+	// EventDatabaseQuery is one database statement, error, authentication
+	// failure, or server lifecycle record logged by a database engine such
+	// as PostgreSQL.
+	EventDatabaseQuery = "database_query"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

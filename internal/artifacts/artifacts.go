@@ -561,6 +561,11 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Records MongoDB startup and build lifecycle, authentication successes and failures, and high-volume per-IP connection bursts with RFC 3339 timestamps.",
 		note: "High-volume per-IP connection activity (>= 25 accepted connections) is summarized into bounded connection-burst events to stay fast during exploit or scan floods.",
 	},
+	model.ArtifactPostgreSQLLog: {
+		label: "PostgreSQL server log", family: FamilyLog, priority: PriorityHigh,
+		why:  "Records PostgreSQL server lifecycle, authentication failures, permission errors, and executed SQL statements with timestamps and backend PIDs.",
+		note: "Parses standard PostgreSQL text log lines (timestamp, PID, optional user@db, severity level, and message or STATEMENT).",
+	},
 	model.ArtifactWindowsNotification: {
 		label: "Windows Push Notifications (wpndatabase.db)", family: FamilyLog, priority: PriorityHigh,
 		why:  "Records toast and push notifications delivered to Windows apps (messages, security alerts, downloads, and email previews) with arrival timestamps and XML payload text.",

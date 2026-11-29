@@ -8,6 +8,7 @@ package grafanalogfile
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -32,20 +33,55 @@ const maxLineBytes = 1 << 20
 // maxEvents is a variable only so a test can lower it.
 var maxEvents = 250000
 
-var nameRE = regexp.MustCompile(`^(grafana\.log(\.\d+|\.\d{4}-\d{2}-\d{2}|-\d{4}-?\d{2}-?\d{2})?|grafana-\d{4}-\d{2}-\d{2}\.log)$`)
+var nameRE = regexp.MustCompile(`^(grafana\.log(\.\d+|\.\d{4}-\d{2}-\d{2}(\.\d+)?|-\d{4}-?\d{2}-?\d{2})?|grafana-(\d{4}-\d{2}-\d{2}(\.\d+)?|[a-z][a-z0-9._-]*)\.log)$`)
 
-// Parser implements parsers.ArtifactParser, parsers.ContentDetector.
+// Parser implements parsers.ArtifactParser, parsers.ContentDetector, and
+// parsers.ContentConfirmer.
 type Parser struct{}
+
+var (
+	_ parsers.ArtifactParser   = Parser{}
+	_ parsers.ContentDetector  = Parser{}
+	_ parsers.ContentConfirmer = Parser{}
+)
 
 func New() *Parser { return &Parser{} }
 
 func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactGrafanaLog }
 
-// Detect matches grafana.log, grafana.log.<n|date> and grafana-YYYY-MM-DD.log.
+// Detect matches grafana.log, rotated forms such as grafana.log.1,
+// grafana.log.YYYY-MM-DD, grafana.log.YYYY-MM-DD.001, and grafana-*.log.
 func (Parser) Detect(relPath string) bool {
 	rel := strings.ReplaceAll(relPath, `\`, "/")
 	return nameRE.MatchString(strings.ToLower(filepath.Base(rel)))
+}
+
+// ConfirmContent verifies that a name-matched Grafana log file begins with
+// genuine Grafana logfmt records rather than binary bytes or unrelated text.
+func (p Parser) ConfirmContent(header []byte) bool {
+	if len(header) == 0 || bytes.IndexByte(header, 0) >= 0 {
+		return false
+	}
+	if p.DetectContent(header) {
+		return true
+	}
+	text := strings.TrimPrefix(string(header), "\xef\xbb\xbf")
+	checked := 0
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if _, ok := grafanalog.ParseLine(line); ok {
+			return true
+		}
+		checked++
+		if checked >= 5 {
+			break
+		}
+	}
+	return false
 }
 
 // DetectContent claims a file whose first line is a Grafana record, whatever

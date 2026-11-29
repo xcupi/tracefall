@@ -148,23 +148,50 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 	catsBySource := map[[3]string]map[string]bool{}
 	nextProbes := map[[3]string][]model.Event{}
 	admin2xx := map[[3]string][]model.Event{}
+	vmPost200 := map[[3]string][]model.Event{}
+	pluginUploads := map[[3]string][]model.Event{}
+	pluginJSPs := map[[3]string][]model.Event{}
+
+	addToGroup := func(sk [3]string, cat string, e model.Event) {
+		k := key{sk[0], sk[1], sk[2], cat}
+		for _, existing := range groups[k] {
+			if existing.ID == e.ID {
+				return
+			}
+		}
+		groups[k] = append(groups[k], e)
+		if catsBySource[sk] == nil {
+			catsBySource[sk] = map[string]bool{}
+		}
+		catsBySource[sk][cat] = true
+	}
+
 	for _, e := range byType(events, model.EventWebRequest) {
 		sk := [3]string{e.Host, e.ArtifactType, e.NetworkSource}
 		uri := e.Extra["uri"]
 		status := e.Extra["status"]
+		method := e.Extra["method"]
+		ua := e.Extra["user_agent"]
 		if webattack.IsNextJSProbe(uri, status) {
 			nextProbes[sk] = append(nextProbes[sk], e)
 		}
 		if webattack.IsSensitiveAdmin2xx(uri, status) {
 			admin2xx[sk] = append(admin2xx[sk], e)
 		}
-		for _, c := range webattack.ClassifyRequest(uri, e.Extra["user_agent"], e.Extra["referrer"], webExtraFields(e.Extra)...) {
-			k := key{e.Host, e.ArtifactType, e.NetworkSource, c}
-			groups[k] = append(groups[k], e)
-			if catsBySource[sk] == nil {
-				catsBySource[sk] = map[string]bool{}
-			}
-			catsBySource[sk][c] = true
+		if webattack.IsTemplateEndpointExploit(method, uri, ua) {
+			addToGroup(sk, webattack.TemplateInjection, e)
+		}
+		if webattack.IsVelocityTemplatePost200(method, uri, status) {
+			vmPost200[sk] = append(vmPost200[sk], e)
+		}
+		if webattack.IsPluginUploadRequest(uri) {
+			pluginUploads[sk] = append(pluginUploads[sk], e)
+		}
+		if webattack.IsPluginJSPExecution(uri) {
+			pluginJSPs[sk] = append(pluginJSPs[sk], e)
+		}
+		for _, c := range webattack.ClassifyRequest(uri, ua, e.Extra["referrer"], webExtraFields(e.Extra)...) {
+			addToGroup(sk, c, e)
 		}
 	}
 	// Correlate /_next/ probing with sensitive /admin or /api/admin 2xx hits
@@ -174,22 +201,28 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 		if len(hits) == 0 {
 			continue
 		}
-		k := key{sk[0], sk[1], sk[2], webattack.MiddlewareBypass}
-		seen := map[string]bool{}
-		for _, existing := range groups[k] {
-			seen[existing.ID] = true
-		}
 		for _, e := range append(append([]model.Event{}, probes...), hits...) {
-			if seen[e.ID] {
-				continue
-			}
-			seen[e.ID] = true
-			groups[k] = append(groups[k], e)
+			addToGroup(sk, webattack.MiddlewareBypass, e)
 		}
-		if catsBySource[sk] == nil {
-			catsBySource[sk] = map[string]bool{}
+	}
+	// Repeated POST 200 requests to /template/*.vm endpoints from the same source.
+	for sk, reqs := range vmPost200 {
+		if len(reqs) < 2 {
+			continue
 		}
-		catsBySource[sk][webattack.MiddlewareBypass] = true
+		for _, e := range reqs {
+			addToGroup(sk, webattack.TemplateInjection, e)
+		}
+	}
+	// Correlate pluginUpload.html with /plugins/.../*.jsp execution from the same source.
+	for sk, uploads := range pluginUploads {
+		jsps := pluginJSPs[sk]
+		if len(jsps) == 0 {
+			continue
+		}
+		for _, e := range append(append([]model.Event{}, uploads...), jsps...) {
+			addToGroup(sk, webattack.AuthBypassWebshell, e)
+		}
 	}
 	keys := make([]key, 0, len(groups))
 	for k := range groups {
@@ -234,7 +267,7 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 			sev, conf = model.SeverityLow, model.ConfidenceMedium
 		case webattack.AdminInterfaceProbe:
 			sev = model.SeverityLow
-		case webattack.Shellshock, webattack.TemplateInjection, webattack.MiddlewareBypass:
+		case webattack.Shellshock, webattack.TemplateInjection, webattack.MiddlewareBypass, webattack.AuthBypassWebshell:
 			sev = model.SeverityHigh
 		case webattack.CrossSiteScripting:
 			if any2xx || len(reqs) >= 3 {

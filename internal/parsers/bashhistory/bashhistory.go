@@ -64,12 +64,13 @@ func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactBashHistory }
 
 // Detect matches POSIX shell history filenames (.bash_history, .ash_history,
-// .zsh_history, .sh_history). Triage collections flatten and rename
+// .zsh_history, .sh_history) as well as interactive database CLI histories
+// (.psql_history, .mysql_history). Triage collections flatten and rename
 // directories, so the filename is the reliable fast path.
 func (Parser) Detect(relPath string) bool {
 	base := strings.ToLower(filepath.Base(strings.ReplaceAll(relPath, `\`, "/")))
 	switch base {
-	case ".bash_history", ".ash_history", ".zsh_history", ".sh_history":
+	case ".bash_history", ".ash_history", ".zsh_history", ".sh_history", ".psql_history", ".mysql_history":
 		return true
 	}
 	return false
@@ -83,6 +84,10 @@ func shellNameForFile(base string) string {
 		return "zsh"
 	case ".sh_history":
 		return "sh"
+	case ".psql_history":
+		return "psql"
+	case ".mysql_history":
+		return "mysql"
 	default:
 		return "bash"
 	}
@@ -184,6 +189,7 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 				"timestamp_known":   known,
 				"timestamp_basis":   basis,
 				"history_file":      sourceName,
+				"history_shell":     shellName,
 				"line_number":       strconv.Itoa(i + 1),
 				"records_execution": "false: " + shellName + " writes a line when it is accepted at the prompt, which does not prove it ran or succeeded",
 			},
@@ -223,6 +229,8 @@ func linuxUserFromEvidencePath(evidencePath string) string {
 			}
 		case parts[i] == "root":
 			return "root"
+		case (parts[i] == "postgresql" || parts[i] == "pgsql") && i+1 == last && strings.EqualFold(parts[last], ".psql_history"):
+			return "postgres"
 		}
 	}
 	return ""
