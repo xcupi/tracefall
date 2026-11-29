@@ -173,25 +173,47 @@ func (r eventLogClearedRule) Evaluate(events []model.Event) []model.Finding {
 			}
 
 			// Not a multi-channel burst: escalate standalone Security 1102 clearing
-			// only; single-channel System 104 and standalone 4719 remain covered by
+			// and standalone System 104 clearing of security-control channels
+			// (Windows Firewall, Windows Defender, Sysmon); other single-channel
+			// System 104 clears and standalone 4719 remain covered by
 			// windows-event-log-cleared / windows-audit-policy-changed without duplication.
 			for _, e := range cluster {
-				if e.EventID != 1102 {
+				if e.EventID == 1102 {
+					title := fmt.Sprintf("Windows Security event log cleared (Event 1102) on %s", orDash(e.Host))
+					desc := fmt.Sprintf(
+						"Windows Security event log clearing (Event ID 1102) was recorded on host %s at %s by actor %s. "+
+							"Clearing the Security audit log can be used to remove intrusion evidence, though authorized maintenance also emits Event 1102. "+
+							"This observation does not establish malicious intent or which prior records were lost; corroborate with change tickets and centralized log forwarding.",
+						orDash(e.Host), fmtTime(e.Timestamp), orDash(e.User))
+					out = append(out, newFinding(e.CaseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1070.001"}, []model.Event{e}))
 					continue
 				}
-				title := fmt.Sprintf("Windows Security event log cleared (Event 1102) on %s", orDash(e.Host))
-				desc := fmt.Sprintf(
-					"Windows Security event log clearing (Event ID 1102) was recorded on host %s at %s by actor %s. "+
-						"Clearing the Security audit log can be used to remove intrusion evidence, though authorized maintenance also emits Event 1102. "+
-						"This observation does not establish malicious intent or which prior records were lost; corroborate with change tickets and centralized log forwarding.",
-					orDash(e.Host), fmtTime(e.Timestamp), orDash(e.User))
-				out = append(out, newFinding(e.CaseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1070.001"}, []model.Event{e}))
+				if e.EventID == 104 && isSecurityControlLogChannel(clearedChannelFor(e)) {
+					ch := clearedChannelFor(e)
+					title := fmt.Sprintf("Windows security-control event log cleared (%s) on %s", ch, orDash(e.Host))
+					desc := fmt.Sprintf(
+						"Windows Event Log recorded clearing of security-control channel %q (Event ID 104) on host %s at %s by actor %s. "+
+							"Clearing Windows Firewall, Windows Defender, or Sysmon logs removes security telemetry that tracks defense tampering or execution, "+
+							"though authorized maintenance can also emit Event 104. This observation does not establish malicious intent or which prior records were lost; corroborate with change tickets and centralized log forwarding.",
+						ch, orDash(e.Host), fmtTime(e.Timestamp), orDash(e.User))
+					out = append(out, newFinding(e.CaseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1070.001"}, []model.Event{e}))
+				}
 			}
 		}
 	}
 
 	sortExtFindings(out)
 	return out
+}
+
+func isSecurityControlLogChannel(ch string) bool {
+	lower := strings.ToLower(strings.TrimSpace(ch))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "windows firewall") ||
+		strings.Contains(lower, "windows defender") ||
+		strings.Contains(lower, "sysmon")
 }
 
 // ---------- Rule 2: shadow-copy-deletion ----------

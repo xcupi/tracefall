@@ -112,6 +112,26 @@ func TestEventLogClearedRule(t *testing.T) {
 			t.Errorf("1102 finding unexpected: %+v", got[0])
 		}
 	})
+
+	t.Run("standalone 104 clearing security-control channels fires high", func(t *testing.T) {
+		events := []model.Event{
+			mk104("sec-fw", "DC01", "Microsoft-Windows-Windows Firewall With Advanced Security/Firewall", 0),
+			mk104("sec-def", "SRV02", "Microsoft-Windows-Windows Defender/Operational", 0),
+			mk104("sec-sysmon", "SRV03", "Microsoft-Windows-Sysmon/Operational", 0),
+		}
+		got := r.Evaluate(events)
+		if len(got) != 3 {
+			t.Fatalf("got %d findings, want 3 security-control channel clear findings: %+v", len(got), got)
+		}
+		for _, f := range got {
+			if f.Severity != model.SeverityHigh || f.Confidence != model.ConfidenceHigh {
+				t.Errorf("finding %q severity/confidence = %s/%s, want high/high", f.Title, f.Severity, f.Confidence)
+			}
+			if len(f.Techniques) != 1 || f.Techniques[0] != "T1070.001" {
+				t.Errorf("finding %q techniques = %v, want [T1070.001]", f.Title, f.Techniques)
+			}
+		}
+	})
 }
 
 func TestShadowCopyDeletionRule(t *testing.T) {

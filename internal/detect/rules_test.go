@@ -362,6 +362,67 @@ func TestServicePersistence(t *testing.T) {
 	}
 }
 
+func TestServicePersistence_DefenderMpKslExclusion(t *testing.T) {
+	ts := mustTime("2026-01-15T09:22:00Z")
+	benignUpdates := []model.Event{
+		{
+			ID: "def-1", EventType: model.EventServiceInstall, Timestamp: ts,
+			FilePath: `C:\ProgramData\Microsoft\Windows Defender\Definition Updates\{11111111-2222-3333-4444-555555555555}\MpKslDrv.sys`,
+			Extra:    map[string]string{"service_name": "MpKslceeb2796"},
+		},
+		{
+			ID: "def-2", EventType: model.EventServiceInstall, Timestamp: ts,
+			FilePath: `\??\C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.23050.5-0\MpKslDrv.sys`,
+			Extra:    map[string]string{"service_name": "MpKsl1234abcd"},
+		},
+		{
+			ID: "def-3", EventType: model.EventServiceInstall, Timestamp: ts,
+			FilePath: `"%ProgramData%\Microsoft\Windows Defender\Definition Updates\Default\MpKslDrv.sys"`,
+			Extra:    map[string]string{"service_name": "MpKslDrv"},
+		},
+	}
+	if got := (servicePersistence{}).Evaluate(benignUpdates); len(got) != 0 {
+		t.Fatalf("benign Defender MpKsl driver updates produced findings: %+v", got)
+	}
+
+	maliciousLookalikes := []model.Event{
+		{
+			ID: "mal-1", EventType: model.EventServiceInstall, Timestamp: ts,
+			FilePath: `C:\ProgramData\Microsoft\Windows Defender\Definition Updates\{11111111-2222-3333-4444-555555555555}\evil.sys`,
+			Extra:    map[string]string{"service_name": "MpKsl1234"},
+		},
+		{
+			ID: "mal-2", EventType: model.EventServiceInstall, Timestamp: ts,
+			FilePath: `C:\ProgramData\Microsoft\Windows Defender\Definition Updates\{11111111-2222-3333-4444-555555555555}\MpKslDrv.sys & cmd.exe /c whoami`,
+			Extra:    map[string]string{"service_name": "MpKsl1234"},
+		},
+		{
+			ID: "mal-3", EventType: model.EventServiceInstall, Timestamp: ts,
+			FilePath: `C:\ProgramData\Microsoft\Windows Defender\Definition Updates\..\..\Temp\MpKslDrv.sys`,
+			Extra:    map[string]string{"service_name": "MpKsl1234"},
+		},
+		{
+			ID: "mal-4", EventType: model.EventServiceInstall, Timestamp: ts,
+			FilePath: `C:\ProgramData\Microsoft\Windows Defender\Definition Updates\{11111111-2222-3333-4444-555555555555}\MpKslDrv.sys`,
+			Extra:    map[string]string{"service_name": "EvilSvc"},
+		},
+		{
+			ID: "mal-5", EventType: model.EventServiceInstall, Timestamp: ts,
+			FilePath: `C:\ProgramData\Temp\MpKslDrv.sys`,
+			Extra:    map[string]string{"service_name": "MpKsl1234"},
+		},
+	}
+	got := (servicePersistence{}).Evaluate(maliciousLookalikes)
+	if len(got) != len(maliciousLookalikes) {
+		t.Fatalf("got %d findings for malicious lookalikes, want %d: %+v", len(got), len(maliciousLookalikes), got)
+	}
+	for _, f := range got {
+		if f.Severity != model.SeverityHigh {
+			t.Errorf("malicious lookalike %q got severity %s, want high", f.Title, f.Severity)
+		}
+	}
+}
+
 func TestRegistryPersistenceExtended(t *testing.T) {
 	winlogon := []model.Event{
 		{ID: "1", EventType: model.EventRegistryPersistence, RegistryPath: `HKLM\...\Winlogon\Shell`, FilePath: `C:\Windows\explorer.exe`, Extra: map[string]string{"registry_persistence_type": "winlogon"}, Timestamp: mustTime("2026-01-15T09:16:05Z")},

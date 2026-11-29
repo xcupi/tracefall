@@ -72,7 +72,7 @@ func All() []Rule {
 		executableFromBareAddress{},
 		browserDownloadOffensiveTool{},
 		edrContainmentActivity{}, // responder activity; see rules_edr_containment.go
-	}, append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...)...)
+	}, append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...)...)
 }
 
 // ---------- Rule 1: Office application spawning PowerShell ----------
@@ -747,6 +747,9 @@ func (r servicePersistence) Inputs() model.EventFilter {
 func (r servicePersistence) Evaluate(events []model.Event) []model.Finding {
 	var findings []model.Finding
 	for _, e := range byType(events, model.EventServiceInstall) {
+		if isBenignDefenderMpKslDriverService(e.Extra["service_name"], e.FilePath) {
+			continue
+		}
 		suspicious := procclass.HasSuspiciousPath(e.FilePath) || procclass.IsScriptHost(e.ProcessName) || procclass.IsPowerShell(e.ProcessName)
 		severity, confidence := model.SeverityLow, model.ConfidenceLow
 		if suspicious {
@@ -765,6 +768,61 @@ func (r servicePersistence) Evaluate(events []model.Event) []model.Finding {
 			[]string{"T1543.003"}, []model.Event{e}))
 	}
 	return findings
+}
+
+// isBenignDefenderMpKslDriverService recognizes transient Microsoft Defender
+// kernel-mode signature-update driver services (MpKsl*) whose image path is
+// strictly MpKslDrv.sys under \ProgramData\Microsoft\Windows Defender\
+// Definition Updates\ or Platform\, with no path traversal or command chaining.
+func isBenignDefenderMpKslDriverService(serviceName, imagePath string) bool {
+	svc := strings.ToLower(strings.TrimSpace(serviceName))
+	if !strings.HasPrefix(svc, "mpksl") {
+		return false
+	}
+	for _, r := range svc {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return false
+		}
+	}
+
+	raw := strings.TrimSpace(imagePath)
+	if raw == "" {
+		return false
+	}
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		raw = raw[1 : len(raw)-1]
+	}
+	if strings.ContainsAny(raw, "\"';&|`<>^\r\n") {
+		return false
+	}
+
+	norm := strings.ToLower(strings.ReplaceAll(raw, `\`, "/"))
+	if strings.Contains(norm, "..") {
+		return false
+	}
+	if !strings.HasSuffix(norm, "/mpksldrv.sys") {
+		return false
+	}
+
+	// Strip verified Windows drive / NT device / %ProgramData% prefixes.
+	rest := norm
+	switch {
+	case strings.HasPrefix(rest, "/??/"):
+		rest = rest[4:]
+	case strings.HasPrefix(rest, "//?/"):
+		rest = rest[4:]
+	}
+	switch {
+	case strings.HasPrefix(rest, "%programdata%/"):
+		rest = "programdata/" + rest[len("%programdata%/"):]
+	case len(rest) >= 3 && rest[0] >= 'a' && rest[0] <= 'z' && rest[1] == ':' && rest[2] == '/':
+		rest = rest[3:]
+	default:
+		rest = strings.TrimPrefix(rest, "/")
+	}
+
+	return strings.HasPrefix(rest, "programdata/microsoft/windows defender/definition updates/") ||
+		strings.HasPrefix(rest, "programdata/microsoft/windows defender/platform/")
 }
 
 // ---------- Rule 11: Registry persistence beyond Run/RunOnce keys ----------

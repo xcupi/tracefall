@@ -502,13 +502,13 @@ var ruleDocs = map[string]RuleDoc{
 		Techniques: []string{"T1574.001", "T1574.002"},
 	},
 	"event-log-cleared": {
-		Title:          "High-signal Windows event log clearing (multi-channel burst or Security 1102)",
-		Detects:        "Multi-channel Windows event log clearing bursts (>=2 distinct channels cleared on the same host within 5 minutes) or direct Security audit log clearing (Event ID 1102). Single-channel System 104 clears and standalone Security 4719 changes stay in windows-event-log-cleared and windows-audit-policy-changed without duplication.",
+		Title:          "High-signal Windows event log clearing (multi-channel burst, Security 1102, or security-control channel)",
+		Detects:        "Multi-channel Windows event log clearing bursts (>=2 distinct channels cleared on the same host within 5 minutes), direct Security audit log clearing (Event ID 1102), or System 104 clearing of security-control channels (Windows Firewall, Windows Defender, Sysmon). Other single-channel System 104 clears and standalone Security 4719 changes stay in windows-event-log-cleared and windows-audit-policy-changed without duplication.",
 		BaseSeverity:   "high",
 		BaseConfidence: "high",
 		MaxSeverity:    "high",
 		MaxConfidence:  "high",
-		Basis:          "The Windows event log subsystem itself records log clearing, so confidence in the recorded action is high. Multi-channel wiping bursts and direct Security log clears are high-signal anti-forensic indicators, though authorized maintenance can also emit them and change-control corroboration is still required.",
+		Basis:          "The Windows event log subsystem itself records log clearing, so confidence in the recorded action is high. Multi-channel wiping bursts, direct Security log clears, and clearing security-control channels (Firewall, Defender, Sysmon) are high-signal anti-forensic indicators, though authorized maintenance can also emit them and change-control corroboration is still required.",
 		Techniques:     []string{"T1070.001"},
 	},
 	"defender-tampering": {

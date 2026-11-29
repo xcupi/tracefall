@@ -67,7 +67,7 @@ func TestWinServerExtTechniques_Resolve(t *testing.T) {
 }
 
 func TestWinServerEnterpriseTechniques_Resolve(t *testing.T) {
-	ids := []string{"T1562.001", "T1505.003", "T1649", "T1574"}
+	ids := []string{"T1562.001", "T1505.003", "T1649", "T1574", "T1003", "T1003.002", "T1003.003", "T1087.002", "T1562.004"}
 	got := Resolve(ids)
 	if len(got) != len(ids) {
 		t.Fatalf("got %d resolved techniques, want %d (%v)", len(got), len(ids), ids)

@@ -5,13 +5,16 @@ import (
 	"strings"
 
 	"tracefall/internal/model"
+	"tracefall/internal/normalize"
 )
 
 const (
-	adcsChannel           = "Microsoft-Windows-CertificationAuthority"
-	adcsProvider          = "Microsoft-Windows-CertificationAuthority"
-	dnsServerAuditChannel = "Microsoft-Windows-DNSServer/Audit"
-	dnsServerProvider     = "Microsoft-Windows-DNSServer"
+	adcsChannel            = "Microsoft-Windows-CertificationAuthority"
+	adcsProvider           = "Microsoft-Windows-CertificationAuthority"
+	dnsServerAuditChannel  = "Microsoft-Windows-DNSServer/Audit"
+	dnsServerProvider      = "Microsoft-Windows-DNSServer"
+	ntfsOperationalChannel = "Microsoft-Windows-Ntfs/Operational"
+	ntfsProvider           = "Microsoft-Windows-Ntfs"
 )
 
 var (
@@ -38,6 +41,10 @@ func normalizeWinServerEnterpriseEvent(ev *model.Event, in Input) (handled, mapp
 		return normalizeDefenderDisableEvent(ev, in)
 	case strings.EqualFold(in.Channel, dnsServerAuditChannel):
 		return normalizeDNSServerAuditEvent(ev, in)
+	case strings.EqualFold(in.Channel, ntfsOperationalChannel):
+		return normalizeNTFSOperationalEvent(ev, in)
+	case in.EventID == 4799 && strings.EqualFold(in.Channel, "Security"):
+		return normalizeLocalGroupEnumEvent(ev, in)
 	case in.EventID == 4886 || in.EventID == 4887 || in.EventID == 4888:
 		return normalizeADCSEvent(ev, in)
 	default:
@@ -250,5 +257,103 @@ func normalizeDNSServerAuditEvent(ev *model.Event, in Input) (handled, mapped bo
 	}
 
 	ev.Extra["limitations"] = "DNS Server audit record only; routine domain administration, dynamic DNS updates, and Active Directory replication also generate DNS audit events. Does not by itself establish unauthorized modification or malicious intent."
+	return true, true
+}
+
+func normalizeNTFSOperationalEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	switch in.EventID {
+	case 4, 9, 500:
+	default:
+		return false, false
+	}
+	if !strings.EqualFold(in.Provider, ntfsProvider) {
+		return true, false
+	}
+
+	p := in.Data
+	switch in.EventID {
+	case 4, 9:
+		deviceName := dashToEmpty(strings.TrimSpace(p["DeviceName"]))
+		volumeGUID := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["VolumeCorrelationId"], p["VolumeGuid"])))
+		volumeID := dashToEmpty(strings.TrimSpace(p["VolumeId"]))
+		isBoot := dashToEmpty(strings.TrimSpace(p["IsBootVolume"]))
+		if deviceName == "" && volumeGUID == "" && volumeID == "" {
+			return true, false
+		}
+		ev.EventType = model.EventServiceMessage
+		setExtra(ev, "device_name", truncateExtra(deviceName, winServerFieldBytes))
+		setExtra(ev, "volume_guid", truncateExtra(volumeGUID, winServerFieldBytes))
+		setExtra(ev, "volume_id", truncateExtra(volumeID, winServerFieldBytes))
+		setExtra(ev, "is_boot_volume", isBoot)
+		ev.Extra["outcome"] = "observed"
+		if in.EventID == 4 {
+			ev.Extra["action"] = "ntfs_volume_mounted"
+			ev.Extra["evidence_meaning"] = "NTFS Operational log recorded that an NTFS volume was mounted."
+		} else {
+			ev.Extra["action"] = "ntfs_volume_opened"
+			ev.Extra["evidence_meaning"] = "NTFS Operational log recorded that an NTFS volume was opened or initialized."
+		}
+		if strings.Contains(strings.ToLower(deviceName), "harddiskvolumeshadowcopy") {
+			ev.Extra["is_shadow_copy"] = "true"
+			ev.Extra["category"] = "ntfs_shadow_copy_mount"
+		}
+		ev.Extra["limitations"] = "Volume lifecycle record only; backups, system restore, and administrative tooling routinely mount and open NTFS and Volume Shadow Copy devices. Does not by itself establish unauthorized data access or credential extraction."
+		return true, true
+
+	case 500:
+		volumeName := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["VolumeName"], p["DeviceName"])))
+		journalID := dashToEmpty(strings.TrimSpace(p["JournalId"]))
+		procName := dashToEmpty(strings.TrimSpace(p["ProcessName"]))
+		if volumeName == "" && journalID == "" && procName == "" {
+			return true, false
+		}
+		ev.EventType = model.EventServiceMessage
+		ev.Extra["action"] = "ntfs_usn_journal"
+		ev.Extra["outcome"] = "observed"
+		setExtra(ev, "volume_name", truncateExtra(volumeName, winServerFieldBytes))
+		setExtra(ev, "journal_id", truncateExtra(journalID, winServerFieldBytes))
+		if procName != "" {
+			ev.ProcessPath = procName
+			ev.ProcessName = normalize.ProcessName(procName)
+		}
+		ev.Extra["evidence_meaning"] = "NTFS Operational log recorded USN change journal creation or activity on the volume shown."
+		ev.Extra["limitations"] = "USN journal lifecycle record only; indexing, backup agents, and OS maintenance routinely create or query USN journals."
+		return true, true
+	}
+	return false, false
+}
+
+func normalizeLocalGroupEnumEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	if !strings.EqualFold(in.Provider, securityProvider) {
+		return true, false
+	}
+	p := in.Data
+	targetName := dashToEmpty(strings.TrimSpace(p["TargetUserName"]))
+	targetSID := dashToEmpty(strings.TrimSpace(p["TargetSid"]))
+	targetDomain := dashToEmpty(strings.TrimSpace(p["TargetDomainName"]))
+	callerProc := dashToEmpty(strings.TrimSpace(p["CallerProcessName"]))
+	callerPID := dashToEmpty(strings.TrimSpace(p["CallerProcessId"]))
+	if targetName == "" && targetSID == "" && callerProc == "" {
+		return true, false
+	}
+	ev.EventType = model.EventAccountChange
+	ev.User = firstNonEmpty(dashToEmpty(strings.TrimSpace(p["SubjectUserName"])), ev.User)
+	if callerProc != "" {
+		ev.ProcessPath = callerProc
+		ev.ProcessName = normalize.ProcessName(callerProc)
+		setExtra(ev, "caller_process_name", callerProc)
+	}
+	ev.Extra["action"] = "local_group_enumerated"
+	ev.Extra["object_type"] = "group"
+	ev.Extra["outcome"] = "observed"
+	setExtra(ev, "object_name", targetName)
+	setExtra(ev, "object_sid", targetSID)
+	setExtra(ev, "object_domain", targetDomain)
+	setExtra(ev, "caller_process_id", callerPID)
+	setExtra(ev, "actor_domain", dashToEmpty(strings.TrimSpace(p["SubjectDomainName"])))
+	setExtra(ev, "actor_sid", dashToEmpty(strings.TrimSpace(p["SubjectUserSid"])))
+	setExtra(ev, "logon_id", dashToEmpty(strings.TrimSpace(p["SubjectLogonId"])))
+	ev.Extra["evidence_meaning"] = "Security auditing recorded enumeration of a security-enabled local group's membership by the caller process shown."
+	ev.Extra["limitations"] = "Group-membership enumeration is routinely performed by system services and administrative tools (such as lsass.exe, svchost.exe, and vssvc.exe); it is not an account modification and does not by itself establish malicious reconnaissance or credential access."
 	return true, true
 }

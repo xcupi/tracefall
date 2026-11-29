@@ -318,6 +318,12 @@ func (r accountChangeObserved) Evaluate(events []model.Event) []model.Finding {
 			title = fmt.Sprintf("Account added to privileged group %s: %s", group, orDash(member))
 			desc = fmt.Sprintf("The system recorded %q being added to group %q on host %s, a group that grants administrative power or remote access", member, group, orDash(e.Host))
 			tech = []string{"T1098"}
+		case "local_group_enumerated":
+			// Security 4799 (local group membership enumeration) is routinely
+			// emitted by system processes such as lsass.exe, svchost.exe, and
+			// dfsrs.exe; it is not an account/group modification and must not
+			// generate account-change findings.
+			continue
 		default:
 			continue
 		}

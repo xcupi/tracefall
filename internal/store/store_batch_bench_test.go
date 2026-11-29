@@ -11,7 +11,7 @@ import (
 )
 
 func TestSaveEventsAndObservationsBatchBoundaries(t *testing.T) {
-	for _, n := range []int{0, 1, 99, 100, 101, 250, 251} {
+	for _, n := range []int{0, 1, 99, 100, 101, 249, 250, 251, 501} {
 		t.Run(fmt.Sprintf("n=%d", n), func(t *testing.T) {
 			s, err := store.Open(filepath.Join(t.TempDir(), "batch.db"))
 			if err != nil {
@@ -29,10 +29,16 @@ func TestSaveEventsAndObservationsBatchBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			raws := make([]model.RawEvidence, n)
 			events := make([]model.Event, n)
 			obs := make([]model.EventObservation, n)
 			for i := 0; i < n; i++ {
 				id := fmt.Sprintf("ev-%04d", i)
+				rawID := fmt.Sprintf("raw-%04d", i)
+				raws[i] = model.RawEvidence{
+					ID: rawID, CaseID: "c", SourceFileID: "sf",
+					SourceReference: id, Raw: fmt.Sprintf(`{"i":%d}`, i),
+				}
 				var extra map[string]string
 				if i%3 == 1 {
 					extra = map[string]string{}
@@ -43,11 +49,15 @@ func TestSaveEventsAndObservationsBatchBoundaries(t *testing.T) {
 					ID: id, CaseID: "c", CollectionID: "col", SourceFileID: "sf",
 					Timestamp: now.Add(time.Duration(i) * time.Second),
 					Host:      "HOST-A", EventType: "process_create", ArtifactType: "windows_event",
-					DedupHash: id, Extra: extra,
+					RawEvidenceID: rawID, DedupHash: id, Extra: extra,
 				}
 				obs[i] = model.EventObservation{
 					ID: fmt.Sprintf("ob-%04d", i), EventID: id, CaseID: "c", CollectionID: "col", SourceFileID: "sf",
+					RawEvidenceID: rawID,
 				}
+			}
+			if err := s.SaveRawEvidence(raws); err != nil {
+				t.Fatalf("SaveRawEvidence(%d): %v", n, err)
 			}
 			if err := s.SaveEvents(events); err != nil {
 				t.Fatalf("SaveEvents(%d): %v", n, err)
