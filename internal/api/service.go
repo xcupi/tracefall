@@ -2206,11 +2206,33 @@ func hashDirectory(root string) (sha256Hex, sha512Hex string, err error) {
 			return nil
 		}
 
+		// Multi-gigabyte files (most commonly sparse AD/SSSD Linux
+		// /var/log/lastlog files with 100+ GiB apparent size, or multi-GiB
+		// pagefile/hiberfil blobs) would stall directory fingerprinting if read
+		// linearly end-to-end. For entries above maxDirectoryEntryHashBytes,
+		// fingerprint the exact size plus leading and trailing 1 MiB windows so
+		// the digest stays deterministic across filesystems without hanging.
+		const (
+			maxDirectoryEntryHashBytes = 2 << 30 // 2 GiB
+			oversizeHashWindowBytes    = 1 << 20 // 1 MiB
+		)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
 		f, err := os.Open(path)
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(h, f)
+		if info.Size() > maxDirectoryEntryHashBytes {
+			fmt.Fprintf(h, "oversize:%d\x00", info.Size())
+			_, err = io.Copy(h, io.NewSectionReader(f, 0, oversizeHashWindowBytes))
+			if err == nil {
+				_, err = io.Copy(h, io.NewSectionReader(f, info.Size()-oversizeHashWindowBytes, oversizeHashWindowBytes))
+			}
+		} else {
+			_, err = io.Copy(h, f)
+		}
 		f.Close()
 		if err != nil {
 			return err
