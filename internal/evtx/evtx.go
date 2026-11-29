@@ -175,6 +175,15 @@ type Record struct {
 	Offset      int64
 }
 
+// TailInfo describes an unflushed live-acquired tail in the final active chunk
+// of an EVTX log: Windows updated the chunk header before flushing the last
+// dirty 4 KiB page(s) to disk, leaving the final record truncated into zeros
+// with no valid records after it.
+type TailInfo struct {
+	StartOffset int64
+	BytesUnread int64
+}
+
 // Stats reports what a walk actually managed to read. ChunksFailed and
 // RecordsFailed being non-zero means the file was PARTIALLY recovered,
 // and callers are expected to surface that rather than present the
@@ -186,6 +195,11 @@ type Stats struct {
 	RecordsRead   int
 	RecordsFailed int
 	LimitReached  bool
+	// UnflushedTail is populated only in Strict mode when the sole loss in the
+	// entire file is a single unflushed tail record (followed solely by zeros
+	// up to freeSpace) inside the final non-zero chunk whose records CRC was
+	// not yet finalized.
+	UnflushedTail *TailInfo
 }
 
 // Partial reports whether anything had to be skipped.
@@ -296,6 +310,9 @@ func (f *File) Walk(fn func(Record) error) (Stats, error) {
 
 	buf := make([]byte, chunkSize) // one chunk at a time, whatever the file size
 	var zero [chunkSize]byte
+	lastNonZeroChunk := -1
+	var candidateTail *TailInfo
+	candidateTailChunk := -1
 	for i := 0; i < f.chunkCount; i++ {
 		if stats.RecordsRead >= f.lim.MaxRecords {
 			stats.LimitReached = true
@@ -303,6 +320,7 @@ func (f *File) Walk(fn func(Record) error) (Stats, error) {
 		}
 		offset := int64(fileHeaderSize) + int64(i)*chunkSize
 		if _, err := f.f.ReadAt(buf, offset); err != nil {
+			lastNonZeroChunk = i
 			stats.ChunksFailed++
 			continue
 		}
@@ -310,6 +328,7 @@ func (f *File) Walk(fn func(Record) error) (Stats, error) {
 			stats.ZeroChunks++
 			continue
 		}
+		lastNonZeroChunk = i
 		c, err := parseChunkHeader(buf)
 		if err != nil {
 			stats.ChunksFailed++
@@ -317,9 +336,16 @@ func (f *File) Walk(fn func(Record) error) (Stats, error) {
 		}
 		stats.ChunksRead++
 
-		read, failed, stop, walkErr := f.walkChunk(c, buf, i, offset, &stats, fn)
+		read, failed, tailPos, stop, walkErr := f.walkChunk(c, buf, i, offset, &stats, fn)
 		stats.RecordsRead += read
 		stats.RecordsFailed += failed
+		if tailPos >= 0 && candidateTail == nil {
+			candidateTail = &TailInfo{
+				StartOffset: offset + int64(tailPos),
+				BytesUnread: int64(c.freeSpace) - int64(tailPos),
+			}
+			candidateTailChunk = i
+		}
 		if walkErr != nil {
 			return stats, walkErr
 		}
@@ -327,6 +353,10 @@ func (f *File) Walk(fn func(Record) error) (Stats, error) {
 			stats.LimitReached = true
 			break
 		}
+	}
+	if f.lim.Strict && candidateTail != nil && candidateTailChunk == lastNonZeroChunk &&
+		stats.ChunksFailed == 0 && stats.RecordsFailed == 1 && stats.RecordsRead > 0 && !stats.LimitReached {
+		stats.UnflushedTail = candidateTail
 	}
 	return stats, nil
 }
@@ -337,6 +367,7 @@ func (f *File) Walk(fn func(Record) error) (Stats, error) {
 type chunk struct {
 	data          []byte
 	freeSpace     uint32
+	recordsCRCOK  bool
 	templateCache map[uint32]*template
 }
 
@@ -357,14 +388,31 @@ func parseChunkHeader(buf []byte) (*chunk, error) {
 	if want != got {
 		return nil, fmt.Errorf("%w: chunk CRC mismatch (want %08x, got %08x)", ErrCorrupt, want, got)
 	}
-	return &chunk{data: buf, freeSpace: freeSpace, templateCache: map[uint32]*template{}}, nil
+	wantRecCRC := binary.LittleEndian.Uint32(buf[52:56])
+	gotRecCRC := crc32.ChecksumIEEE(buf[chunkHeaderSize:freeSpace])
+	return &chunk{
+		data:          buf,
+		freeSpace:     freeSpace,
+		recordsCRCOK:  wantRecCRC == gotRecCRC,
+		templateCache: map[uint32]*template{},
+	}, nil
+}
+
+func allZeroBytes(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // walkChunk iterates the records packed into one chunk. Records are
 // self-delimiting (each carries its size, repeated at its end), so a
 // single malformed record ends iteration of THIS chunk rather than
 // corrupting the file-level walk.
-func (f *File) walkChunk(c *chunk, buf []byte, chunkNum int, chunkOffset int64, stats *Stats, fn func(Record) error) (read, failed int, stop bool, err error) {
+func (f *File) walkChunk(c *chunk, buf []byte, chunkNum int, chunkOffset int64, stats *Stats, fn func(Record) error) (read, failed, tailPos int, stop bool, err error) {
+	tailPos = -1
 	pos := chunkHeaderSize
 	for pos < int(c.freeSpace) {
 		// freeSpace marks the first unused byte. Slack after it is legitimate,
@@ -372,15 +420,21 @@ func (f *File) walkChunk(c *chunk, buf []byte, chunkNum int, chunkOffset int64, 
 		if int(c.freeSpace)-pos < recordHeaderLen {
 			if f.lim.Strict {
 				failed++
+				if !c.recordsCRCOK && allZeroBytes(buf[pos:c.freeSpace]) {
+					tailPos = pos
+				}
 			}
 			break
 		}
 		if stats.RecordsRead+read >= f.lim.MaxRecords {
-			return read, failed, true, nil
+			return read, failed, tailPos, true, nil
 		}
 		if string(buf[pos:pos+4]) != recordSignature {
 			if f.lim.Strict {
 				failed++
+				if !c.recordsCRCOK && allZeroBytes(buf[pos:c.freeSpace]) {
+					tailPos = pos
+				}
 			}
 			break // end of records in this chunk
 		}
@@ -388,6 +442,19 @@ func (f *File) walkChunk(c *chunk, buf []byte, chunkNum int, chunkOffset int64, 
 		if size < recordHeaderLen+4 || pos+size > int(c.freeSpace) {
 			failed++
 			break // implausible size: stop reading this chunk rather than guess
+		}
+		// In a live-acquired EVTX file, the active final chunk can have an
+		// updated header whose last dirty 4 KiB page(s) were never flushed to
+		// disk: the records CRC mismatches, the failing record's trailing
+		// length word is zeroed, and every remaining byte up to freeSpace is
+		// zero. Reject the incomplete record once and stop at this unflushed
+		// tail rather than decoding partial bytes or double-counting zeros.
+		if f.lim.Strict && !c.recordsCRCOK &&
+			binary.LittleEndian.Uint32(buf[pos+size-4:pos+size]) == 0 &&
+			allZeroBytes(buf[pos+size:c.freeSpace]) {
+			failed++
+			tailPos = pos
+			break
 		}
 
 		rec, perr := f.parseRecord(c, buf[pos:pos+size], pos, chunkNum, chunkOffset+int64(pos))
@@ -398,11 +465,11 @@ func (f *File) walkChunk(c *chunk, buf []byte, chunkNum int, chunkOffset int64, 
 		}
 		read++
 		if err := fn(rec); err != nil {
-			return read, failed, false, err
+			return read, failed, tailPos, false, err
 		}
 		pos += size
 	}
-	return read, failed, false, nil
+	return read, failed, tailPos, false, nil
 }
 
 func (f *File) parseRecord(c *chunk, rec []byte, chunkPos, chunkNum int, offset int64) (r Record, err error) {

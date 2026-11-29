@@ -1,6 +1,7 @@
 package velociraptor
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -168,5 +169,35 @@ func TestParse_AllSupportedSchemasAndEmptyFile(t *testing.T) {
 	d0 := docRes.Events[0]
 	if d0.EventType != model.EventServiceMessage || d0.Extra["server_version"] != "24.0.7" || d0.Extra["containers_running"] != "2" {
 		t.Errorf("docker[0] unexpected: %+v", d0)
+	}
+}
+
+func TestParseStreamCountsUndatedCoverage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "All Linux.Network.Netstat.json")
+	content := "{\"FlowId\":\"F.TEST\",\"ClientId\":\"C.1\",\"Fqdn\":\"srv01\",\"Pid\":42,\"Name\":\"nc\",\"Laddr\":\"10.0.0.2\",\"Lport\":4444,\"Raddr\":\"198.51.100.7\",\"Rport\":80,\"Status\":\"ESTABLISHED\"}\n" +
+		"{\"FlowId\":\"F.TEST\",\"ClientId\":\"C.1\",\"Fqdn\":\"srv01\",\"Pid\":99,\"Name\":\"sshd\",\"Laddr\":\"0.0.0.0\",\"Lport\":22,\"Status\":\"LISTEN\"}\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var emitted, undated int
+	cov, err := New().ParseStream(context.Background(), path, parsers.ParseContext{EvidencePath: path}, func(batch parsers.ParseResult) error {
+		for _, ev := range batch.Events {
+			emitted++
+			if ev.Timestamp.IsZero() {
+				undated++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ParseStream: %v", err)
+	}
+	if emitted != 2 || undated != 2 {
+		t.Fatalf("emitted=%d undated=%d, want 2/2", emitted, undated)
+	}
+	if cov == nil || cov.RecordsRead != 2 || cov.Mapped != 2 || cov.Undated != 2 {
+		t.Fatalf("coverage = %+v, want RecordsRead=2 Mapped=2 Undated=2", cov)
 	}
 }

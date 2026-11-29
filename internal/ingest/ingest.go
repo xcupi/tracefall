@@ -333,11 +333,22 @@ func Discover(root string, registry []parsers.ArtifactParser) ([]DiscoveredFile,
 			return err
 		}
 
+		// Compute SHA-256 for every supported file and for unsupported files up
+		// to maxUnsupportedHashBytes. Huge unsupported files (for example,
+		// multi-hundred-GiB sparse Linux /var/log/lastlog files from AD/SSSD
+		// high UIDs, pagefile.sys, or hiberfil.sys) are skipped during
+		// discovery hashing so they cannot stall multi-host ingestion.
+		const maxUnsupportedHashBytes = 512 << 20 // 512 MiB
+		var hash string
+		if matched != nil || info.Size() <= maxUnsupportedHashBytes {
+			hash = sha256File(path)
+		}
+
 		df := DiscoveredFile{
 			Path:         relPath,
 			OriginalName: filepath.Base(relPath),
 			SizeBytes:    info.Size(),
-			SHA256:       sha256File(path),
+			SHA256:       hash,
 		}
 		if matched != nil {
 			df.ArtifactType = matched.ArtifactType()

@@ -60,7 +60,14 @@ func (p Parser) ParseStream(ctx context.Context, path string, pc parsers.ParseCo
 		cov.Notes = append(cov.Notes, fmt.Sprintf("USN sparse processing: logical=%d bytes, allocated=%d bytes, planned_scan=%d bytes in %d ranges, planned skipped filesystem holes=%d bytes; complete=%t. Logical record offsets and stored USNs are preserved; skipped holes are not recovered history.", s.LogicalBytes, s.AllocatedBytes, s.PlannedScanBytes, len(s.Ranges), s.SkippedHoleBytes, s.Complete))
 	}
 	var regularEmitted, overflowEmitted, overflowFiltered int
-	err := ntfs.ScanUsnJournal(path, ntfs.UsnScanOptions{Strict: true, NonRecordRegion: gap, Limits: p.limits, Cancelled: cancelled, EnableSparse: p.EnableSparse, Allocation: allocation, SparseCoverage: sparseCoverage}, func(r ntfs.UsnRecord) error {
+	limits := p.limits
+	if limits.MaxRecords <= 0 {
+		// Streaming mode caps emitted events in O(1) memory via the forensic
+		// priority overflow budget, so scanning up to 10M raw USN records stays
+		// bounded while covering large enterprise $UsnJrnl:$J volumes.
+		limits.MaxRecords = 10_000_000
+	}
+	err := ntfs.ScanUsnJournal(path, ntfs.UsnScanOptions{Strict: true, NonRecordRegion: gap, Limits: limits, Cancelled: cancelled, EnableSparse: p.EnableSparse, Allocation: allocation, SparseCoverage: sparseCoverage}, func(r ntfs.UsnRecord) error {
 		cov.RecordsRead++
 		if r.MajorVersion != 2 && r.MajorVersion != 3 {
 			cov.Unmapped++
