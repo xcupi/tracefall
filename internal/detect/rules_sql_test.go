@@ -711,3 +711,107 @@ func TestSQLRules_InputsAreASupersetOfWhatTheyRead(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLRules_ApplicationEVTXData1Formats(t *testing.T) {
+	base := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+
+	// Event 18456 positional Data1 login failure burst.
+	var burst []model.Event
+	for i := 0; i < 6; i++ {
+		burst = append(burst, model.Event{
+			ID:            fmt.Sprintf("ev18456-%d", i),
+			CaseID:        "case1",
+			Host:          "SQLSRV01",
+			Timestamp:     base.Add(time.Duration(i) * 10 * time.Second),
+			SourceFileID:  "app-evtx",
+			EventType:     model.EventSQLLoginFailed,
+			ArtifactType:  model.ArtifactWindowsEventLog,
+			User:          "sa",
+			NetworkSource: "203.0.113.84",
+			Extra: map[string]string{
+				"instance":       "MSSQLSERVER",
+				"evtx_event_id":  "18456",
+				"login":          "sa",
+				"client":         "203.0.113.84",
+				"sql_data.Data1": "sa,  Reason: Password did not match that for the login provided.,  [CLIENT: 203.0.113.84]",
+			},
+		})
+	}
+	gotBurst := (sqlLoginFailureBurst{}).Evaluate(burst)
+	if len(gotBurst) != 1 {
+		t.Fatalf("expected 1 burst finding, got %+v", gotBurst)
+	}
+	if !strings.Contains(gotBurst[0].Description, "'sa'") ||
+		!strings.Contains(gotBurst[0].Description, "Password did not match that for the login provided (6)") {
+		t.Errorf("unexpected burst description:\n%s", gotBurst[0].Description)
+	}
+
+	// Event 15457 positional Data1 risky config change ("xp_cmdshell, 0, 1").
+	evEnable := model.Event{
+		ID:           "ev15457-1",
+		CaseID:       "case1",
+		Host:         "SQLSRV01",
+		Timestamp:    base.Add(2 * time.Minute),
+		SourceFileID: "app-evtx",
+		EventType:    model.EventSQLMessage,
+		ArtifactType: model.ArtifactWindowsEventLog,
+		Extra: map[string]string{
+			"instance":       "MSSQLSERVER",
+			"evtx_event_id":  "15457",
+			"sql_data.Data1": "xp_cmdshell, 0, 1",
+		},
+	}
+	evDisable := model.Event{
+		ID:           "ev15457-2",
+		CaseID:       "case1",
+		Host:         "SQLSRV01",
+		Timestamp:    base.Add(3 * time.Minute),
+		SourceFileID: "app-evtx",
+		EventType:    model.EventSQLMessage,
+		ArtifactType: model.ArtifactWindowsEventLog,
+		Extra: map[string]string{
+			"instance":       "MSSQLSERVER",
+			"evtx_event_id":  "15457",
+			"sql_data.Data1": "xp_cmdshell, 1, 0",
+		},
+	}
+	evRoutine := model.Event{
+		ID:           "ev15457-3",
+		CaseID:       "case1",
+		Host:         "SQLSRV01",
+		Timestamp:    base.Add(4 * time.Minute),
+		SourceFileID: "app-evtx",
+		EventType:    model.EventSQLMessage,
+		ArtifactType: model.ArtifactWindowsEventLog,
+		Extra: map[string]string{
+			"instance":       "MSSQLSERVER",
+			"evtx_event_id":  "15457",
+			"sql_data.Data1": "show advanced options, 0, 1",
+		},
+	}
+	evStrictOff := model.Event{
+		ID:           "ev15457-4",
+		CaseID:       "case1",
+		Host:         "SQLSRV01",
+		Timestamp:    base.Add(5 * time.Minute),
+		SourceFileID: "app-evtx",
+		EventType:    model.EventSQLMessage,
+		ArtifactType: model.ArtifactWindowsEventLog,
+		Extra: map[string]string{
+			"instance":       "MSSQLSERVER",
+			"evtx_event_id":  "15457",
+			"sql_data.Data1": "clr strict security, 1, 0",
+		},
+	}
+
+	gotCfg := (sqlRiskyConfigEnabled{}).Evaluate([]model.Event{evEnable, evDisable, evRoutine, evStrictOff})
+	if len(gotCfg) != 2 {
+		t.Fatalf("expected 2 risky config findings (xp_cmdshell on + clr strict security off), got %d: %+v", len(gotCfg), gotCfg)
+	}
+	if gotCfg[0].Severity != model.SeverityMedium || !strings.Contains(gotCfg[0].Title, "xp_cmdshell") {
+		t.Errorf("first finding = %+v", gotCfg[0])
+	}
+	if gotCfg[1].Severity != model.SeverityLow || !strings.Contains(gotCfg[1].Title, "clr strict security") {
+		t.Errorf("second finding = %+v", gotCfg[1])
+	}
+}

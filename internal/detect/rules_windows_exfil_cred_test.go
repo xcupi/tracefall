@@ -167,3 +167,41 @@ func TestServicePersistenceWindowsRootEscalation(t *testing.T) {
 		}
 	}
 }
+
+func TestDoubleExtensionMasqueradingRule(t *testing.T) {
+	base := time.Date(2026, 5, 1, 14, 0, 0, 0, time.UTC)
+	r := doubleExtensionMasqueradingRule{}
+
+	events := []model.Event{
+		{
+			ID: "dl1", CaseID: "c1", Host: "WKSTN-01", Timestamp: base,
+			ArtifactType: model.ArtifactBrowserDownload, EventType: model.EventBrowserDownload,
+			FilePath: `C:\Users\alice\Downloads\Invoice-2026.pdf.exe`,
+		},
+		{
+			ID: "ua1", CaseID: "c1", Host: "WKSTN-01", Timestamp: base.Add(time.Minute),
+			ArtifactType: model.ArtifactUserAssist, EventType: model.EventUserAssistActivity,
+			FilePath: `C:\Users\alice\Downloads\Invoice-2026.pdf.exe`,
+		},
+		{
+			ID: "benign1", CaseID: "c1", Host: "WKSTN-01", Timestamp: base.Add(2 * time.Minute),
+			ArtifactType: model.ArtifactBrowserDownload, EventType: model.EventBrowserDownload,
+			FilePath: `C:\Users\alice\Downloads\QuarterlyReport.pdf`,
+		},
+		{
+			ID: "benign2", CaseID: "c1", Host: "WKSTN-01", Timestamp: base.Add(3 * time.Minute),
+			ArtifactType: model.ArtifactWindowsEventLog, EventType: model.EventProcessCreate,
+			FilePath: `C:\Program Files\App\Setup.v2.1.exe`,
+		},
+	}
+	got := r.Evaluate(events)
+	if len(got) != 1 {
+		t.Fatalf("got %d findings, want 1: %+v", len(got), got)
+	}
+	if got[0].Severity != model.SeverityHigh || got[0].Confidence != model.ConfidenceHigh {
+		t.Fatalf("expected HIGH/HIGH when executed via UserAssist, got %s/%s", got[0].Severity, got[0].Confidence)
+	}
+	if len(got[0].SupportingEvents) != 2 {
+		t.Fatalf("expected 2 supporting events, got %v", got[0].SupportingEvents)
+	}
+}

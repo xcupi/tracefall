@@ -67,13 +67,19 @@ func BuildTemporalClusters(caseID string, refs []model.EventRef) []model.Correla
 			for i, e := range cluster {
 				ids[i] = e.ID
 			}
+			title := fmt.Sprintf("Activity burst on %s (%d events)", host, len(cluster))
+			where := "on host " + host
+			if host == "" {
+				title = fmt.Sprintf("Activity burst (host not recorded, %d events)", len(cluster))
+				where = "on a host not recorded"
+			}
 			out = append(out, model.Correlation{
 				CaseID: caseID,
 				Type:   model.CorrelationTemporal,
-				Title:  fmt.Sprintf("Activity burst on %s (%d events)", host, len(cluster)),
+				Title:  title,
 				Description: fmt.Sprintf(
-					"%d events across %d artifact type(s) occurred on host %s over %s, between %s and %s; consecutive events are separated by no more than %s.",
-					len(cluster), len(artifacts), host, last.Timestamp.Sub(first.Timestamp), first.Timestamp.Format(time.RFC3339), last.Timestamp.Format(time.RFC3339), temporalGap),
+					"%d events across %d artifact type(s) occurred %s over %s, between %s and %s; consecutive events are separated by no more than %s.",
+					len(cluster), len(artifacts), where, last.Timestamp.Sub(first.Timestamp), first.Timestamp.Format(time.RFC3339), last.Timestamp.Format(time.RFC3339), temporalGap),
 				EventIDs:  ids,
 				FirstSeen: first.Timestamp,
 				LastSeen:  last.Timestamp,

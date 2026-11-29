@@ -156,7 +156,7 @@ func sqlWhen(p sqlPlaced) string {
 
 // sqlText is the message text of an event, from whichever form carries it.
 func sqlText(e model.Event) string {
-	for _, k := range []string{"message", "sql_data.Message", "rendered_description", "sql_field_message"} {
+	for _, k := range []string{"message", "sql_data.Message", "rendered_description", "sql_field_message", "sql_data.Data1"} {
 		if s := e.Extra[k]; s != "" {
 			return s
 		}
@@ -356,12 +356,22 @@ func sqlLogin(e model.Event) string {
 	if m := sqlLoginMsgRe.FindStringSubmatch(sqlLoginText(e)); m != nil {
 		return strings.ReplaceAll(m[1], "''", "'")
 	}
+	if d1 := e.Extra["sql_data.Data1"]; d1 != "" {
+		if comma := strings.IndexByte(d1, ','); comma > 0 {
+			rest := strings.TrimSpace(d1[comma+1:])
+			if strings.HasPrefix(strings.ToLower(rest), "reason:") {
+				if login := strings.TrimSpace(d1[:comma]); login != "" {
+					return login
+				}
+			}
+		}
+	}
 	return e.User
 }
 
 func sqlReason(e model.Event) string {
 	if m := sqlReasonRe.FindStringSubmatch(sqlLoginText(e)); m != nil {
-		if r := strings.TrimRight(strings.TrimSpace(m[1]), "."); r != "" {
+		if r := strings.TrimRight(strings.TrimSpace(m[1]), ".,"); r != "" {
 			return r
 		}
 	}
@@ -533,33 +543,58 @@ var sqlRiskyOptions = map[string]string{
 	"scan for startup procs":      model.SeverityLow,
 }
 
+// parseSQLConfigChange extracts (optionName, fromVal, toVal) from either the
+// standard SQL Server message ("Configuration option '...' changed from X to Y")
+// or the Windows Application EVTX 15457 positional Data1 format ("<option>, <from>, <to>").
+func parseSQLConfigChange(e model.Event) (optRaw string, from, to int, ok bool) {
+	if m := sqlConfigRe.FindStringSubmatch(sqlText(e)); m != nil {
+		f, err1 := strconv.Atoi(m[2])
+		t, err2 := strconv.Atoi(m[3])
+		if err1 == nil && err2 == nil {
+			return m[1], f, t, true
+		}
+	}
+	if e.Extra["evtx_event_id"] == "15457" || e.EventID == 15457 {
+		if d1 := e.Extra["sql_data.Data1"]; d1 != "" {
+			parts := strings.Split(d1, ",")
+			if len(parts) == 3 {
+				name := strings.TrimSpace(parts[0])
+				f, err1 := strconv.Atoi(strings.TrimSpace(parts[1]))
+				t, err2 := strconv.Atoi(strings.TrimSpace(parts[2]))
+				if name != "" && err1 == nil && err2 == nil {
+					return name, f, t, true
+				}
+			}
+		}
+	}
+	return "", 0, 0, false
+}
+
 func (r sqlRiskyConfigEnabled) Evaluate(events []model.Event) []model.Finding {
 	groups := sqlPlaceMessages(events)
 	var out []model.Finding
 	for _, scope := range sqlSortedKeys(groups) {
 		for _, p := range groups[scope] {
-			m := sqlConfigRe.FindStringSubmatch(sqlText(p.ev))
-			if m == nil {
+			optRaw, from, to, ok := parseSQLConfigChange(p.ev)
+			if !ok {
 				continue
 			}
-			opt := strings.ToLower(strings.TrimSpace(m[1]))
+			opt := strings.ToLower(strings.TrimSpace(optRaw))
 			sev, listed := sqlRiskyOptions[opt]
 			if !listed {
 				continue
 			}
-			from, _ := strconv.Atoi(m[2])
-			to, _ := strconv.Atoi(m[3])
 			strict := opt == "clr strict security"
 			if from == to || (strict && to != 0) || (!strict && to == 0) {
 				continue
 			}
-			what := fmt.Sprintf("configuration option '%s' was changed from %d to %d", m[1], from, to)
+			what := fmt.Sprintf("configuration option '%s' was changed from %d to %d", optRaw, from, to)
 			ttp := []string{"T1059"}
 			if strict {
-				what = fmt.Sprintf("CLR strict security was disabled: option '%s' was changed from %d to %d, which lets assemblies run without the signing requirement", m[1], from, to)
+				what = fmt.Sprintf("CLR strict security was disabled: option '%s' was changed from %d to %d, which lets assemblies run without the signing requirement", optRaw, from, to)
 				ttp = []string{"T1562"}
 			}
-			title := fmt.Sprintf("SQL Server option %s changed from %d to %d", m[1], from, to)
+			title := fmt.Sprintf("SQL Server option %s changed from %d to %d", optRaw, from, to)
 			desc := fmt.Sprintf(
 				"On host %s, SQL Server recorded (%s) that %s (at %s); the message says a RECONFIGURE statement installs it. "+
 					"The log records that the change was applied. It does not show who made the change or from where, or whether the "+

@@ -496,6 +496,7 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 	}
 
 	// ---- discover (every source item in this job -> separate collections in the same case)
+	relatedByCol := map[string][]string{}
 	for i := 0; i < totalItems; i++ {
 		if discovered[i] != "" {
 			continue
@@ -517,6 +518,11 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 		switch {
 		case err == nil:
 			discovered[i] = disc.Collection.ID
+			for _, rc := range disc.RelatedCollections {
+				if rc.CollectionID != "" {
+					relatedByCol[disc.Collection.ID] = append(relatedByCol[disc.Collection.ID], rc.CollectionID)
+				}
+			}
 		case errors.As(err, &dup) && job.Attempts > 1:
 			discovered[i] = dup.CollectionID // committed before the crash
 		default:
@@ -611,6 +617,14 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 		// not leave it unanalysed. Derived from the case's committed collections,
 		// so a resumed job finds them too. One container that fails to import is
 		// a warning on that container: it must not stop the rest of the evidence.
+		// Wait for any nested large memory images discovered inside this
+		// collection to finish their asynchronous hash/extent scan and commit
+		// their collection row before listing nested related collections.
+		for _, rcID := range relatedByCol[colID] {
+			if st := svc.waitForMemoryScanCommit(job.ID, rcID, cancelled); st != nil {
+				return st
+			}
+		}
 		for _, rc := range svc.nestedRelatedCollections(job.CaseID, colID) {
 			if st := cancelled(); st != nil {
 				return st

@@ -80,7 +80,7 @@ func BuildHostRelations(caseID string, events []model.Event, reg *hostid.Registr
 			// tying the address to the machine; it is a claim, not a finding.
 			add(relationKey{src.Identity.Name, target, kind}, e, src.Basis)
 		case e.EventType == model.EventNetworkConnection && e.ArtifactType == model.ArtifactNetworkCapture &&
-			e.Extra["session"] != "true" && e.Extra["application"] != "":
+			e.Extra["session"] != "true" && e.Extra["smb_event"] != "true" && e.Extra["application"] != "":
 			src, dst := reg.ByIP(e.NetworkSource), reg.ByIP(e.NetworkDest)
 			if src.Identity == nil || dst.Identity == nil || strings.EqualFold(src.Identity.Name, dst.Identity.Name) {
 				continue

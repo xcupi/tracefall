@@ -247,7 +247,13 @@ func TestWebAttackIndicators_ExtendedCategories(t *testing.T) {
 		line("203.0.113.28", "19/Apr/2026:10:00:12", "GET /admin HTTP/1.1", "200", "-", "Mozilla/5.0", "") +
 		// PHP wrapper / CGI exploitation: 404 -> MEDIUM, 200 -> HIGH (T1190, T1505.003)
 		line("203.0.113.29", "19/Apr/2026:10:00:13", "GET /index.php?x=eval(base64_decode('aWQ=')) HTTP/1.1", "404", "-", "Mozilla/5.0", "") +
-		line("203.0.113.30", "19/Apr/2026:10:00:14", "GET /cgi-bin/php-cgi?-d+allow_url_include=1+-d+auto_prepend_file=php://input HTTP/1.1", "200", "-", "Mozilla/5.0", "")
+		line("203.0.113.30", "19/Apr/2026:10:00:14", "GET /cgi-bin/php-cgi?-d+allow_url_include=1+-d+auto_prepend_file=php://input HTTP/1.1", "200", "-", "Mozilla/5.0", "") +
+		// Tomcat Manager WAR upload 200 -> HIGH (T1190, T1505.003)
+		line("203.0.113.31", "19/Apr/2026:10:00:15", "POST /manager/html/upload HTTP/1.1", "200", "-", "Mozilla/5.0", "") +
+		// Tomcat Manager text deploy PUT 200 -> HIGH (T1190, T1505.003)
+		line("203.0.113.32", "19/Apr/2026:10:00:16", "PUT /manager/text/deploy?path=/shell HTTP/1.1", "200", "-", "curl/8.0", "") +
+		// Failed Tomcat Manager upload 401 -> must NOT fire auth_bypass_webshell
+		line("203.0.113.33", "19/Apr/2026:10:00:17", "POST /manager/html/upload HTTP/1.1", "401", "-", "Mozilla/5.0", "")
 
 	ev := load(t, webaccess.New(), "w3", "access.log", body)
 	got := findingsFor("web-attack-indicators", ev)
@@ -301,6 +307,15 @@ func TestWebAttackIndicators_ExtendedCategories(t *testing.T) {
 	}
 	if f := find("203.0.113.30", "PHP or CGI exploitation"); f == nil || f.Severity != model.SeverityHigh || !hasTech(f, "T1190") || !hasTech(f, "T1505.003") {
 		t.Errorf("200 PHP-CGI RCE: got %+v", f)
+	}
+	if f := find("203.0.113.31", "authentication bypass / webshell upload"); f == nil || f.Severity != model.SeverityHigh || !hasTech(f, "T1190") || !hasTech(f, "T1505.003") {
+		t.Errorf("Tomcat Manager HTML upload 200: got %+v", f)
+	}
+	if f := find("203.0.113.32", "authentication bypass / webshell upload"); f == nil || f.Severity != model.SeverityHigh || !hasTech(f, "T1190") || !hasTech(f, "T1505.003") {
+		t.Errorf("Tomcat Manager text deploy PUT 200: got %+v", f)
+	}
+	if f := find("203.0.113.33", "authentication bypass / webshell upload"); f != nil {
+		t.Errorf("401 Tomcat Manager upload must not trigger webshell upload: %+v", f)
 	}
 }
 

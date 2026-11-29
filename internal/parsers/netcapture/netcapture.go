@@ -131,7 +131,9 @@ type builder struct {
 
 func (b *builder) add(ev model.Event, ref, raw string) {
 	ev.ArtifactType, ev.Parser, ev.SourceReference = model.ArtifactNetworkCapture, parserName, ref
-	ev.FilePath = b.source
+	if ev.FilePath == "" {
+		ev.FilePath = b.source
+	}
 	if ev.Confidence == 0 {
 		ev.Confidence = 0.95
 	}
@@ -232,6 +234,8 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		set("rdp_cookie_user", c.RDPCookie)
 		set("rdp_protocols_requested", c.RDPProtocols)
 		set("tls_server_name", c.TLSServerName)
+		set("openwire_class", c.OpenWireClass)
+		set("openwire_url", c.OpenWireURL)
 		if c.Application == "rdp" {
 			ex["rdp_note"] = "the cookie is the user name the client sent in its connection request: a hint written by the client, not an authenticated identity"
 		}
@@ -293,9 +297,15 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		set("content_type", h.ContentType)
 		set("content_encoding", h.ContentEncoding)
 		set("filename", firstNonEmpty(h.Disposition, urlFileName(h.URI)))
+		if h.Disposition != "" {
+			ex["has_content_disposition"] = "true"
+		}
 		set("server_date", rfc(h.ServerDate))
 		set("response_utc", rfc(h.ResponseAt))
 		set("file_signature", h.Signature)
+		if h.BodyIsText {
+			ex["body_is_text"] = "true"
+		}
 		if h.RequestBodySize > 0 {
 			ex["request_body_size"] = strconv.FormatUint(h.RequestBodySize, 10)
 			set("request_body_sha256", h.RequestBodySHA256)
@@ -332,6 +342,56 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			NetworkSource: h.Client.String(), NetworkDest: h.Server.String(), NetworkDestPort: int(h.ServerPort), Extra: ex,
 		}, fmt.Sprintf("http:%d", i+1),
 			fmt.Sprintf("%s %s%s -> %d %s sha256=%s", h.Method, h.Host, h.URI, h.Status, h.Signature, h.BodySHA256))
+	}
+
+	// ---- SMB2 operations
+	for i, sm := range an.SMB {
+		ex := map[string]string{
+			"protocol":    "tcp",
+			"application": "smb2",
+			"smb_event":   "true",
+			"smb_action":  sm.Action,
+			"client_port": port(sm.ClientPort),
+			"meaning":     "an SMB2 protocol operation or NTLM message observed on the wire; the capture does not show whether the server granted access",
+		}
+		set := func(k, v string) {
+			if v != "" {
+				ex[k] = v
+			}
+		}
+		set("smb_share", sm.Share)
+		set("smb_file", sm.File)
+		set("smb_user", sm.User)
+		set("smb_domain", sm.Domain)
+		set("smb_workstation", sm.Workstation)
+		set("smb_target", sm.Target)
+		raw := fmt.Sprintf("smb2 %s %s:%d -> %s:%d", sm.Action, sm.Client, sm.ClientPort, sm.Server, sm.ServerPort)
+		switch sm.Action {
+		case "tree_connect":
+			raw += " share=" + sm.Share
+		case "file_create":
+			raw += " file=" + sm.File
+		case "ntlm_auth":
+			if sm.Domain != "" || sm.User != "" {
+				raw += fmt.Sprintf(" user=%s\\%s", sm.Domain, sm.User)
+			}
+			if sm.Workstation != "" {
+				raw += " workstation=" + sm.Workstation
+			}
+			if sm.Target != "" {
+				raw += " target=" + sm.Target
+			}
+		}
+		b.add(model.Event{
+			Timestamp:       sm.Time.UTC(),
+			EventType:       model.EventNetworkConnection,
+			NetworkSource:   sm.Client.String(),
+			NetworkDest:     sm.Server.String(),
+			NetworkDestPort: int(sm.ServerPort),
+			User:            sm.User,
+			FilePath:        firstNonEmpty(sm.File, sm.Share),
+			Extra:           ex,
+		}, fmt.Sprintf("smb:%d", i+1), raw)
 	}
 
 	// ---- clocks

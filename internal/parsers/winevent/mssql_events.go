@@ -2,11 +2,14 @@ package winevent
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"tracefall/internal/cmdsem"
 	"tracefall/internal/model"
 	"tracefall/internal/parsers/mssql"
 )
+
+var mssqlDataClientRe = regexp.MustCompile(`(?i)\[CLIENT:\s*([^\]\s]+)\s*\]`)
 
 // normalizeMSSQLEvent is provider/channel gated: these IDs are not global.
 // Positional insertion strings are retained without guessing their semantics.
@@ -50,6 +53,28 @@ func normalizeMSSQLEvent(e *model.Event, in Input) (bool, bool) {
 	for _, pair := range [][2]string{{"LoginName", "login"}, {"ClientIP", "client"}, {"DatabaseName", "database"}, {"ErrorNumber", "error_number"}, {"Severity", "severity"}, {"State", "state"}} {
 		if v := in.Data[pair[0]]; v != "" {
 			e.Extra[pair[1]] = v
+		}
+	}
+	// Real Windows Application.evtx for MSSQLSERVER stores Event 18456
+	// unnamed positional data into Data1 as:
+	//   "<login>,  Reason: ...,  [CLIENT: <addr>]"
+	if engine && in.EventID == 18456 {
+		if d1 := in.Data["Data1"]; d1 != "" {
+			if e.Extra["client"] == "" {
+				if m := mssqlDataClientRe.FindStringSubmatch(d1); m != nil {
+					e.Extra["client"] = m[1]
+				}
+			}
+			if e.Extra["login"] == "" {
+				if comma := strings.IndexByte(d1, ','); comma > 0 {
+					rest := strings.TrimSpace(d1[comma+1:])
+					if strings.HasPrefix(strings.ToLower(rest), "reason:") {
+						if login := strings.TrimSpace(d1[:comma]); login != "" {
+							e.Extra["login"] = login
+						}
+					}
+				}
+			}
 		}
 	}
 	if e.Extra["login"] != "" {

@@ -64,6 +64,12 @@ func (a *analyzer) tcp(t time.Time, d Decoded) {
 			dir = f.req
 		}
 		a.feedHTTP(f, dir, toServer, t, d)
+	} else if !f.isHTTP && !f.rdp && len(d.Payload) > 0 {
+		a.inspectSMB2(f, t, d.Payload)
+		if !f.isSMB && (f.conv == nil || f.conv.Application != "tls") && f.openWireProbes < maxOpenWireProbes {
+			f.openWireProbes++
+			a.inspectOpenWire(f, d.Payload)
+		}
 	}
 	if d.Flags&(FlagFIN|FlagRST) != 0 && f.isHTTP && !toServer {
 		a.endFlow(f, t, "the connection closed before the response was complete")

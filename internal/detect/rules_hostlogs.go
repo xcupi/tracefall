@@ -190,6 +190,9 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 		if webattack.IsPluginJSPExecution(uri) {
 			pluginJSPs[sk] = append(pluginJSPs[sk], e)
 		}
+		if webattack.IsTomcatManagerDeploy(method, uri, status) {
+			addToGroup(sk, webattack.AuthBypassWebshell, e)
+		}
 		for _, c := range webattack.ClassifyRequest(uri, ua, e.Extra["referrer"], webExtraFields(e.Extra)...) {
 			addToGroup(sk, c, e)
 		}
