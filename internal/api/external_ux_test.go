@@ -16,14 +16,20 @@ func TestUI_UploadAdvertisesVirtualDisksAndMemory(t *testing.T) {
 			t.Errorf("file picker hides %s", ext)
 		}
 	}
-	overview := functionBody(t, s, "function renderOverviewTab(")
+	formBody := functionBody(t, s, "function renderAddEvidenceForm(")
 	for _, name := range []string{"VHDX", "VMDK", "memory image", "ext2/3/4"} {
-		if !strings.Contains(overview, name) {
+		if !strings.Contains(formBody, name) {
 			t.Errorf("upload guidance omits %s", name)
 		}
 	}
-	if strings.Contains(overview, "DiskDrigger") {
+	if strings.Contains(formBody, "DiskDrigger") {
 		t.Error("sample-specific upload guidance")
+	}
+	for _, caller := range []string{"function renderOverviewTab(", "async function renderEvidenceTab("} {
+		body := functionBody(t, s, caller)
+		if !strings.Contains(body, "renderAddEvidenceForm(") {
+			t.Errorf("%s does not render shared evidence upload form", caller)
+		}
 	}
 }
 

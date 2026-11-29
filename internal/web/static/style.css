@@ -329,8 +329,13 @@ tr:hover td { background: rgba(var(--w),0.02); }
    and the wrapper scrolls, rather than every column collapsing to fit
    the viewport. Applied via a class so narrow summary tables (e.g. the
    2-3 column integrity tables) are unaffected. */
-.table-wrap > table.data-table { min-width: 1000px; }
-.table-wrap > table.data-table.wide { min-width: 1240px; }
+.table-wrap > table.data-table { min-width: 880px; }
+.table-wrap > table.data-table.wide { min-width: 920px; }
+.data-table.wide th,
+.data-table.wide td { padding: 6px 6px; }
+.data-table.wide .detail-td { max-width: 260px; min-width: 180px; }
+.artifact-td { max-width: 120px; overflow-wrap: break-word; }
+.event-type-td { max-width: 150px; overflow-wrap: anywhere; }
 
 /* Values that must stay legible rather than wrap character-by-character:
    timestamps, hosts, users, process names, ATT&CK IDs, sizes, counts. */
@@ -437,8 +442,8 @@ tr:hover td { background: rgba(var(--w),0.02); }
   background: var(--bg-panel-2);
   color: var(--text);
   display: grid;
-  grid-template-columns: minmax(280px, 1fr) 140px 140px 180px;
-  gap: var(--space-3);
+  grid-template-columns: minmax(280px, 1fr) 96px 96px 136px;
+  gap: var(--space-2);
   align-items: center;
 }
 .case-card:hover { border-color: var(--accent); text-decoration: none; }
@@ -651,6 +656,7 @@ tr:hover td { background: rgba(var(--w),0.02); }
   text-decoration: none;
 }
 .investigation-row:hover { border-color: var(--accent); }
+.inv-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 
 /* Phase 6: analyst workflow. .analyst-assessment is deliberately a
    visually distinct box (dashed border, muted background) wherever it
@@ -664,6 +670,15 @@ tr:hover td { background: rgba(var(--w),0.02); }
   margin-top: 8px;
   background: var(--bg-panel);
 }
+.analyst-assessment-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.analyst-assessment-row .status-select { flex: 0 0 auto; min-width: 140px; }
+.analyst-assessment-row .analyst-note-input { flex: 1 1 220px; min-width: 0; }
 .collection-integrity-detail, .finding-assessment-slot { margin-top: 0; }
 .collection-integrity-detail { display: none; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .collection-integrity-detail.open { display: block; }
@@ -701,7 +716,7 @@ tr:hover td { background: rgba(var(--w),0.02); }
    a timeline. A long value wraps and stacks its controls beneath. */
 .detail-cell { overflow-wrap: anywhere; }
 .detail-cell-long { display: flex; flex-direction: column; gap: 4px; }
-.detail-cell-inline { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
+.detail-cell-inline { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .detail-text.truncated { display: inline; }
 .detail-actions { display: flex; gap: 6px; }
 .detail-actions button { padding: 3px 8px; font-size: 11px; }
@@ -991,8 +1006,11 @@ tr:hover td { background: rgba(var(--w),0.02); }
 /* Evidence Collections */
 .add-evidence-form {
   margin-top: 16px;
+  margin-bottom: 16px;
   padding-top: 16px;
+  padding-bottom: 16px;
   border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
 }
 .collection-card {
   padding: 12px 14px;
@@ -1338,7 +1356,7 @@ tr:hover td { background: rgba(var(--w),0.02); }
 .pager-controls { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .pager-size { display: flex; align-items: center; gap: var(--space-2); }
 .pager-size select { width: auto; min-width: 64px; }
-.pager-nav { display: flex; align-items: center; gap: var(--space-1); }
+.pager-nav { display: flex; align-items: center; gap: 6px; }
 
 .pager-btn {
   background: var(--bg-panel-2);
@@ -1867,7 +1885,18 @@ tr:hover td { background: rgba(var(--w),0.02); }
   justify-content: flex-end;
   min-width: 0;
 }
-.user-bar { display: flex; align-items: center; gap: var(--space-2); }
+.user-bar { display: flex; align-items: center; gap: var(--space-3); }
+.user-bar a[href="#/settings/integrations"] {
+  padding: 3px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: rgba(var(--w),0.04);
+  font-weight: 500;
+}
+.user-bar a[href="#/settings/integrations"]:hover {
+  border-color: var(--accent);
+  text-decoration: none;
+}
 .user-chip { display: inline-flex; align-items: center; gap: var(--space-2); }
 .user-name { font-size: 13px; font-weight: 600; color: var(--text); }
 .user-role { text-transform: uppercase; }
@@ -2706,6 +2735,7 @@ body.deletion-open { overflow: hidden; }
 .external-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
 .external-card { margin: 0; min-width: 0; }
 .external-card h3 { margin-top: 0; }
+#integration-settings-root { max-width: 960px; margin: 0 auto; }
 .integration-settings { max-width: 960px; }
 .integration-key-row { flex-wrap: wrap; margin-top: var(--space-2); }
 .integration-key-row input { flex: 1 1 280px; min-width: 0; }
@@ -3026,6 +3056,32 @@ details > summary { cursor: pointer; }
   margin-bottom: 10px;
   background: var(--bg-panel-2);
   transition: border-color 0.15s ease, background 0.15s ease;
+}
+.upload-dropzone-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.upload-dropzone-row input[type="file"] {
+  flex: 1 1 260px;
+  width: auto;
+  min-height: 36px;
+}
+.upload-dropzone-row button {
+  min-height: 36px;
+  flex-shrink: 0;
+}
+.analysis-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+.analysis-action-bar .pipeline-report-actions {
+  margin-top: 0;
 }
 .upload-dropzone.upload-dropzone-active {
   border-color: var(--accent, #6366f1);

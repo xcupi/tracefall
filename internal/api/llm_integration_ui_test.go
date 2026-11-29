@@ -134,6 +134,19 @@ for (const [id, wantURL, wantModel] of expect) {
   if (keyInput.value !== 'sk-user-entered-secret-value') throw new Error(id + ': API key was modified');
 }
 
+// Switching from one preset directly to another replaces the previous preset default model cleanly.
+selectEl.selectedIndex = options.findIndex(o => o.value === 'deepseek');
+modelInput.value = '';
+applyLLMProviderPreset(selectEl, baseInput, modelInput);
+if (modelInput.value !== 'deepseek-chat') throw new Error('expected deepseek-chat after deepseek preset');
+selectEl.selectedIndex = options.findIndex(o => o.value === 'gemini');
+applyLLMProviderPreset(selectEl, baseInput, modelInput);
+if (baseInput.value !== 'https://generativelanguage.googleapis.com/v1beta/openai') throw new Error('expected gemini URL');
+if (modelInput.value !== 'gemini-2.5-flash') throw new Error('stale preset model was not replaced: ' + modelInput.value);
+selectEl.selectedIndex = options.findIndex(o => o.value === 'ollama');
+applyLLMProviderPreset(selectEl, baseInput, modelInput);
+if (modelInput.value !== 'llama3.1') throw new Error('stale gemini preset model was not replaced: ' + modelInput.value);
+
 // When model is already entered by user, switching preset updates base URL & placeholder but preserves user model and API key.
 modelInput.value = 'my-custom-model';
 selectEl.selectedIndex = options.findIndex(o => o.value === 'openai');

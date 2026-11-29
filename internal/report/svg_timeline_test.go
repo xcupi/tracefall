@@ -83,6 +83,29 @@ func TestRenderOverviewSVG_MultiDaySpanAndSeverityBreakdown(t *testing.T) {
 	if !strings.Contains(sHTML, `<figure class="overview-chart"><svg `) {
 		t.Fatal("rendered report missing embedded overview SVG in Executive summary")
 	}
+	if strings.Contains(sHTML, ".overview-chart svg { width: 100%; max-width: 880px;") {
+		t.Fatal("overview chart SVG must span full report table width without 880px cap")
+	}
+}
+
+func TestRenderReport_CleanEmptyEvidenceNameAndUndatedInvestigationPeriod(t *testing.T) {
+	d := sampleData()
+	d.Evidence = []Evidence{
+		{Label: "Collection 1", OriginalName: "", SourceType: "KAPE ZIP upload", Status: "ingested"},
+	}
+	d.Investigations = []Investigation{
+		{Title: "Persistence (host not recorded)", Severity: "high", Confidence: "medium", Score: 60},
+	}
+	html := render(t, d)
+	if strings.Contains(html, "Collection 1 &mdash;</th>") || strings.Contains(html, "Collection 1 &mdash; </th>") {
+		t.Fatalf("evidence heading must omit trailing em-dash when OriginalName is empty")
+	}
+	if !strings.Contains(html, `<th colspan="2">Collection 1</th>`) {
+		t.Fatalf("expected clean Collection 1 heading without trailing dash")
+	}
+	if !strings.Contains(html, `<span class="muted">&mdash;</span>`) {
+		t.Fatalf("expected em-dash placeholder for undated investigation period")
+	}
 }
 
 func TestRenderOverviewSVG_SingleTimestampAndUndated(t *testing.T) {
