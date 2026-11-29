@@ -18,6 +18,8 @@ const (
 	ntfsProvider           = "Microsoft-Windows-Ntfs"
 	applicationChannel     = "Application"
 	esentProvider          = "ESENT"
+	netlogonProvider       = "NETLOGON"
+	netlogonProviderLong   = "Microsoft-Windows-Netlogon"
 )
 
 var (
@@ -53,6 +55,10 @@ func normalizeWinServerEnterpriseEvent(ev *model.Event, in Input) (handled, mapp
 		return normalizeLocalGroupEnumEvent(ev, in)
 	case in.EventID == 4886 || in.EventID == 4887 || in.EventID == 4888:
 		return normalizeADCSEvent(ev, in)
+	case in.EventID == 4898 || in.EventID == 4899 || in.EventID == 4900:
+		return normalizeADCSTemplateEvent(ev, in)
+	case strings.EqualFold(in.Channel, "System") && (in.EventID == 5805 || in.EventID == 5827 || in.EventID == 5828 || in.EventID == 5829):
+		return normalizeNetlogonEvent(ev, in)
 	default:
 		return false, false
 	}
@@ -111,9 +117,10 @@ func normalizeADCSEvent(ev *model.Event, in Input) (handled, mapped bool) {
 	rawAttrs := dashToEmpty(strings.TrimSpace(p["Attributes"]))
 	subject := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["Subject"], p["SubjectName"])))
 	disposition := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["Disposition"], p["DispositionMessage"])))
+	serial := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["SerialNumber"], p["Serial"])))
 	template := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["CertificateTemplate"], p["Template"], extractADCSAttribute(rawAttrs, adcsTemplateAttrRe))))
 
-	if reqID == "" && requester == "" && rawAttrs == "" && subject == "" && template == "" {
+	if reqID == "" && requester == "" && rawAttrs == "" && subject == "" && template == "" && serial == "" {
 		return true, false
 	}
 
@@ -121,6 +128,9 @@ func normalizeADCSEvent(ev *model.Event, in Input) (handled, mapped bool) {
 	ev.User = firstNonEmpty(requester, ev.User)
 	setExtra(ev, "request_id", reqID)
 	setExtra(ev, "requester", requester)
+	if serial != "" {
+		setExtra(ev, "serial_number", truncateExtra(serial, winServerFieldBytes))
+	}
 	if rawAttrs != "" {
 		v, cut := boundedRedacted(rawAttrs, winServerURLBytes)
 		setExtra(ev, "attributes", v)
@@ -170,6 +180,149 @@ func extractADCSAttribute(attrs string, re *regexp.Regexp) string {
 		return ""
 	}
 	return strings.TrimSpace(m[1])
+}
+
+func normalizeADCSTemplateEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	isSecurity := strings.EqualFold(in.Channel, "Security")
+	isCA := strings.EqualFold(in.Channel, adcsChannel)
+	if !isSecurity && !isCA {
+		return false, false
+	}
+	validProvider := (isSecurity && strings.EqualFold(in.Provider, securityProvider)) ||
+		(isCA && strings.EqualFold(in.Provider, adcsProvider))
+	if !validProvider {
+		return true, false
+	}
+
+	p := in.Data
+	tmplName := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["TemplateName"], p["Template"], p["CertificateTemplate"])))
+	tmplOID := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["TemplateOID"], p["OID"])))
+	tmplContent := dashToEmpty(strings.TrimSpace(p["TemplateContent"]))
+	oldContent := dashToEmpty(strings.TrimSpace(p["OldTemplateContent"]))
+	newContent := dashToEmpty(strings.TrimSpace(p["NewTemplateContent"]))
+	secDesc := dashToEmpty(strings.TrimSpace(p["SecurityDescriptor"]))
+	oldSD := dashToEmpty(strings.TrimSpace(p["OldSecurityDescriptor"]))
+	newSD := dashToEmpty(strings.TrimSpace(p["NewSecurityDescriptor"]))
+	tmplDN := dashToEmpty(strings.TrimSpace(p["TemplateDSObjectFQDN"]))
+	actor := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["SubjectUserName"], p["Requester"])))
+
+	if tmplName == "" && tmplOID == "" && tmplContent == "" && oldContent == "" && newContent == "" && secDesc == "" && oldSD == "" && newSD == "" {
+		return true, false
+	}
+
+	ev.EventType = model.EventCertificateService
+	ev.User = firstNonEmpty(actor, ev.User)
+	if tmplName != "" {
+		v, _ := boundedRedacted(tmplName, winServerFieldBytes)
+		setExtra(ev, "template_name", v)
+		setExtra(ev, "template", v)
+	}
+	if tmplOID != "" {
+		setExtra(ev, "template_oid", truncateExtra(tmplOID, winServerFieldBytes))
+	}
+	if tmplDN != "" {
+		v, _ := boundedRedacted(tmplDN, winServerFieldBytes)
+		setExtra(ev, "template_dn", v)
+	}
+	setExtra(ev, "actor_domain", p["SubjectDomainName"])
+	setExtra(ev, "actor_sid", p["SubjectUserSid"])
+	setExtra(ev, "logon_id", p["SubjectLogonId"])
+
+	setBounded := func(key, raw string) {
+		if raw == "" {
+			return
+		}
+		v, cut := boundedRedacted(raw, winServerURLBytes)
+		setExtra(ev, key, v)
+		if cut {
+			ev.Extra[key+"_truncated"] = "true"
+		}
+	}
+	setBounded("template_content", tmplContent)
+	setBounded("old_template_content", oldContent)
+	setBounded("new_template_content", newContent)
+	setBounded("security_descriptor", secDesc)
+	setBounded("old_security_descriptor", oldSD)
+	setBounded("new_security_descriptor", newSD)
+
+	switch in.EventID {
+	case 4898:
+		ev.Extra["action"] = "certificate_template_loaded"
+		ev.Extra["outcome"] = "observed"
+		ev.Extra["evidence_meaning"] = "Active Directory Certificate Services recorded loading a certificate template."
+	case 4899:
+		ev.Extra["action"] = "certificate_template_updated"
+		ev.Extra["outcome"] = "success"
+		ev.Extra["evidence_meaning"] = "Active Directory Certificate Services recorded an update to a certificate template configuration."
+	case 4900:
+		ev.Extra["action"] = "certificate_template_security_updated"
+		ev.Extra["outcome"] = "success"
+		ev.Extra["evidence_meaning"] = "Active Directory Certificate Services recorded an update to a certificate template security descriptor."
+	}
+	ev.Extra["limitations"] = "Certificate Services template audit record only; authorized PKI administration also loads and modifies templates. Does not by itself establish unauthorized modification or certificate abuse."
+	return true, true
+}
+
+func normalizeNetlogonEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	if !strings.EqualFold(in.Provider, netlogonProvider) && !strings.EqualFold(in.Provider, netlogonProviderLong) {
+		return true, false
+	}
+	p := in.Data
+	ev.EventType = model.EventServiceMessage
+	ev.Extra["category"] = "netlogon_secure_channel"
+
+	switch in.EventID {
+	case 5805:
+		comp := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["ComputerName"], p["MachineName"], p["param1"], p["Data_0"])))
+		acct := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["AccountName"], p["MachineSamAccountName"], p["param2"], comp)))
+		status := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["Status"], p["ErrorCode"], p["param3"])))
+		if comp == "" && acct == "" && status == "" && strings.TrimSpace(in.Description) == "" {
+			return true, false
+		}
+		ev.User = firstNonEmpty(acct, comp, ev.User)
+		ev.NetworkSource = firstNonEmpty(dashToEmpty(strings.TrimSpace(firstNonEmpty(p["ClientIPAddress"], p["IpAddress"]))), dashToEmpty(strings.TrimSpace(in.RemoteHost)))
+		setExtra(ev, "computer_name", truncateExtra(comp, winServerFieldBytes))
+		setExtra(ev, "machine_account", truncateExtra(acct, winServerFieldBytes))
+		setExtra(ev, "status", truncateExtra(status, winServerFieldBytes))
+		ev.Extra["action"] = "netlogon_session_setup_failed"
+		ev.Extra["outcome"] = "failure"
+		ev.Extra["evidence_meaning"] = "Netlogon recorded a failed secure-channel session setup from a computer account."
+	case 5827, 5828, 5829:
+		acct := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["MachineSamAccountName"], p["AccountName"], p["ComputerName"], p["param1"], p["Data_0"])))
+		domain := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["DomainName"], p["param2"])))
+		acctType := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["AccountType"], p["param3"])))
+		osName := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["MachineOS"], p["param4"])))
+		osBuild := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["MachineOSBuild"], p["param5"])))
+		clientIP := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["ClientIPAddress"], p["IpAddress"], in.RemoteHost)))
+		if acct == "" && domain == "" && acctType == "" && clientIP == "" && strings.TrimSpace(in.Description) == "" {
+			return true, false
+		}
+		ev.User = firstNonEmpty(acct, ev.User)
+		ev.NetworkSource = clientIP
+		setExtra(ev, "machine_account", truncateExtra(acct, winServerFieldBytes))
+		setExtra(ev, "domain_name", truncateExtra(domain, winServerFieldBytes))
+		setExtra(ev, "account_type", truncateExtra(acctType, winServerFieldBytes))
+		setExtra(ev, "machine_os", truncateExtra(osName, winServerFieldBytes))
+		setExtra(ev, "machine_os_build", truncateExtra(osBuild, winServerFieldBytes))
+		switch in.EventID {
+		case 5827:
+			ev.Extra["action"] = "netlogon_vulnerable_channel_denied"
+			ev.Extra["outcome"] = "failure"
+			ev.Extra["evidence_meaning"] = "Netlogon denied a vulnerable Netlogon secure channel connection from a machine account."
+		case 5828:
+			ev.Extra["action"] = "netlogon_vulnerable_trust_channel_denied"
+			ev.Extra["outcome"] = "failure"
+			ev.Extra["evidence_meaning"] = "Netlogon denied a vulnerable Netlogon secure channel connection from a trust account."
+		case 5829:
+			ev.Extra["action"] = "netlogon_vulnerable_channel_allowed"
+			ev.Extra["outcome"] = "observed"
+			ev.Extra["evidence_meaning"] = "Netlogon allowed a vulnerable Netlogon secure channel connection."
+		}
+	default:
+		return false, false
+	}
+	ev.Extra["limitations"] = "Netlogon secure channel diagnostic record; non-compliant legacy devices and broken machine trust relationships can also generate these events. Corroborate with Security 4742 computer-account modifications and DC replication telemetry."
+	return true, true
 }
 
 func normalizeDNSServerAuditEvent(ev *model.Event, in Input) (handled, mapped bool) {

@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"tracefall/internal/model"
@@ -297,6 +298,7 @@ func normalizeBITSEvent(ev *model.Event, in Input) (handled, mapped bool) {
 	}
 
 	ev.EventType = model.EventBITSTransfer
+	ev.Extra["bits_event_id"] = strconv.Itoa(in.EventID)
 	ev.User = firstNonEmpty(dashToEmpty(strings.TrimSpace(firstNonEmpty(p["jobOwner"], p["JobOwner"], p["user"], p["User"]))), ev.User)
 	if procPath := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["processPath"], p["ProcessPath"]))); procPath != "" {
 		ev.ProcessPath = procPath
@@ -416,6 +418,12 @@ func normalizeDirectoryServiceEvent(ev *model.Event, in Input) (handled, mapped 
 		if strings.TrimSpace(p["ObjectName"]) == "" && strings.TrimSpace(p["ObjectType"]) == "" && strings.TrimSpace(p["Properties"]) == "" && strings.TrimSpace(p["AccessMask"]) == "" {
 			return true, false
 		}
+		// Filter noisy routine Security 4662 records so only DCSync replication
+		// extended-right GUIDs or sensitive AD object classes (domainDNS,
+		// pKICertificateTemplate, groupPolicyContainer) are emitted.
+		if !isHighSignal4662(p["ObjectType"], p["ObjectName"], p["Properties"]) {
+			return true, false
+		}
 		ev.EventType = model.EventDirectoryServiceAccess
 		ev.User = firstNonEmpty(dashToEmpty(strings.TrimSpace(p["SubjectUserName"])), ev.User)
 		setExtra(ev, "actor_domain", p["SubjectDomainName"])
@@ -466,6 +474,39 @@ func normalizeDirectoryServiceEvent(ev *model.Event, in Input) (handled, mapped 
 	default:
 		return false, false
 	}
+}
+
+var (
+	highSignal4662PropGUIDs = []string{
+		"1131f6aa-9c07-11d1-f79f-00c04fc2dcd2", // DS-Replication-Get-Changes
+		"1131f6ad-9c07-11d1-f79f-00c04fc2dcd2", // DS-Replication-Get-Changes-All
+		"89e95b76-444d-4c62-991a-0facbeda640c", // DS-Replication-Get-Changes-In-Filtered-Set
+	}
+	highSignal4662ObjectClasses = []string{
+		"domaindns",
+		"19195a5b-6da0-11d0-afd3-00c04fd930c9", // domainDNS schema GUID
+		"pkicertificatetemplate",
+		"e5209ca2-3bba-11d2-90cc-00c04fd91ab1", // pKICertificateTemplate schema GUID
+		"grouppolicycontainer",
+		"f30e3bc2-9ff0-11d1-b603-0000f80367c1", // groupPolicyContainer schema GUID
+	}
+)
+
+func isHighSignal4662(objectType, objectName, properties string) bool {
+	propsLower := strings.ToLower(properties)
+	for _, guid := range highSignal4662PropGUIDs {
+		if strings.Contains(propsLower, guid) {
+			return true
+		}
+	}
+	typeLower := strings.ToLower(objectType)
+	nameLower := strings.ToLower(objectName)
+	for _, cls := range highSignal4662ObjectClasses {
+		if strings.Contains(typeLower, cls) || strings.Contains(nameLower, cls) {
+			return true
+		}
+	}
+	return false
 }
 
 // winrmRemoteHost extracts the hostname or IP from a WinRM Event ID 6

@@ -2,10 +2,13 @@ package detect
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"tracefall/internal/cmdsem"
@@ -20,6 +23,12 @@ func windowsADRules() []Rule {
 		asrepRoastingRC4TGTRule{},
 		powershellSandboxVMEvasionRule{},
 		suspiciousRunMRUCommandRule{},
+		uacBypassRegistryRule{},
+		adcsCertificateAbuseRuleAD{},
+		dcsyncReplicationAbuseRule{},
+		zerologonNetlogonAbuseRule{},
+		bitsSuspiciousDownloadRule{},
+		suspiciousLNKExecutionRule{},
 	}
 }
 
@@ -38,6 +47,12 @@ func (offensiveToolExecutionRule) Inputs() model.EventFilter {
 		model.EventUserAssistActivity,
 		model.EventBAMActivity,
 		model.EventDAMActivity,
+		model.EventLnkTargetCreated,
+		model.EventLnkTargetModified,
+		model.EventLnkTargetAccessed,
+		model.EventJumpListEntryAccess,
+		model.EventJumpListTargetMetadata,
+		model.EventLogCleared,
 	}}
 }
 
@@ -54,11 +69,25 @@ var offensiveExecToolSpecs = []offensiveExecToolSpec{
 	{name: "safetykatz", category: "credential-dumping tool", techniques: []string{"T1003"}},
 	{name: "nanodump", category: "LSASS memory-dumping tool", techniques: []string{"T1003"}},
 	{name: "lazagne", category: "credential-recovery tool", techniques: []string{"T1003"}},
+	{name: "secretsdump", category: "Active Directory credential-dumping tool", techniques: []string{"T1003.006", "T1003.003"}},
+	{name: "pypykatz", category: "credential-dumping tool", techniques: []string{"T1003"}},
+	{name: "credentialsfileview", category: "Windows credential-decryption utility", techniques: []string{"T1555"}},
 	{name: "sharphound", category: "Active Directory reconnaissance collector", techniques: []string{"T1087.002"}},
 	{name: "bloodhound", category: "Active Directory attack-path analysis tool", techniques: []string{"T1087.002"}},
+	{name: "adexplorer", category: "Active Directory snapshot and enumeration utility", techniques: []string{"T1087.002"}},
 	{name: "seatbelt", category: "host security situational-awareness tool", techniques: []string{"T1087.002"}},
-	{name: "certify", category: "AD CS enumeration and abuse tool", techniques: []string{"T1003", "T1087.002"}},
+	{name: "sharpup", category: "Windows privilege-escalation audit tool", techniques: []string{"T1082"}},
+	{name: "sharpgpoabuse", category: "Active Directory GPO abuse tool", techniques: []string{"T1484.001"}},
+	{name: "certify", category: "AD CS enumeration and abuse tool", techniques: []string{"T1649", "T1087.002"}},
+	{name: "certipy", category: "AD CS enumeration and abuse tool", techniques: []string{"T1649", "T1087.002"}},
 	{name: "whisker", category: "Shadow Credentials abuse tool", techniques: []string{"T1003"}},
+	{name: "printspoofer", category: "SeImpersonate privilege-escalation tool", techniques: []string{"T1134.001"}},
+	{name: "godpotato", category: "SeImpersonate privilege-escalation tool", techniques: []string{"T1134.001"}},
+	{name: "sweetpotato", category: "SeImpersonate privilege-escalation tool", techniques: []string{"T1134.001"}},
+	{name: "juicypotato", category: "SeImpersonate privilege-escalation tool", techniques: []string{"T1134.001"}},
+	{name: "roguepotato", category: "SeImpersonate privilege-escalation tool", techniques: []string{"T1134.001"}},
+	{name: "efspotato", category: "SeImpersonate privilege-escalation tool", techniques: []string{"T1134.001"}},
+	{name: "semanagevolumeexploit", category: "SeManageVolumePrivilege escalation tool", techniques: []string{"T1068"}},
 	{name: "kerbrute", category: "Kerberos account-enumeration and brute-force tool", techniques: []string{"T1087.002", "T1558.003"}},
 	{name: "inveigh", category: "Windows spoofing and credential-capture tool", techniques: []string{"T1003"}},
 	{name: "adpeas", category: "Active Directory reconnaissance script", techniques: []string{"T1087.002"}},
@@ -66,9 +95,12 @@ var offensiveExecToolSpecs = []offensiveExecToolSpec{
 	{name: "powerview", category: "Active Directory reconnaissance script", techniques: []string{"T1087.002"}},
 	{name: "meterpreter", category: "post-exploitation implant", techniques: []string{"T1003"}},
 	{name: "cobaltstrike", category: "command-and-control framework", techniques: []string{"T1003"}},
-	{name: "psexesvc", category: "remote service execution binary", techniques: []string{"T1003"}},
-	{name: "chisel", category: "tunneling utility", techniques: []string{"T1003"}},
-	{name: "ligolo", category: "tunneling utility", techniques: []string{"T1003"}},
+	{name: "psexec", category: "remote service execution utility", techniques: []string{"T1569.002"}},
+	{name: "psexesvc", category: "remote service execution binary", techniques: []string{"T1569.002"}},
+	{name: "chisel", category: "tunneling utility", techniques: []string{"T1572"}},
+	{name: "ligolo", category: "tunneling utility", techniques: []string{"T1572"}},
+	{name: "advanced_ip_scanner", category: "network discovery scanner", techniques: []string{"T1046"}},
+	{name: "netscan", category: "network discovery scanner", techniques: []string{"T1046"}},
 	{name: "procdump", category: "process memory-dump utility targeting LSASS", techniques: []string{"T1003"}, requireLSASSCmd: true},
 }
 
@@ -139,6 +171,10 @@ func matchOffensiveExecBase(raw string, cmdLine string) (offensiveExecToolSpec, 
 	base = stripPrefetchHash(base)
 	lower := strings.ToLower(base)
 
+	// Strip outer .lnk suffix for shortcut filenames so ".txt.lnk" is still
+	// caught by offensiveExecDocExts below while "Rubeus.exe.lnk" normalizes cleanly.
+	lower = strings.TrimSuffix(lower, ".lnk")
+
 	// Reject obvious non-executable documentation or log files.
 	if dot := strings.LastIndex(lower, "."); dot > 0 {
 		if offensiveExecDocExts[lower[dot:]] {
@@ -148,7 +184,7 @@ func matchOffensiveExecBase(raw string, cmdLine string) (offensiveExecToolSpec, 
 
 	// Strip executable/script extensions.
 	stem := lower
-	for _, ext := range []string{".exe", ".com", ".bat", ".ps1", ".cmd", ".dll", ".msi"} {
+	for _, ext := range []string{".exe", ".com", ".bat", ".ps1", ".cmd", ".dll", ".msi", ".py"} {
 		if strings.HasSuffix(stem, ext) {
 			stem = strings.TrimSuffix(stem, ext)
 			break
@@ -196,24 +232,57 @@ func matchesToolStem(stem, tool string) bool {
 }
 
 func matchOffensiveExecEvent(e model.Event) (offensiveExecToolSpec, string, bool) {
+	isLNK := e.ArtifactType == model.ArtifactLNK ||
+		e.EventType == model.EventLnkTargetCreated ||
+		e.EventType == model.EventLnkTargetModified ||
+		e.EventType == model.EventLnkTargetAccessed
+	if isLNK {
+		// For standalone .lnk files, inspect the shortcut's resolved target first
+		// so a shortcut to a document (e.g. mimikatz_notes.txt) never false-positives.
+		targetPath := firstNonEmptyStr(e.Extra["target_path"], e.Extra["local_base_path"], e.Extra["link_info_path"], e.Extra["id_list_path"])
+		if targetPath != "" {
+			if spec, ok := matchOffensiveExecBase(targetPath, firstNonEmptyStr(e.CommandLine, e.Extra["command_line_arguments"])); ok {
+				return spec, targetPath, true
+			}
+			// If the target itself is a non-executable document, do not fall back to the .lnk name.
+			base := strings.ToLower(winPathBase(targetPath))
+			if dot := strings.LastIndex(base, "."); dot > 0 && offensiveExecDocExts[base[dot:]] {
+				return offensiveExecToolSpec{}, "", false
+			}
+		}
+	}
 	candidates := []string{
 		e.ProcessName,
 		e.ProcessPath,
+		e.Extra["target_path"],
+		e.Extra["local_base_path"],
 		e.FilePath,
 		e.Extra["executable"],
 		e.Extra["file_name"],
 		e.Extra["target"],
+		e.Extra["app"],
 	}
+	cmd := firstNonEmptyStr(e.CommandLine, e.Extra["command_line_arguments"])
 	for _, c := range candidates {
 		if strings.TrimSpace(c) == "" {
 			continue
 		}
-		if spec, ok := matchOffensiveExecBase(c, e.CommandLine); ok {
-			displayPath := firstNonEmptyStr(e.ProcessPath, e.FilePath, e.Extra["target"], e.ProcessName, c)
+		if spec, ok := matchOffensiveExecBase(c, cmd); ok {
+			displayPath := firstNonEmptyStr(e.ProcessPath, e.Extra["target_path"], e.FilePath, e.Extra["target"], e.Extra["app"], e.ProcessName, c)
 			return spec, displayPath, true
 		}
 	}
 	return offensiveExecToolSpec{}, "", false
+}
+
+func isReferenceOnlyArtifactEvent(eventType string) bool {
+	switch eventType {
+	case model.EventLnkTargetCreated, model.EventLnkTargetModified, model.EventLnkTargetAccessed,
+		model.EventJumpListEntryAccess, model.EventJumpListTargetMetadata:
+		return true
+	default:
+		return false
+	}
 }
 
 type offensiveExecGroup struct {
@@ -225,20 +294,37 @@ type offensiveExecGroup struct {
 	sources     map[string]bool
 	maxRunCount int
 	hasExec     bool
+	hasNonRef   bool
 }
 
 func (r offensiveToolExecutionRule) Evaluate(events []model.Event) []model.Finding {
 	groups := map[string]*offensiveExecGroup{}
 	var order []string
 
+	// Track cases/hosts where Windows Event Logs were cleared (1102/104) so
+	// reference-only LNK/Jump List evidence of offensive tools can surface
+	// under cleared-EVTX conditions while standalone LNK/Jump Lists in clean
+	// cases still respect the "reference artifact alone raises no finding" invariant.
+	clearedCase := map[string]bool{}
+	for _, e := range events {
+		if e.EventType == model.EventLogCleared && e.Extra["outcome"] != "failure" {
+			clearedCase[e.CaseID] = true
+		}
+	}
+
 	allowed := map[string]bool{
-		model.EventPrefetchExecution:  true,
-		model.EventProcessCreate:      true,
-		model.EventShimcacheEntry:     true,
-		model.EventAmcacheApplication: true,
-		model.EventUserAssistActivity: true,
-		model.EventBAMActivity:        true,
-		model.EventDAMActivity:        true,
+		model.EventPrefetchExecution:      true,
+		model.EventProcessCreate:          true,
+		model.EventShimcacheEntry:         true,
+		model.EventAmcacheApplication:     true,
+		model.EventUserAssistActivity:     true,
+		model.EventBAMActivity:            true,
+		model.EventDAMActivity:            true,
+		model.EventLnkTargetCreated:       true,
+		model.EventLnkTargetModified:      true,
+		model.EventLnkTargetAccessed:      true,
+		model.EventJumpListEntryAccess:    true,
+		model.EventJumpListTargetMetadata: true,
 	}
 
 	for _, e := range events {
@@ -274,6 +360,9 @@ func (r offensiveToolExecutionRule) Evaluate(events []model.Event) []model.Findi
 		if isExecutionArtifactEvent(e.EventType) {
 			g.hasExec = true
 		}
+		if !isReferenceOnlyArtifactEvent(e.EventType) {
+			g.hasNonRef = true
+		}
 		if rc, err := strconv.Atoi(strings.TrimSpace(e.Extra["run_count"])); err == nil && rc > g.maxRunCount {
 			g.maxRunCount = rc
 		}
@@ -283,6 +372,9 @@ func (r offensiveToolExecutionRule) Evaluate(events []model.Event) []model.Findi
 	var out []model.Finding
 	for _, key := range order {
 		g := groups[key]
+		if !g.hasNonRef && !clearedCase[g.caseID] {
+			continue
+		}
 		sortEventsChrono(g.events)
 
 		paths := sortedKeys(g.paths)
@@ -1479,18 +1571,1172 @@ func (r suspiciousRunMRUCommandRule) Evaluate(events []model.Event) []model.Find
 	return out
 }
 
+// ---------- Rule 7: uac-bypass-registry ----------
+
+type uacBypassRegistryRule struct{}
+
+func (uacBypassRegistryRule) ID() string { return "uac-bypass-registry" }
+
+func (uacBypassRegistryRule) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{
+		model.EventRegistryPersistence,
+		model.EventRegistryRunKey,
+		model.EventRegistryKeyLastWrite,
+	}}
+}
+
+type uacBypassPattern struct {
+	suffix string
+	label  string
+}
+
+var uacBypassPatterns = []uacBypassPattern{
+	{`ms-settings\shell\open\command`, "Fodhelper / ComputerDefaults (ms-settings)"},
+	{`mscfile\shell\open\command`, "Eventvwr (mscfile)"},
+	{`exefile\shell\open\command`, "sdclt (exefile)"},
+	{`folder\shell\open\command`, "sdclt (Folder)"},
+	{`appx82a6gwre4fdg3bt635tn5ctqjf8msdd2\shell\open\command`, "wsreset (AppX82a6gwre4fdg3bt635tn5ctqjf8msdd2)"},
+}
+
+func matchUACBypassRegistryPath(paths ...string) (string, string, bool) {
+	for _, raw := range paths {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		norm := strings.ToLower(strings.TrimRight(strings.ReplaceAll(s, "/", `\`), `\`))
+		if strings.HasPrefix(norm, `hklm\`) ||
+			strings.HasPrefix(norm, `hkey_local_machine\`) ||
+			strings.HasPrefix(norm, `\registry\machine\`) {
+			continue
+		}
+		// Strip trailing value name (e.g. \(Default) or \DelegateExecute) if present.
+		keyCandidate := norm
+		for _, valSuffix := range []string{`\(default)`, `\default`, `\delegateexecute`, `\isolatedcommand`} {
+			if strings.HasSuffix(keyCandidate, valSuffix) {
+				keyCandidate = strings.TrimSuffix(keyCandidate, valSuffix)
+				break
+			}
+		}
+		for _, pat := range uacBypassPatterns {
+			if keyCandidate == pat.suffix ||
+				strings.HasSuffix(keyCandidate, `\software\classes\`+pat.suffix) ||
+				keyCandidate == `software\classes\`+pat.suffix ||
+				strings.HasSuffix(keyCandidate, `_classes\`+pat.suffix) {
+				return pat.label, s, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func (r uacBypassRegistryRule) Evaluate(events []model.Event) []model.Finding {
+	type groupKey struct{ caseID, host, label string }
+	type group struct {
+		host      string
+		label     string
+		events    []model.Event
+		paths     map[string]bool
+		values    map[string]bool
+		hasHighCf bool
+	}
+	groups := map[groupKey]*group{}
+	var order []groupKey
+
+	for _, e := range events {
+		if e.EventType != model.EventRegistryPersistence &&
+			e.EventType != model.EventRegistryRunKey &&
+			e.EventType != model.EventRegistryKeyLastWrite {
+			continue
+		}
+		if e.ArtifactType != "" &&
+			e.ArtifactType != model.ArtifactRegistryHive &&
+			e.ArtifactType != model.ArtifactRegistryRunKey &&
+			e.ArtifactType != model.ArtifactWindowsEventLog {
+			continue
+		}
+		label, matchedPath, ok := matchUACBypassRegistryPath(e.RegistryPath, e.Extra["registry_key"])
+		if !ok && e.Extra["registry_persistence_type"] != "uac_bypass" {
+			continue
+		}
+		if label == "" {
+			label = "per-user Software\\Classes hijack"
+			matchedPath = firstNonEmptyStr(e.RegistryPath, e.Extra["registry_key"])
+		}
+
+		k := groupKey{
+			caseID: e.CaseID,
+			host:   strings.ToUpper(strings.TrimSpace(e.Host)),
+			label:  label,
+		}
+		g := groups[k]
+		if g == nil {
+			g = &group{
+				host:   strings.TrimSpace(e.Host),
+				label:  label,
+				paths:  map[string]bool{},
+				values: map[string]bool{},
+			}
+			groups[k] = g
+			order = append(order, k)
+		}
+		if g.host == "" && strings.TrimSpace(e.Host) != "" {
+			g.host = strings.TrimSpace(e.Host)
+		}
+		g.events = append(g.events, e)
+		if matchedPath != "" {
+			g.paths[truncate(cmdsem.Redact(matchedPath), 220)] = true
+		}
+		valData := strings.TrimSpace(firstNonEmptyStr(e.Extra["value_data"], e.Extra["registry_value_data"], e.FilePath))
+		if valData != "" {
+			g.values[truncate(cmdsem.Redact(valData), 220)] = true
+			g.hasHighCf = true
+		}
+		if e.ArtifactType == model.ArtifactWindowsEventLog {
+			g.hasHighCf = true
+		}
+	}
+
+	sort.Slice(order, func(i, j int) bool {
+		if order[i].caseID != order[j].caseID {
+			return order[i].caseID < order[j].caseID
+		}
+		if order[i].host != order[j].host {
+			return order[i].host < order[j].host
+		}
+		return order[i].label < order[j].label
+	})
+
+	var out []model.Finding
+	for _, k := range order {
+		g := groups[k]
+		sortEventsChrono(g.events)
+		conf := model.ConfidenceMedium
+		if g.hasHighCf {
+			conf = model.ConfidenceHigh
+		}
+		paths := sortedKeys(g.paths)
+		valSummary := ""
+		if vals := sortedKeys(g.values); len(vals) > 0 {
+			valSummary = fmt.Sprintf(" Configured command/data: %s.", strings.Join(vals, "; "))
+		}
+		title := fmt.Sprintf("UAC bypass registry hijack (%s) on %s", g.label, orDash(g.host))
+		desc := fmt.Sprintf(
+			"Registry telemetry on host %s recorded %d UAC auto-elevation hijack entry/event(s) matching %s (%s to %s) at %s.%s "+
+				"Writing per-user Software\\Classes\\...\\Shell\\Open\\command (or DelegateExecute) overrides the default handler consulted by auto-elevating Windows binaries to bypass User Account Control.",
+			orDash(g.host), len(g.events), g.label,
+			fmtTime(g.events[0].Timestamp), fmtTime(g.events[len(g.events)-1].Timestamp),
+			strings.Join(paths, "; "), valSummary)
+		out = append(out, newFinding(k.caseID, r.ID(), title, model.SeverityHigh, conf, desc, []string{"T1548.002"}, capEvents(g.events)))
+	}
+	sortExtFindings(out)
+	return out
+}
+
+// ---------- Rule 8: adcs-certificate-abuse ----------
+
+type adcsCertificateAbuseRuleAD struct{}
+
+func (adcsCertificateAbuseRuleAD) ID() string { return "adcs-certificate-abuse" }
+
+func (adcsCertificateAbuseRuleAD) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{
+		model.EventCertificateService,
+		model.EventDirectoryServiceModify,
+		model.EventWebRequest,
+	}}
+}
+
+var (
+	adcs5136AlwaysSensitiveAttrs = map[string]bool{
+		"mspki-certificate-name-flag": true,
+		"pkiextendedkeyusage":         true,
+		"mspki-enrollment-flag":       true,
+		"mspki-ra-signature":          true,
+	}
+	adcs5136TemplateContextAttrs = map[string]bool{
+		"ntsecuritydescriptor": true,
+		"pkikeyusage":          true,
+		"flags":                true,
+	}
+	adcsTargetAdminRe = regexp.MustCompile(`(?i)(?:^|[\s,;&:=])(?:cn=administrator\b|upn=administrator@|administrator@)`)
+	adcsTargetDCRe    = regexp.MustCompile(`(?i)(?:^|[\s,;&:=])(?:cn|dns|upn)=dc[0-9a-z_-]*(?:\.|@|$|[\s,;&])`)
+)
+
+func stripAccountDomain(user string) string {
+	u := strings.TrimSpace(user)
+	if idx := strings.LastIndex(u, `\`); idx >= 0 {
+		u = u[idx+1:]
+	}
+	if idx := strings.Index(u, "@"); idx >= 0 {
+		u = u[:idx]
+	}
+	return strings.TrimSpace(u)
+}
+
+func matchADCSCertRequestAbuse(e model.Event) (reason string, ok bool) {
+	attrs := e.Extra["attributes"]
+	attrsLower := strings.ToLower(attrs)
+	subject := e.Extra["subject_name"]
+	requester := strings.ToLower(stripAccountDomain(firstNonEmptyStr(e.User, e.Extra["requester"])))
+
+	var reasons []string
+	if sans := extractADCSExplicitSANs(attrs); len(sans) > 0 {
+		reasons = append(reasons, "explicit SAN override ("+truncate(cmdsem.Redact(strings.Join(sans, ", ")), 160)+")")
+	} else if e.Extra["san_present"] == "true" || strings.Contains(attrsLower, "san:") || strings.Contains(attrsLower, "upn=") {
+		reasons = append(reasons, "explicit SAN/UPN attribute in certificate request")
+	}
+	if strings.Contains(attrsLower, "enrollee_supplies_subject") {
+		reasons = append(reasons, "ENROLLEE_SUPPLIES_SUBJECT flag")
+	}
+	combined := attrs + "\n" + subject
+	if adcsTargetAdminRe.MatchString(combined) && (len(reasons) > 0 || requester != "administrator") {
+		reasons = append(reasons, "targets Administrator identity")
+	}
+	if adcsTargetDCRe.MatchString(combined) && (len(reasons) > 0 || !strings.HasSuffix(requester, "$")) {
+		reasons = append(reasons, "targets Domain Controller identity")
+	}
+	if len(reasons) == 0 {
+		return "", false
+	}
+	return strings.Join(reasons, "; "), true
+}
+
+func (r adcsCertificateAbuseRuleAD) Evaluate(events []model.Event) []model.Finding {
+	var out []model.Finding
+
+	// Group ESC8 web enrollment requests per (case, host, srcIP, endpoint).
+	type esc8Key struct{ caseID, host, srcIP, endpoint string }
+	type esc8Group struct {
+		host     string
+		srcIP    string
+		endpoint string
+		events   []model.Event
+		has2xx   bool
+	}
+	esc8Groups := map[esc8Key]*esc8Group{}
+	var esc8Order []esc8Key
+
+	// Group 5136 template modifications per (case, host, objectDN, attr).
+	type mod5136Key struct{ caseID, host, dn, attr string }
+	mod5136Groups := map[mod5136Key][]model.Event{}
+	var mod5136Order []mod5136Key
+
+	for _, e := range events {
+		switch e.EventType {
+		case model.EventCertificateService:
+			if e.ArtifactType != "" && e.ArtifactType != model.ArtifactWindowsEventLog {
+				continue
+			}
+			action := strings.ToLower(strings.TrimSpace(e.Extra["action"]))
+			switch {
+			case e.EventID == 4899 || e.EventID == 4900 ||
+				action == "certificate_template_updated" || action == "certificate_template_security_updated":
+				tmpl := orDash(firstNonEmptyStr(e.Extra["template_name"], e.Extra["template"], e.Extra["template_oid"]))
+				kind := "certificate template modified (Event 4899)"
+				if e.EventID == 4900 || action == "certificate_template_security_updated" {
+					kind = "certificate template security descriptor modified (Event 4900)"
+				}
+				title := fmt.Sprintf("ADCS %s: %s on %s", kind, tmpl, orDash(e.Host))
+				desc := fmt.Sprintf(
+					"ADCS on host %s at %s recorded %s for template %q (actor %s). "+
+						"Modifying ADCS template configuration or permissions is a primary indicator of ESC4 template tampering to enable unauthorized certificate enrollment.",
+					orDash(e.Host), fmtTime(e.Timestamp), kind, tmpl, orDash(e.User))
+				out = append(out, newFinding(e.CaseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1649"}, []model.Event{e}))
+
+			case e.EventID == 4886 || e.EventID == 4887:
+				reason, ok := matchADCSCertRequestAbuse(e)
+				if !ok {
+					continue
+				}
+				conf := model.ConfidenceMedium
+				stage := "certificate request received (Event 4886)"
+				if e.EventID == 4887 {
+					conf = model.ConfidenceHigh
+					stage = "certificate issued (Event 4887)"
+				}
+				requester := orDash(firstNonEmptyStr(e.User, e.Extra["requester"]))
+				tmpl := orDash(firstNonEmptyStr(e.Extra["template"], e.Extra["template_name"]))
+				title := fmt.Sprintf("ADCS certificate abuse indicator (%s) by %s on %s", stage, requester, orDash(e.Host))
+				desc := fmt.Sprintf(
+					"ADCS %s on host %s at %s (requester %s, template %s, request ID %s) matched abuse indicator(s): %s. "+
+						"Enrollee-supplied SAN overrides or requests targeting privileged Administrator/Domain Controller identities indicate ADCS ESC1/ESC6 privilege escalation.",
+					stage, orDash(e.Host), fmtTime(e.Timestamp), requester, tmpl, orDash(e.Extra["request_id"]), reason)
+				out = append(out, newFinding(e.CaseID, r.ID(), title, model.SeverityHigh, conf, desc, []string{"T1649"}, []model.Event{e}))
+			}
+
+		case model.EventDirectoryServiceModify:
+			if e.EventID != 0 && e.EventID != 5136 {
+				continue
+			}
+			objClass := strings.ToLower(strings.TrimSpace(e.Extra["object_class"]))
+			objDN := strings.TrimSpace(firstNonEmptyStr(e.Extra["object_dn"], e.Extra["object_name"]))
+			objDNLower := strings.ToLower(objDN)
+			attr := strings.TrimSpace(e.Extra["attribute_name"])
+			attrLower := strings.ToLower(attr)
+
+			isTemplateObj := objClass == "pkicertificatetemplate" ||
+				strings.Contains(objDNLower, "cn=certificate templates") ||
+				strings.Contains(objDNLower, "cn=public key services")
+			matched := adcs5136AlwaysSensitiveAttrs[attrLower] ||
+				(isTemplateObj && (attrLower == "" || adcs5136TemplateContextAttrs[attrLower]))
+			if !matched {
+				continue
+			}
+			k := mod5136Key{
+				caseID: e.CaseID,
+				host:   strings.ToUpper(strings.TrimSpace(e.Host)),
+				dn:     objDNLower,
+				attr:   attrLower,
+			}
+			if _, exists := mod5136Groups[k]; !exists {
+				mod5136Order = append(mod5136Order, k)
+			}
+			mod5136Groups[k] = append(mod5136Groups[k], e)
+
+		case model.EventWebRequest:
+			uri := firstNonEmptyStr(e.Extra["uri_stem"], e.Extra["uri"], e.Extra["url"], e.Extra["path"])
+			lowerURI := strings.ToLower(uri)
+			endpoint := ""
+			switch {
+			case strings.Contains(lowerURI, "/certsrv/certfnsh.asp"):
+				endpoint = "/certsrv/certfnsh.asp"
+			case strings.Contains(lowerURI, "/certsrv/certnew.cer"):
+				endpoint = "/certsrv/certnew.cer"
+			default:
+				continue
+			}
+			k := esc8Key{
+				caseID:   e.CaseID,
+				host:     strings.ToUpper(strings.TrimSpace(e.Host)),
+				srcIP:    strings.ToLower(strings.TrimSpace(e.NetworkSource)),
+				endpoint: endpoint,
+			}
+			g := esc8Groups[k]
+			if g == nil {
+				g = &esc8Group{
+					host:     strings.TrimSpace(e.Host),
+					srcIP:    strings.TrimSpace(e.NetworkSource),
+					endpoint: endpoint,
+				}
+				esc8Groups[k] = g
+				esc8Order = append(esc8Order, k)
+			}
+			g.events = append(g.events, e)
+			if strings.HasPrefix(strings.TrimSpace(e.Extra["status"]), "2") {
+				g.has2xx = true
+			}
+		}
+	}
+
+	sort.Slice(mod5136Order, func(i, j int) bool {
+		if mod5136Order[i].caseID != mod5136Order[j].caseID {
+			return mod5136Order[i].caseID < mod5136Order[j].caseID
+		}
+		if mod5136Order[i].host != mod5136Order[j].host {
+			return mod5136Order[i].host < mod5136Order[j].host
+		}
+		if mod5136Order[i].dn != mod5136Order[j].dn {
+			return mod5136Order[i].dn < mod5136Order[j].dn
+		}
+		return mod5136Order[i].attr < mod5136Order[j].attr
+	})
+	for _, k := range mod5136Order {
+		evs := mod5136Groups[k]
+		sortEventsChrono(evs)
+		first := evs[0]
+		objDN := orDash(truncate(cmdsem.Redact(firstNonEmptyStr(first.Extra["object_dn"], first.Extra["object_name"])), 180))
+		attr := orDash(first.Extra["attribute_name"])
+		title := fmt.Sprintf("ADCS certificate template attribute modified via Directory Services (5136: %s) on %s", attr, orDash(first.Host))
+		desc := fmt.Sprintf(
+			"Security Event 5136 on host %s recorded %d modification(s) to ADCS certificate template object %q attribute %q by %s (%s to %s). "+
+				"Modifying pKICertificateTemplate flags, Extended Key Usage, or nTSecurityDescriptor is a primary indicator of ESC4 certificate template abuse.",
+			orDash(first.Host), len(evs), objDN, attr, orDash(first.User),
+			fmtTime(evs[0].Timestamp), fmtTime(evs[len(evs)-1].Timestamp))
+		out = append(out, newFinding(first.CaseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1649"}, capEvents(evs)))
+	}
+
+	sort.Slice(esc8Order, func(i, j int) bool {
+		if esc8Order[i].caseID != esc8Order[j].caseID {
+			return esc8Order[i].caseID < esc8Order[j].caseID
+		}
+		if esc8Order[i].host != esc8Order[j].host {
+			return esc8Order[i].host < esc8Order[j].host
+		}
+		if esc8Order[i].srcIP != esc8Order[j].srcIP {
+			return esc8Order[i].srcIP < esc8Order[j].srcIP
+		}
+		return esc8Order[i].endpoint < esc8Order[j].endpoint
+	})
+	for _, k := range esc8Order {
+		g := esc8Groups[k]
+		sortEventsChrono(g.events)
+		conf := model.ConfidenceMedium
+		if g.has2xx {
+			conf = model.ConfidenceHigh
+		}
+		title := fmt.Sprintf("ADCS Web Enrollment (%s) access from %s (potential ESC8 NTLM relay)", g.endpoint, orDash(g.srcIP))
+		desc := fmt.Sprintf(
+			"Web server logs on host %s recorded %d request(s) to ADCS Web Enrollment endpoint %s from source %s (%s to %s). "+
+				"HTTP requests to /certsrv/certfnsh.asp or /certsrv/certnew.cer are the primary server-side web signature of ADCS ESC8 NTLM relay attacks; corroborate with coerced authentication and issued certificates (Event 4887).",
+			orDash(g.host), len(g.events), g.endpoint, orDash(g.srcIP),
+			fmtTime(g.events[0].Timestamp), fmtTime(g.events[len(g.events)-1].Timestamp))
+		out = append(out, newFinding(g.events[0].CaseID, r.ID(), title, model.SeverityHigh, conf, desc, []string{"T1649"}, capEvents(g.events)))
+	}
+
+	sortExtFindings(out)
+	return out
+}
+
+// ---------- Rule 9: dcsync-replication-abuse ----------
+
+type dcsyncReplicationAbuseRule struct{}
+
+func (dcsyncReplicationAbuseRule) ID() string { return "dcsync-replication-abuse" }
+
+func (dcsyncReplicationAbuseRule) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{
+		model.EventDirectoryServiceAccess,
+		model.EventAccountChange,
+	}}
+}
+
+func isAnonymousLogonUser(user string) bool {
+	u := strings.ToLower(stripAccountDomain(user))
+	return u == "anonymous logon" || u == "anonymous"
+}
+
+func isServiceOrSystemPrincipal(user string) bool {
+	u := strings.ToLower(stripAccountDomain(user))
+	switch u {
+	case "", "system", "local system", "local service", "network service":
+		return true
+	default:
+		return false
+	}
+}
+
+func (r dcsyncReplicationAbuseRule) Evaluate(events []model.Event) []model.Finding {
+	// Pass 1: track hosts with Security 4742 computer-account modifications by
+	// ANONYMOUS LOGON (Zerologon), which makes subsequent machine-account ($)
+	// replication requests highly suspicious.
+	type hostKey struct{ caseID, host string }
+	anon4742ByHost := map[hostKey][]model.Event{}
+	for _, e := range events {
+		if e.EventType != model.EventAccountChange {
+			continue
+		}
+		if e.EventID != 4742 && e.Extra["action"] != "computer_modified" {
+			continue
+		}
+		if !isAnonymousLogonUser(e.User) {
+			continue
+		}
+		hk := hostKey{e.CaseID, strings.ToUpper(strings.TrimSpace(e.Host))}
+		anon4742ByHost[hk] = append(anon4742ByHost[hk], e)
+	}
+
+	type groupKey struct{ caseID, host, user string }
+	type group struct {
+		host            string
+		user            string
+		events          []model.Event
+		rights          map[string]bool
+		hasGetAll       bool
+		zerologonLinked bool
+		anon4742        []model.Event
+	}
+	groups := map[groupKey]*group{}
+	var order []groupKey
+
+	for _, e := range events {
+		if e.EventType != model.EventDirectoryServiceAccess || e.EventID != 4662 {
+			continue
+		}
+		if e.ArtifactType != "" && e.ArtifactType != model.ArtifactWindowsEventLog {
+			continue
+		}
+		propsLower := strings.ToLower(e.Extra["properties"])
+		hasGetChanges := strings.Contains(propsLower, "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2")
+		hasGetChangesAll := strings.Contains(propsLower, "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")
+		if !hasGetChanges && !hasGetChangesAll {
+			continue
+		}
+		rawUser := strings.TrimSpace(e.User)
+		if isServiceOrSystemPrincipal(rawUser) {
+			continue
+		}
+		strippedUser := stripAccountDomain(rawUser)
+		hk := hostKey{e.CaseID, strings.ToUpper(strings.TrimSpace(e.Host))}
+		zerologonEvs := anon4742ByHost[hk]
+		isMachine := strings.HasSuffix(strippedUser, "$")
+		if isMachine && len(zerologonEvs) == 0 {
+			continue
+		}
+
+		gk := groupKey{
+			caseID: e.CaseID,
+			host:   hk.host,
+			user:   strings.ToLower(rawUser),
+		}
+		g := groups[gk]
+		if g == nil {
+			g = &group{
+				host:   strings.TrimSpace(e.Host),
+				user:   rawUser,
+				rights: map[string]bool{},
+			}
+			groups[gk] = g
+			order = append(order, gk)
+		}
+		g.events = append(g.events, e)
+		if hasGetChanges {
+			g.rights["DS-Replication-Get-Changes (1131f6aa-9c07-11d1-f79f-00c04fc2dcd2)"] = true
+		}
+		if hasGetChangesAll {
+			g.rights["DS-Replication-Get-Changes-All (1131f6ad-9c07-11d1-f79f-00c04fc2dcd2)"] = true
+			g.hasGetAll = true
+		}
+		if isMachine && len(zerologonEvs) > 0 {
+			g.zerologonLinked = true
+			g.anon4742 = zerologonEvs
+		}
+	}
+
+	sort.Slice(order, func(i, j int) bool {
+		if order[i].caseID != order[j].caseID {
+			return order[i].caseID < order[j].caseID
+		}
+		if order[i].host != order[j].host {
+			return order[i].host < order[j].host
+		}
+		return order[i].user < order[j].user
+	})
+
+	var out []model.Finding
+	for _, gk := range order {
+		g := groups[gk]
+		combined := append([]model.Event(nil), g.events...)
+		if g.zerologonLinked {
+			combined = append(combined, g.anon4742...)
+		}
+		sortEventsChrono(combined)
+		conf := model.ConfidenceMedium
+		if g.hasGetAll || g.zerologonLinked {
+			conf = model.ConfidenceHigh
+		}
+		extraNote := ""
+		if g.zerologonLinked {
+			extraNote = " Machine-account replication was accompanied by a Security 4742 computer-account modification by ANONYMOUS LOGON (classic Zerologon-to-DCSync chain)."
+		}
+		title := fmt.Sprintf("DCSync Active Directory replication abuse by %s on %s", orDash(g.user), orDash(g.host))
+		desc := fmt.Sprintf(
+			"Security Event 4662 on host %s recorded %d directory replication access event(s) by principal %q (%s to %s) requesting: %s.%s "+
+				"Non-DC principals (or compromised DC accounts following anonymous password reset) exercising replication rights strongly indicate DCSync credential extraction.",
+			orDash(g.host), len(g.events), orDash(g.user),
+			fmtTime(combined[0].Timestamp), fmtTime(combined[len(combined)-1].Timestamp),
+			strings.Join(sortedKeys(g.rights), ", "), extraNote)
+		out = append(out, newFinding(gk.caseID, r.ID(), title, model.SeverityHigh, conf, desc, []string{"T1003.006"}, capEvents(combined)))
+	}
+	sortExtFindings(out)
+	return out
+}
+
+// ---------- Rule 10: zerologon-netlogon-abuse ----------
+
+type zerologonNetlogonAbuseRule struct{}
+
+func (zerologonNetlogonAbuseRule) ID() string { return "zerologon-netlogon-abuse" }
+
+func (zerologonNetlogonAbuseRule) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{
+		model.EventAccountChange,
+		model.EventServiceMessage,
+	}}
+}
+
+const (
+	zerologon5805Threshold = 5
+	zerologon5805Window    = 5 * time.Minute
+)
+
+func isNetlogonSecureChannelEvent(e model.Event) bool {
+	if e.EventType != model.EventServiceMessage {
+		return false
+	}
+	if e.Extra["category"] == "netlogon_secure_channel" {
+		return true
+	}
+	prov := strings.ToLower(strings.TrimSpace(firstNonEmptyStr(e.Extra["event_provider"], e.Provider)))
+	return prov == "netlogon" || prov == "microsoft-windows-netlogon"
+}
+
+func (r zerologonNetlogonAbuseRule) Evaluate(events []model.Event) []model.Finding {
+	var out []model.Finding
+
+	type hostKey struct{ caseID, host string }
+	has4742Anon := map[hostKey]bool{}
+
+	type vulnKey struct {
+		caseID, host, acct string
+		eventID            int
+	}
+	vulnGroups := map[vulnKey][]model.Event{}
+	var vulnOrder []vulnKey
+
+	type fail5805Key struct{ caseID, host, acct string }
+	fail5805Groups := map[fail5805Key][]model.Event{}
+	var fail5805Order []fail5805Key
+
+	for _, e := range events {
+		switch e.EventType {
+		case model.EventAccountChange:
+			if e.EventID != 4742 && e.Extra["action"] != "computer_modified" {
+				continue
+			}
+			if !isAnonymousLogonUser(e.User) {
+				continue
+			}
+			hk := hostKey{e.CaseID, strings.ToUpper(strings.TrimSpace(e.Host))}
+			has4742Anon[hk] = true
+			target := orDash(firstNonEmptyStr(e.Extra["object_name"], e.Extra["target_user_name"]))
+			title := fmt.Sprintf("Zerologon (CVE-2020-1472) indicator: ANONYMOUS LOGON modified computer account %s on %s", target, orDash(e.Host))
+			desc := fmt.Sprintf(
+				"Security Event 4742 on host %s at %s recorded computer account %q being modified by ANONYMOUS LOGON (PasswordLastSet: %s). "+
+					"A Domain Controller computer account modified by ANONYMOUS LOGON is the canonical audit signature of Zerologon (CVE-2020-1472) machine password zeroing; corroborate immediately with DCSync (Event 4662) and Netlogon 5805/5827-5829 events.",
+				orDash(e.Host), fmtTime(e.Timestamp), target, orDash(e.Extra["password_last_set"]))
+			out = append(out, newFinding(e.CaseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1068", "T1210"}, []model.Event{e}))
+
+		case model.EventServiceMessage:
+			if !isNetlogonSecureChannelEvent(e) {
+				continue
+			}
+			acct := strings.TrimSpace(firstNonEmptyStr(e.Extra["machine_account"], e.Extra["computer_name"], e.User))
+			switch e.EventID {
+			case 5827, 5828, 5829:
+				vk := vulnKey{
+					caseID:  e.CaseID,
+					host:    strings.ToUpper(strings.TrimSpace(e.Host)),
+					acct:    strings.ToLower(acct),
+					eventID: e.EventID,
+				}
+				if _, exists := vulnGroups[vk]; !exists {
+					vulnOrder = append(vulnOrder, vk)
+				}
+				vulnGroups[vk] = append(vulnGroups[vk], e)
+			case 5805:
+				fk := fail5805Key{
+					caseID: e.CaseID,
+					host:   strings.ToUpper(strings.TrimSpace(e.Host)),
+					acct:   strings.ToLower(acct),
+				}
+				if _, exists := fail5805Groups[fk]; !exists {
+					fail5805Order = append(fail5805Order, fk)
+				}
+				fail5805Groups[fk] = append(fail5805Groups[fk], e)
+			}
+		}
+	}
+
+	sort.Slice(vulnOrder, func(i, j int) bool {
+		if vulnOrder[i].caseID != vulnOrder[j].caseID {
+			return vulnOrder[i].caseID < vulnOrder[j].caseID
+		}
+		if vulnOrder[i].host != vulnOrder[j].host {
+			return vulnOrder[i].host < vulnOrder[j].host
+		}
+		if vulnOrder[i].eventID != vulnOrder[j].eventID {
+			return vulnOrder[i].eventID < vulnOrder[j].eventID
+		}
+		return vulnOrder[i].acct < vulnOrder[j].acct
+	})
+	for _, vk := range vulnOrder {
+		evs := vulnGroups[vk]
+		sortEventsChrono(evs)
+		first := evs[0]
+		acct := orDash(firstNonEmptyStr(first.Extra["machine_account"], first.Extra["computer_name"], first.User))
+		conf := model.ConfidenceMedium
+		statusLabel := "denied vulnerable Netlogon secure channel"
+		if vk.eventID == 5829 {
+			conf = model.ConfidenceHigh
+			statusLabel = "allowed vulnerable Netlogon secure channel"
+		} else if has4742Anon[hostKey{vk.caseID, vk.host}] {
+			conf = model.ConfidenceHigh
+		}
+		title := fmt.Sprintf("Netlogon %s (Event %d, CVE-2020-1472) for %s on %s", statusLabel, vk.eventID, acct, orDash(first.Host))
+		desc := fmt.Sprintf(
+			"System/NETLOGON Event %d on host %s recorded %d %s event(s) for account %q (%s to %s). "+
+				"Netlogon Events 5827, 5828, and 5829 track vulnerable Netlogon secure-channel attempts associated with CVE-2020-1472 (Zerologon) exploitation or non-compliant legacy devices.",
+			vk.eventID, orDash(first.Host), len(evs), statusLabel, acct,
+			fmtTime(evs[0].Timestamp), fmtTime(evs[len(evs)-1].Timestamp))
+		out = append(out, newFinding(vk.caseID, r.ID(), title, model.SeverityHigh, conf, desc, []string{"T1068", "T1210"}, capEvents(evs)))
+	}
+
+	sort.Slice(fail5805Order, func(i, j int) bool {
+		if fail5805Order[i].caseID != fail5805Order[j].caseID {
+			return fail5805Order[i].caseID < fail5805Order[j].caseID
+		}
+		if fail5805Order[i].host != fail5805Order[j].host {
+			return fail5805Order[i].host < fail5805Order[j].host
+		}
+		return fail5805Order[i].acct < fail5805Order[j].acct
+	})
+	for _, fk := range fail5805Order {
+		evs := fail5805Groups[fk]
+		if len(evs) < zerologon5805Threshold {
+			continue
+		}
+		sortEventsChrono(evs)
+		var bestBurst []model.Event
+		for i := range evs {
+			j := i
+			for j < len(evs) {
+				if !evs[i].Timestamp.IsZero() && !evs[j].Timestamp.IsZero() && evs[j].Timestamp.Sub(evs[i].Timestamp) > zerologon5805Window {
+					break
+				}
+				j++
+			}
+			if j-i > len(bestBurst) {
+				bestBurst = evs[i:j]
+			}
+		}
+		if len(bestBurst) < zerologon5805Threshold {
+			continue
+		}
+		first := bestBurst[0]
+		acct := orDash(firstNonEmptyStr(first.Extra["machine_account"], first.Extra["computer_name"], first.User))
+		conf := model.ConfidenceMedium
+		if len(bestBurst) >= 10 || has4742Anon[hostKey{fk.caseID, fk.host}] {
+			conf = model.ConfidenceHigh
+		}
+		title := fmt.Sprintf("Burst of %d Netlogon 5805 session-setup failures for %s on %s (possible CVE-2020-1472)", len(bestBurst), acct, orDash(first.Host))
+		desc := fmt.Sprintf(
+			"System/NETLOGON recorded %d rapid Event 5805 session-setup failures for account %q on host %s within 5 minutes (%s to %s). "+
+				"Rapid Netlogon 5805 bursts against a computer or Domain Controller account are a known brute-force signature of Zerologon (CVE-2020-1472) exploitation attempts.",
+			len(bestBurst), acct, orDash(first.Host),
+			fmtTime(bestBurst[0].Timestamp), fmtTime(bestBurst[len(bestBurst)-1].Timestamp))
+		out = append(out, newFinding(fk.caseID, r.ID(), title, model.SeverityHigh, conf, desc, []string{"T1068", "T1210"}, capEvents(bestBurst)))
+	}
+
+	sortExtFindings(out)
+	return out
+}
+
+// ---------- Rule 11: bits-suspicious-download ----------
+
+type bitsSuspiciousDownloadRule struct{}
+
+func (bitsSuspiciousDownloadRule) ID() string { return "bits-suspicious-download" }
+
+func (bitsSuspiciousDownloadRule) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{
+		model.EventBITSTransfer,
+		model.EventNetworkConnection,
+	}}
+}
+
+var bitsBenignDomains = []string{
+	"windowsupdate.com",
+	"microsoft.com",
+	"msedge.net",
+	"gvt1.com",
+	"google.com",
+	"mozilla.org",
+	"digicert.com",
+	"windows.com",
+	"azureedge.net",
+	"officecdn.microsoft.com",
+}
+
+var bitsSuspiciousExts = map[string]bool{
+	".exe": true, ".dll": true, ".ps1": true, ".bat": true, ".cmd": true,
+	".vbs": true, ".hta": true, ".msi": true, ".zip": true, ".7z": true,
+	".rar": true, ".cab": true, ".iso": true, ".scr": true, ".pif": true,
+	".lnk": true,
+}
+
+var bitsExecHighConfExts = map[string]bool{
+	".exe": true, ".dll": true, ".ps1": true, ".bat": true, ".cmd": true,
+	".vbs": true, ".hta": true, ".msi": true, ".scr": true, ".pif": true,
+	".lnk": true,
+}
+
+func isBenignBITSHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(host, ".")))
+	if h == "" {
+		return false
+	}
+	for _, dom := range bitsBenignDomains {
+		if h == dom || strings.HasSuffix(h, "."+dom) {
+			return true
+		}
+	}
+	return false
+}
+
+func pathExtLower(p string) string {
+	base := strings.ToLower(winPathBase(p))
+	dot := strings.LastIndex(base, ".")
+	if dot <= 0 {
+		return ""
+	}
+	return base[dot:]
+}
+
+func (r bitsSuspiciousDownloadRule) Evaluate(events []model.Event) []model.Finding {
+	type groupKey struct{ caseID, host, url string }
+	type group struct {
+		host      string
+		url       string
+		events    []model.Event
+		reasons   map[string]bool
+		localPath string
+		highConf  bool
+	}
+	groups := map[groupKey]*group{}
+	var order []groupKey
+
+	for _, e := range events {
+		if e.EventType != model.EventBITSTransfer && e.Extra["bits_event_id"] == "" {
+			continue
+		}
+		remoteURL := strings.TrimSpace(firstNonEmptyStr(e.Extra["remote_url"], e.Extra["url"]))
+		if remoteURL == "" {
+			continue
+		}
+		u, err := url.Parse(remoteURL)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+		if isBenignBITSHost(host) {
+			continue
+		}
+
+		var reasons []string
+		highConf := false
+
+		urlExt := pathExtLower(u.Path)
+		localPath := strings.TrimSpace(firstNonEmptyStr(e.Extra["local_path"], e.FilePath))
+		localExt := pathExtLower(localPath)
+
+		if bitsSuspiciousExts[urlExt] {
+			reasons = append(reasons, fmt.Sprintf("downloads %s payload", urlExt))
+			if bitsExecHighConfExts[urlExt] {
+				highConf = true
+			}
+		} else if bitsSuspiciousExts[localExt] {
+			reasons = append(reasons, fmt.Sprintf("writes %s local file", localExt))
+			if bitsExecHighConfExts[localExt] {
+				highConf = true
+			}
+		}
+
+		if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
+			reasons = append(reasons, fmt.Sprintf("fetches directly from raw IPv4 host %s", host))
+			highConf = true
+		}
+		if port := strings.TrimSpace(u.Port()); port != "" && port != "80" && port != "443" {
+			reasons = append(reasons, fmt.Sprintf("uses non-standard port %s", port))
+		}
+		if len(reasons) == 0 {
+			continue
+		}
+
+		k := groupKey{
+			caseID: e.CaseID,
+			host:   strings.ToUpper(strings.TrimSpace(e.Host)),
+			url:    strings.ToLower(remoteURL),
+		}
+		g := groups[k]
+		if g == nil {
+			g = &group{
+				host:    strings.TrimSpace(e.Host),
+				url:     remoteURL,
+				reasons: map[string]bool{},
+			}
+			groups[k] = g
+			order = append(order, k)
+		}
+		g.events = append(g.events, e)
+		for _, rsn := range reasons {
+			g.reasons[rsn] = true
+		}
+		if g.localPath == "" && localPath != "" {
+			g.localPath = localPath
+		}
+		if highConf {
+			g.highConf = true
+		}
+	}
+
+	sort.Slice(order, func(i, j int) bool {
+		if order[i].caseID != order[j].caseID {
+			return order[i].caseID < order[j].caseID
+		}
+		if order[i].host != order[j].host {
+			return order[i].host < order[j].host
+		}
+		return order[i].url < order[j].url
+	})
+
+	var out []model.Finding
+	for _, k := range order {
+		g := groups[k]
+		sortEventsChrono(g.events)
+		conf := model.ConfidenceMedium
+		if g.highConf {
+			conf = model.ConfidenceHigh
+		}
+		safeURL := truncate(cmdsem.Redact(g.url), 220)
+		localNote := ""
+		if g.localPath != "" {
+			localNote = fmt.Sprintf(" Local path: %q.", truncate(cmdsem.Redact(g.localPath), 200))
+		}
+		title := fmt.Sprintf("Suspicious BITS background download (%s) on %s", safeURL, orDash(g.host))
+		desc := fmt.Sprintf(
+			"BITS-Client Operational logs on host %s recorded %d suspicious transfer event(s) for URL %q (%s to %s): %s.%s "+
+				"Attackers routinely abuse BITS (bitsadmin / Start-BitsTransfer) to stealthily stage payloads from raw IP addresses, non-standard ports, or third-party servers.",
+			orDash(g.host), len(g.events), safeURL,
+			fmtTime(g.events[0].Timestamp), fmtTime(g.events[len(g.events)-1].Timestamp),
+			strings.Join(sortedKeys(g.reasons), "; "), localNote)
+		out = append(out, newFinding(k.caseID, r.ID(), title, model.SeverityHigh, conf, desc, []string{"T1197", "T1105"}, capEvents(g.events)))
+	}
+	sortExtFindings(out)
+	return out
+}
+
+// ---------- Rule 12: suspicious-lnk-execution ----------
+
+type suspiciousLNKExecutionRule struct{}
+
+func (suspiciousLNKExecutionRule) ID() string { return "suspicious-lnk-execution" }
+
+func (suspiciousLNKExecutionRule) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{
+		model.EventLnkTargetCreated,
+		model.EventLnkTargetModified,
+		model.EventLnkTargetAccessed,
+	}}
+}
+
+var lnkDoubleExtDecoys = []string{
+	".pdf.lnk", ".doc.lnk", ".docx.lnk", ".xls.lnk", ".xlsx.lnk",
+	".ppt.lnk", ".pptx.lnk", ".txt.lnk", ".jpg.lnk", ".jpeg.lnk",
+	".png.lnk", ".mp4.lnk", ".zip.lnk", ".rtf.lnk",
+}
+
+var (
+	lnkPSFlagRe        = regexp.MustCompile(`(?i)(?:^|\s)(?:-enc(?:odedcommand)?|-ec|-en|-e|-w(?:indowstyle)?\s+hidden|-ep\s+bypass|-exec(?:utionpolicy)?\s+bypass)(?:\s|$)`)
+	lnkPSPayloadRe     = regexp.MustCompile(`(?i)(?:\biex\b|\binvoke-expression\b|\bdownloadstring\b|\bdownloadfile\b|\bfrombase64string\b|https?://)`)
+	lnkAlwaysLOLBinSet = map[string]bool{
+		"mshta.exe": true, "wscript.exe": true, "cscript.exe": true,
+		"rundll32.exe": true, "regsvr32.exe": true, "certutil.exe": true,
+		"bitsadmin.exe": true,
+	}
+	lnkArgLOLBinRe   = regexp.MustCompile(`(?i)(?:^|[\s"'\\/;,&|])(mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|forfiles)(?:\.exe)?(?:$|[\s"'/;,&|])`)
+	lnkCmdFlagRe     = regexp.MustCompile(`(?i)(?:^|\s)/[ck](?:\s|$)`)
+	lnkCmdSuspicious = regexp.MustCompile(`(?i)(?:https?://|ftp://|\\\\[^\s\\]+\\|\.(?:ps1|vbs|vbe|js|jse|hta|bat|cmd)\b|\b(?:powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|curl|wget|msiexec|forfiles|ssh)\b|\\temp\\|%temp%|%tmp%|\\public\\|\\appdata\\|%appdata%|%localappdata%|\\programdata\\|%programdata%)`)
+)
+
+func matchSuspiciousLNK(lnkName, target, args string) (reasons []string, highConf bool) {
+	baseLNK := strings.ToLower(winPathBase(lnkName))
+	targetBase := strings.ToLower(winPathBase(target))
+	targetExt := pathExtLower(target)
+	argsTrim := strings.TrimSpace(args)
+	argsLower := strings.ToLower(argsTrim)
+
+	// a) Double-extension masquerading (e.g. Invoice.pdf.lnk pointing at an
+	// executable/LOLBin or carrying arguments, NOT a benign Windows Recent
+	// folder shortcut pointing directly to a matching .pdf document with no args).
+	for _, decoy := range lnkDoubleExtDecoys {
+		if strings.HasSuffix(baseLNK, decoy) {
+			decoyDocExt := strings.TrimSuffix(decoy, ".lnk")
+			benignRecentDoc := argsTrim == "" && targetExt == decoyDocExt
+			if !benignRecentDoc {
+				reasons = append(reasons, fmt.Sprintf("double-extension masquerading (%s)", decoy))
+				if target != "" || argsTrim != "" {
+					highConf = true
+				}
+			}
+			break
+		}
+	}
+
+	// b) LOLBin / proxy / script execution in target or arguments.
+	switch targetBase {
+	case "ssh.exe", "ssh":
+		if strings.Contains(argsLower, "permitlocalcommand") || strings.Contains(argsLower, "proxycommand") {
+			reasons = append(reasons, "ssh.exe proxy/local-command execution")
+			highConf = true
+		}
+	case "powershell.exe", "pwsh.exe", "powershell", "pwsh":
+		if argsTrim != "" && (lnkPSFlagRe.MatchString(argsTrim) || lnkPSPayloadRe.MatchString(argsTrim) ||
+			strings.Contains(argsLower, "hidden") || strings.Contains(argsLower, "bypass")) {
+			reasons = append(reasons, "PowerShell obfuscated/hidden/download execution")
+			highConf = true
+		}
+	case "msiexec.exe", "msiexec":
+		if strings.Contains(argsLower, "http://") || strings.Contains(argsLower, "https://") {
+			reasons = append(reasons, "msiexec remote URL installation")
+			highConf = true
+		}
+	case "forfiles.exe", "forfiles":
+		if argsTrim != "" {
+			reasons = append(reasons, "forfiles LOLBin command execution")
+			highConf = true
+		}
+	case "conhost.exe", "conhost":
+		if strings.Contains(argsLower, "--headless") {
+			reasons = append(reasons, "conhost --headless hidden execution")
+			highConf = true
+		}
+	case "cmd.exe", "cmd":
+		if lnkCmdFlagRe.MatchString(argsTrim) && lnkCmdSuspicious.MatchString(argsTrim) {
+			reasons = append(reasons, "cmd.exe /c invoking script/URL/LOLBin/staging path")
+			highConf = true
+		}
+	default:
+		if lnkAlwaysLOLBinSet[targetBase] {
+			reasons = append(reasons, fmt.Sprintf("LOLBin target %s", targetBase))
+			highConf = true
+		}
+	}
+
+	// Also catch LOLBins / ssh proxy / conhost --headless / scripted PowerShell
+	// chained inside arguments regardless of the outer target binary.
+	if argsTrim != "" && len(reasons) == 0 {
+		switch {
+		case strings.Contains(argsLower, "permitlocalcommand") || strings.Contains(argsLower, "proxycommand"):
+			reasons = append(reasons, "ssh PermitLocalCommand/ProxyCommand in shortcut arguments")
+			highConf = true
+		case strings.Contains(argsLower, "--headless") && strings.Contains(argsLower, "conhost"):
+			reasons = append(reasons, "conhost --headless in shortcut arguments")
+			highConf = true
+		case lnkArgLOLBinRe.MatchString(argsTrim):
+			reasons = append(reasons, "LOLBin invocation in shortcut arguments")
+			highConf = true
+		case (strings.Contains(argsLower, "powershell") || strings.Contains(argsLower, "pwsh")) &&
+			(lnkPSFlagRe.MatchString(argsTrim) || lnkPSPayloadRe.MatchString(argsTrim)):
+			reasons = append(reasons, "scripted PowerShell invocation in shortcut arguments")
+			highConf = true
+		}
+	}
+
+	return reasons, highConf
+}
+
+func (r suspiciousLNKExecutionRule) Evaluate(events []model.Event) []model.Finding {
+	type groupKey struct{ caseID, host, lnk, target, args string }
+	type group struct {
+		host     string
+		lnk      string
+		target   string
+		args     string
+		events   []model.Event
+		reasons  map[string]bool
+		highConf bool
+	}
+	groups := map[groupKey]*group{}
+	var order []groupKey
+
+	for _, e := range events {
+		if e.EventType != model.EventLnkTargetCreated &&
+			e.EventType != model.EventLnkTargetModified &&
+			e.EventType != model.EventLnkTargetAccessed {
+			continue
+		}
+		if e.ArtifactType != "" && e.ArtifactType != model.ArtifactLNK {
+			continue
+		}
+		lnkName := firstNonEmptyStr(e.Extra["lnk_path"], e.FilePath, e.Extra["source_file"])
+		target := firstNonEmptyStr(e.Extra["target_path"], e.Extra["local_base_path"], e.Extra["link_info_path"], e.Extra["id_list_path"], e.Extra["relative_path"])
+		args := strings.TrimSpace(firstNonEmptyStr(e.Extra["command_line_arguments"], e.CommandLine))
+
+		reasons, highConf := matchSuspiciousLNK(lnkName, target, args)
+		if len(reasons) == 0 {
+			continue
+		}
+
+		k := groupKey{
+			caseID: e.CaseID,
+			host:   strings.ToUpper(strings.TrimSpace(e.Host)),
+			lnk:    strings.ToLower(strings.TrimSpace(lnkName)),
+			target: strings.ToLower(strings.TrimSpace(target)),
+			args:   strings.ToLower(args),
+		}
+		g := groups[k]
+		if g == nil {
+			g = &group{
+				host:    strings.TrimSpace(e.Host),
+				lnk:     lnkName,
+				target:  target,
+				args:    args,
+				reasons: map[string]bool{},
+			}
+			groups[k] = g
+			order = append(order, k)
+		}
+		g.events = append(g.events, e)
+		for _, rsn := range reasons {
+			g.reasons[rsn] = true
+		}
+		if highConf {
+			g.highConf = true
+		}
+	}
+
+	sort.Slice(order, func(i, j int) bool {
+		if order[i].caseID != order[j].caseID {
+			return order[i].caseID < order[j].caseID
+		}
+		if order[i].host != order[j].host {
+			return order[i].host < order[j].host
+		}
+		if order[i].lnk != order[j].lnk {
+			return order[i].lnk < order[j].lnk
+		}
+		return order[i].target < order[j].target
+	})
+
+	var out []model.Finding
+	for _, k := range order {
+		g := groups[k]
+		sortEventsChrono(g.events)
+		conf := model.ConfidenceMedium
+		if g.highConf {
+			conf = model.ConfidenceHigh
+		}
+		safeLNK := orDash(truncate(cmdsem.Redact(g.lnk), 160))
+		safeTarget := orDash(truncate(cmdsem.Redact(g.target), 200))
+		argsNote := ""
+		if g.args != "" {
+			argsNote = fmt.Sprintf(" Arguments: %q.", truncate(cmdsem.Redact(g.args), 220))
+		}
+		title := fmt.Sprintf("Suspicious Windows shortcut (.lnk) payload: %s on %s", safeLNK, orDash(g.host))
+		desc := fmt.Sprintf(
+			"Windows shortcut %q on host %s targets %q and matched malicious shortcut indicator(s): %s.%s "+
+				"Weaponized .lnk shortcuts masquerading as documents or invoking LOLBins/script interpreters are a common initial-access and execution-lure mechanism. "+
+				"Note: .lnk metadata records shortcut configuration and target file timestamps, not proof of execution; corroborate with EVTX 4688, Sysmon, Prefetch, and UserAssist.",
+			safeLNK, orDash(g.host), safeTarget, strings.Join(sortedKeys(g.reasons), "; "), argsNote)
+		out = append(out, newFinding(k.caseID, r.ID(), title, model.SeverityHigh, conf, desc, []string{"T1204.002"}, capEvents(g.events)))
+	}
+	sortExtFindings(out)
+	return out
+}
+
 func init() {
 	ruleDocs["offensive-tool-execution"] = RuleDoc{
 		Title:          "Known offensive security or credential-theft tool execution observed",
-		Detects:        "Execution or presence artifacts (ProcessCreate, Prefetch, Shimcache, Amcache, UserAssist, BAM/DAM) whose executable basename matches well-known offensive or Active Directory attack utilities (such as Rubeus, Mimikatz, SharpHound, BloodHound, Certify, Seatbelt, Whisker, Nanodump, Chisel, Ligolo, Kerbrute, Inveigh, WinPEAS, PowerView, or ProcDump targeting LSASS) on clean token boundaries.",
+		Detects:        "Execution or presence artifacts (ProcessCreate, Prefetch, Shimcache, Amcache, UserAssist, BAM/DAM, Windows LNK shortcuts, and Jump Lists) whose executable basename matches well-known offensive or Active Directory attack utilities (such as Rubeus, Mimikatz, SharpHound, BloodHound, Certify, Certipy, SharpGPOAbuse, PrintSpoofer, GodPotato/SweetPotato/JuicyPotato/RoguePotato/EfsPotato, SeManageVolumeExploit, CredentialsFileView, SecretsDump, PyPyKatz, Seatbelt, SharpUp, ADExplorer, Whisker, Nanodump, LaZagne, PsExec/PsExeSvc, Chisel, Ligolo, Advanced_IP_Scanner, NetScan, Kerbrute, Inveigh, WinPEAS, PowerView, or ProcDump targeting LSASS) on clean token boundaries.",
 		BaseSeverity:   model.SeverityHigh,
 		MaxSeverity:    model.SeverityHigh,
 		BaseConfidence: model.ConfidenceMedium,
 		MaxConfidence:  model.ConfidenceHigh,
 		Escalates: []string{
-			"Tool observed in an execution artifact (ProcessCreate, Prefetch, BAM/DAM, or UserAssist) rather than only presence metadata (Shimcache/Amcache) (confidence to high)",
+			"Tool observed in an execution artifact (ProcessCreate, Prefetch, BAM/DAM, or UserAssist) rather than only presence/reference metadata (Shimcache, Amcache, LNK, or Jump List) (confidence to high)",
 		},
-		Basis:      "Known offensive credential-theft and AD enumeration binaries rarely appear on production endpoints outside intrusion activity or authorized security testing; clean token-boundary matching and LSASS command-line gating for dual-use ProcDump limit false positives.",
+		Basis:      "Known offensive credential-theft, privilege-escalation, and AD attack binaries rarely appear on production endpoints outside intrusion activity or authorized security testing; clean token-boundary matching, document-extension filtering, and LSASS command-line gating for dual-use ProcDump limit false positives even when EVTX logs have been cleared.",
 		Techniques: []string{"T1003", "T1558.003", "T1087.002"},
 	}
 
@@ -1557,5 +2803,89 @@ func init() {
 		},
 		Basis:      "Bare PowerShell launches from Win+R can be routine administrative work and stay medium/low; URLs, downloaders, mshta, or scripted PowerShell commands typed into the Run dialog strongly indicate ClickFix / Fake CAPTCHA social-engineering compromise.",
 		Techniques: []string{"T1204.002", "T1059"},
+	}
+
+	ruleDocs["uac-bypass-registry"] = RuleDoc{
+		Title:          "UAC auto-elevation bypass registry hijack detected",
+		Detects:        "Per-user Software\\Classes hijack keys (ms-settings, mscfile, exefile, Folder, or AppX82a6gwre4fdg3bt635tn5ctqjf8msdd2 Shell\\Open\\command and DelegateExecute) in registry hives, RECmd exports, or Sysmon 12/13 events.",
+		BaseSeverity:   model.SeverityHigh,
+		MaxSeverity:    model.SeverityHigh,
+		BaseConfidence: model.ConfidenceMedium,
+		MaxConfidence:  model.ConfidenceHigh,
+		Escalates: []string{
+			"Hijack key carries explicit command value data or was captured in real-time Sysmon Event 12/13 telemetry (confidence to high)",
+		},
+		Basis:      "Per-user Software\\Classes handler overrides for fodhelper, eventvwr, sdclt, and wsreset have no legitimate everyday purpose and directly indicate UAC auto-elevation bypass attempts; machine-wide HKLM\\SOFTWARE\\Classes OS defaults are excluded.",
+		Techniques: []string{"T1548.002"},
+	}
+
+	ruleDocs["adcs-certificate-abuse"] = RuleDoc{
+		Title:          "Active Directory Certificate Services (ADCS) abuse indicator (ESC1/ESC4/ESC8)",
+		Detects:        "ADCS template/security updates (Events 4899/4900 or Directory Service 5136 modifying pKICertificateTemplate / msPKI-Certificate-Name-Flag / pKIExtendedKeyUsage / nTSecurityDescriptor), certificate requests/issuance (Events 4886/4887) with explicit SAN/UPN overrides or targeting Administrator/DC identities, or web requests to /certsrv/certfnsh.asp or /certsrv/certnew.cer.",
+		BaseSeverity:   model.SeverityHigh,
+		MaxSeverity:    model.SeverityHigh,
+		BaseConfidence: model.ConfidenceMedium,
+		MaxConfidence:  model.ConfidenceHigh,
+		Escalates: []string{
+			"Certificate was issued (4887), template configuration/ACL was modified (4899/4900/5136), or ADCS Web Enrollment returned a 2xx HTTP response (confidence to high)",
+		},
+		Basis:      "Template misconfiguration tampering, enrollee-supplied SAN overrides targeting privileged accounts, and ADCS Web Enrollment relay requests are high-signal indicators of ADCS privilege escalation.",
+		Techniques: []string{"T1649"},
+	}
+
+	ruleDocs["dcsync-replication-abuse"] = RuleDoc{
+		Title:          "DCSync Active Directory directory replication abuse",
+		Detects:        "Security Event 4662 accessing DS-Replication-Get-Changes (1131f6aa-9c07-11d1-f79f-00c04fc2dcd2) or DS-Replication-Get-Changes-All (1131f6ad-9c07-11d1-f79f-00c04fc2dcd2) by a non-SYSTEM, non-service, non-machine principal, or by a machine account accompanied by a Security 4742 computer-account modification by ANONYMOUS LOGON.",
+		BaseSeverity:   model.SeverityHigh,
+		MaxSeverity:    model.SeverityHigh,
+		BaseConfidence: model.ConfidenceMedium,
+		MaxConfidence:  model.ConfidenceHigh,
+		Escalates: []string{
+			"DS-Replication-Get-Changes-All requested or machine-account replication corroborated by ANONYMOUS LOGON 4742 (confidence to high)",
+		},
+		Basis:      "Active Directory replication extended rights are normally exercised only by Domain Controllers and SYSTEM/service principals; non-DC principals or Zerologon-compromised machine accounts invoking replication strongly indicate DCSync credential extraction.",
+		Techniques: []string{"T1003.006"},
+	}
+
+	ruleDocs["zerologon-netlogon-abuse"] = RuleDoc{
+		Title:          "Zerologon (CVE-2020-1472) / vulnerable Netlogon secure channel abuse",
+		Detects:        "Security Event 4742 computer-account modification by ANONYMOUS LOGON, System NETLOGON Events 5827/5828/5829 (vulnerable Netlogon secure channel denied or allowed), or rapid bursts of >= 5 NETLOGON Event 5805 session-setup failures for the same account within 5 minutes.",
+		BaseSeverity:   model.SeverityHigh,
+		MaxSeverity:    model.SeverityHigh,
+		BaseConfidence: model.ConfidenceMedium,
+		MaxConfidence:  model.ConfidenceHigh,
+		Escalates: []string{
+			"ANONYMOUS LOGON modified a computer account (4742), a vulnerable Netlogon channel was allowed (5829), or 5805 burst reached >= 10 failures / paired with 4742 (confidence to high)",
+		},
+		Basis:      "Anonymous computer-account password changes and vulnerable Netlogon secure-channel telemetry are the direct Domain Controller signatures of CVE-2020-1472 (Zerologon).",
+		Techniques: []string{"T1068", "T1210"},
+	}
+
+	ruleDocs["bits-suspicious-download"] = RuleDoc{
+		Title:          "Suspicious BITS background file transfer",
+		Detects:        "BITS-Client Operational events (3/4/59/60) retrieving executable, script, DLL, or archive payloads, fetching from a raw IPv4 address, or connecting over a non-standard port outside routine Microsoft/Google/Mozilla/DigiCert update domains.",
+		BaseSeverity:   model.SeverityHigh,
+		MaxSeverity:    model.SeverityHigh,
+		BaseConfidence: model.ConfidenceMedium,
+		MaxConfidence:  model.ConfidenceHigh,
+		Escalates: []string{
+			"Transfer retrieves an executable/script payload or fetches directly from a raw IPv4 address (confidence to high)",
+		},
+		Basis:      "Exempting routine OS and browser update CDNs removes background noise while flagging BITS transfers used to stage malware payloads.",
+		Techniques: []string{"T1197", "T1105"},
+	}
+
+	ruleDocs["suspicious-lnk-execution"] = RuleDoc{
+		Title:          "Suspicious Windows shortcut (.lnk) masquerading or LOLBin execution",
+		Detects:        "Windows .lnk shortcut artifacts exhibiting double-extension document masquerading (such as .pdf.lnk or .docx.lnk pointing to an executable/LOLBin) or invoking ssh PermitLocalCommand/ProxyCommand, obfuscated/hidden/download PowerShell, mshta, wscript, cscript, rundll32, regsvr32, certutil, bitsadmin, msiexec with HTTP/HTTPS, forfiles, conhost --headless, or cmd.exe /c targeting scripts, URLs, or staging directories.",
+		BaseSeverity:   model.SeverityHigh,
+		MaxSeverity:    model.SeverityHigh,
+		BaseConfidence: model.ConfidenceMedium,
+		MaxConfidence:  model.ConfidenceHigh,
+		Escalates: []string{
+			"Shortcut invokes a LOLBin/script payload or pairs a decoy double extension with a recorded target or arguments (confidence to high)",
+		},
+		Basis:      "Ordinary Start Menu, desktop, and Windows Recent document shortcuts are excluded; weaponized .lnk files masquerading as documents or invoking LOLBins strongly indicate phishing/initial-access execution lures.",
+		Techniques: []string{"T1204.002"},
 	}
 }

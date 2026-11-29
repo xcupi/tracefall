@@ -310,9 +310,10 @@ func TestBITSClientMappings(t *testing.T) {
 			},
 			action: "bits_transfer_started",
 			extra: map[string]string{
-				"transfer_id": "{BBBB-2222}",
-				"remote_url":  "https://files.example.test/stage.exe",
-				"local_path":  `C:\Users\Public\stage.exe`,
+				"bits_event_id": "59",
+				"transfer_id":   "{BBBB-2222}",
+				"remote_url":    "https://files.example.test/stage.exe",
+				"local_path":    `C:\Users\Public\stage.exe`,
 			},
 		},
 		{
@@ -459,6 +460,43 @@ func TestDirectoryServiceAndKerberosMappings(t *testing.T) {
 				"action":        "directory_service_object_accessed",
 			},
 		)
+	})
+
+	t.Run("Security 4662 drops benign routine access and keeps sensitive object classes", func(t *testing.T) {
+		noisy := model.Event{EventID: 4662, Extra: map[string]string{}}
+		if winevent.Normalize(&noisy, winevent.Input{
+			Channel:  "Security",
+			Provider: securityProvider,
+			EventID:  4662,
+			Data: map[string]string{
+				"SubjectUserName": "svc_monitor",
+				"ObjectServer":    "DS",
+				"ObjectType":      "user",
+				"ObjectName":      "CN=alice,CN=Users,DC=corp,DC=local",
+				"AccessMask":      "0x10",
+				"Properties":      "{bf9679c0-0de6-11d0-a285-00aa003049e2}",
+			},
+		}) {
+			t.Fatalf("routine non-sensitive 4662 should be dropped, got %+v", noisy)
+		}
+
+		for _, cls := range []string{"domainDNS", "pKICertificateTemplate", "groupPolicyContainer"} {
+			ev := model.Event{EventID: 4662, Extra: map[string]string{}}
+			if !winevent.Normalize(&ev, winevent.Input{
+				Channel:  "Security",
+				Provider: securityProvider,
+				EventID:  4662,
+				Data: map[string]string{
+					"SubjectUserName": "admin",
+					"ObjectServer":    "DS",
+					"ObjectType":      cls,
+					"ObjectName":      "CN=Target,DC=corp,DC=local",
+					"AccessMask":      "0x40000",
+				},
+			}) {
+				t.Errorf("4662 for sensitive class %q was dropped", cls)
+			}
+		}
 	})
 
 	t.Run("Security 5136 directory service modify", func(t *testing.T) {
