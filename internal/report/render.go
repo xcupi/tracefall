@@ -418,10 +418,10 @@ const reportHTML = `{{define "observation"}}
 
 <h3>Appendix B &mdash; Detection rules that fired in this case</h3>
 {{range .Rules}}
-<h4>{{.Title}} <span class="mono">{{.ID}}</span> &mdash; fired {{.Fired}}&times;</h4>
+<h4>{{.Title}} <span class="mono">{{.ID}}</span>{{if eq .Source "custom"}} <span class="badge sev-none">custom</span>{{end}} &mdash; fired {{.Fired}}&times;</h4>
 <p class="small"><strong>Detects:</strong> {{.Detects}}</p>
 <p class="small"><strong>Basis:</strong> {{.Basis}}</p>
-<p class="small"><strong>Severity range:</strong> {{.Base}} to {{.Max}}{{if .TechList}} &middot; <strong>ATT&amp;CK:</strong> {{.TechList}}{{end}}</p>
+<p class="small"><strong>Severity range:</strong> {{.Base}} to {{.Max}}{{if .TechList}} &middot; <strong>ATT&amp;CK:</strong> {{.TechList}}{{end}}{{if .Source}} &middot; <strong>Source:</strong> {{.Source}}{{end}}</p>
 {{else}}
 <p>No rule fired.</p>
 {{end}}

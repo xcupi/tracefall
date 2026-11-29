@@ -312,7 +312,7 @@ func (s *Service) assembleReportData(in reportInputs) report.Data {
 	cited := map[string]bool{}
 	ruleFired := map[string]int{}
 	for i, f := range fs {
-		d.Findings = append(d.Findings, reportFinding(i+1, f, lookup, srcByID, in.statuses, notesByTarget))
+		d.Findings = append(d.Findings, reportFindingWithDocs(i+1, f, lookup, srcByID, in.statuses, notesByTarget, s.ruleDocFor))
 		ruleFired[f.RuleID]++
 		for _, id := range f.SupportingEvents {
 			cited[id] = true
@@ -355,7 +355,7 @@ func (s *Service) assembleReportData(in reportInputs) report.Data {
 		d.Timeline = reportTimeline(in.timeline, caseEvents, cited, srcByID)
 	}
 	d.Coverage = reportCoverage(in.sourceFiles)
-	d.Rules = reportRules(fs, ruleFired)
+	d.Rules = reportRulesWithCatalog(fs, ruleFired, s.ruleCatalog())
 
 	d.Summary = report.Summary{
 		Collections: in.summary.Collections, SourceFiles: in.summary.SourceFiles,
@@ -547,6 +547,11 @@ func reportAnalysis(c model.Case, sum Summary, runs []model.AnalysisRun) report.
 
 func reportFinding(n int, f model.Finding, lookup func(string) (model.Event, bool), srcByID map[string]model.SourceFile,
 	statuses map[string]model.AnalystStatus, notes map[string][]string) report.Finding {
+	return reportFindingWithDocs(n, f, lookup, srcByID, statuses, notes, detect.DocFor)
+}
+
+func reportFindingWithDocs(n int, f model.Finding, lookup func(string) (model.Event, bool), srcByID map[string]model.SourceFile,
+	statuses map[string]model.AnalystStatus, notes map[string][]string, docLookup func(string) (detect.RuleDoc, bool)) report.Finding {
 
 	supporting := make([]model.Event, 0, len(f.SupportingEvents))
 	for _, id := range f.SupportingEvents {
@@ -568,7 +573,7 @@ func reportFinding(n int, f model.Finding, lookup func(string) (model.Event, boo
 		out.Techniques = append(out.Techniques, report.Technique{ID: t.ID, Name: t.Name, Tactic: t.Tactic})
 	}
 
-	ex := explainFinding(f, supporting)
+	ex := explainFindingWithDocs(f, supporting, docLookup)
 	out.Escalated = ex.Escalated
 	if ex.Rule != nil && ex.Rule.Basis != "" {
 		out.Why = append(out.Why, "Rule basis: "+ex.Rule.Basis)
@@ -789,28 +794,7 @@ func reportCoverage(files []model.SourceFile) report.Coverage {
 }
 
 func reportRules(fs []model.Finding, fired map[string]int) []report.RuleInfo {
-	docs := map[string]detect.RuleDoc{}
-	for _, rd := range detect.Catalog() {
-		docs[rd.ID] = rd
-	}
-	ids := make([]string, 0, len(fired))
-	for id := range fired {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	out := make([]report.RuleInfo, 0, len(ids))
-	for _, id := range ids {
-		ri := report.RuleInfo{ID: id, Title: id, Fired: fired[id]}
-		if rd, ok := docs[id]; ok {
-			ri.Title, ri.Detects, ri.Basis = rd.Title, rd.Detects, rd.Basis
-			ri.Base, ri.Max = rd.BaseSeverity, rd.MaxSeverity
-			ri.TechList = strings.Join(rd.Techniques, ", ")
-		} else {
-			ri.Detects = "This build no longer defines this rule; the finding was produced by an earlier version."
-		}
-		out = append(out, ri)
-	}
-	return out
+	return reportRulesWithCatalog(fs, fired, detect.Catalog())
 }
 
 func reportAudit(audit []model.AuditEvent) ([]report.AuditEntry, int) {

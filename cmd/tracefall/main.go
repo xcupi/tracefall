@@ -29,6 +29,7 @@ import (
 	"tracefall/internal/api"
 	"tracefall/internal/casefiles"
 	"tracefall/internal/config"
+	"tracefall/internal/detect"
 	"tracefall/internal/memory"
 	"tracefall/internal/memscan"
 	"tracefall/internal/parsestaging"
@@ -157,6 +158,22 @@ func configureVolatilityFromEnv(svc *api.Service, getenv func(string) string, lo
 	return nil
 }
 
+// applyCustomRules loads and validates custom declarative detection rules from
+// rulesDir (when configured) and attaches them to svc. Any invalid rule file
+// returns an error so startup fails fast instead of silently dropping rules.
+func applyCustomRules(svc *api.Service, rulesDir string) (int, error) {
+	rulesDir = strings.TrimSpace(rulesDir)
+	if rulesDir == "" {
+		return 0, nil
+	}
+	rules, err := detect.LoadCustomRulesDir(rulesDir)
+	if err != nil {
+		return 0, err
+	}
+	svc.SetCustomRules(rules)
+	return len(rules), nil
+}
+
 func main() {
 	// Offline subcommand: checking a report bundle needs no database,
 	// no server and no configuration, so it runs before any of them.
@@ -213,6 +230,12 @@ func main() {
 	defer staging.Close()
 	files := casefiles.NewStore(cfg.DataDir)
 	svc := newServerService(db, files, os.Getenv)
+	if n, err := applyCustomRules(svc, cfg.RulesDir); err != nil {
+		fmt.Fprintf(os.Stderr, "tracefall: failed to load custom rules: %v\n", err)
+		os.Exit(2)
+	} else if cfg.RulesDir != "" {
+		logger.Info("custom detection rules loaded", "rules_dir", cfg.RulesDir, "count", n)
+	}
 	if name := svc.NativeScannerName(); name != "" {
 		logger.Info("native memory scanner registered", "scanner", name)
 	} else {

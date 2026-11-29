@@ -293,6 +293,7 @@ type Attachment struct {
 type RuleInfo struct {
 	ID       string
 	Title    string
+	Source   string
 	Detects  string
 	Basis    string
 	Base     string

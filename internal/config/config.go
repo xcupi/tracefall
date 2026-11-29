@@ -61,6 +61,10 @@ type Config struct {
 	// client address. Without it, behind a proxy, every client looks like the
 	// proxy and the per-address login counter is switched off.
 	TrustedProxies []netip.Prefix
+	// RulesDir is an optional directory containing custom declarative detection
+	// rule files (.yaml, .yml, .json). Configured via --rules-dir or
+	// TRACEFALL_RULES_DIR.
+	RulesDir string
 }
 
 // TLSEnabled reports whether Tracefall terminates TLS itself.
@@ -195,6 +199,8 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 
 	trustedProxies := fs.String("trusted-proxies", envOr(getenv, "TRACEFALL_TRUSTED_PROXIES", ""),
 		"comma-separated IPs or CIDRs of reverse proxies whose X-Forwarded-For header is trusted for login throttling")
+	rulesDir := fs.String("rules-dir", envOr(getenv, "TRACEFALL_RULES_DIR", ""),
+		"directory containing custom declarative detection rule files (.yaml, .yml, .json)")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -205,6 +211,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		StatusReadIsolation: *statusIsolation,
 		AuthEnabled:         *authOn, SessionTTLMinutes: *sessionTTL, SecureCookies: *secureCookies,
 		TLSCert: *tlsCert, TLSKey: *tlsKey, InsecureHTTP: *insecureHTTP,
+		RulesDir: strings.TrimSpace(*rulesDir),
 	}
 	if cfg.TLSEnabled() {
 		cfg.SecureCookies = true // cookies must not ride a cleartext request

@@ -21,10 +21,18 @@ import "sort"
 // Nothing here changes what any rule assigns. Removing this file would
 // leave every finding's severity and confidence byte-for-byte identical.
 
+const (
+	// RuleSourceBuiltin identifies rules compiled into Tracefall.
+	RuleSourceBuiltin = "builtin"
+	// RuleSourceCustom identifies declarative rules loaded from an operator-supplied rule pack.
+	RuleSourceCustom = "custom"
+)
+
 // RuleDoc describes one detection rule's severity reasoning.
 type RuleDoc struct {
-	ID    string `json:"rule_id"`
-	Title string `json:"title"`
+	ID     string `json:"rule_id"`
+	Title  string `json:"title"`
+	Source string `json:"source,omitempty"`
 	// What the rule observes, in one sentence an investigator can read.
 	Detects string `json:"detects"`
 	// BaseSeverity/BaseConfidence are what the rule assigns when only its
@@ -602,6 +610,9 @@ func Catalog() []RuleDoc {
 	out := make([]RuleDoc, 0, len(ruleDocs))
 	for id, doc := range ruleDocs {
 		doc.ID = id
+		if doc.Source == "" {
+			doc.Source = RuleSourceBuiltin
+		}
 		out = append(out, doc)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -618,5 +629,8 @@ func DocFor(ruleID string) (RuleDoc, bool) {
 		return RuleDoc{}, false
 	}
 	doc.ID = ruleID
+	if doc.Source == "" {
+		doc.Source = RuleSourceBuiltin
+	}
 	return doc, true
 }
