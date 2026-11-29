@@ -1,0 +1,33 @@
+{
+  "id": "redacted-id",
+  "case_id": "redacted-case_id",
+  "timestamp": "2026-01-02T03:04:05.1105317Z",
+  "host": "HOST-REDACTED",
+  "event_type": "registry_persistence",
+  "process_name": "msmpeng.exe",
+  "file_path": "\"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.26060.3008-0\\MsMpEng.exe\"",
+  "registry_path": "HKLM\\SYSTEM\\ControlSet002\\Services\\WinDefend\\ImagePath",
+  "artifact_type": "registry_hive",
+  "collection_id": "redacted-collection_id",
+  "source_file_id": "redacted-source_file_id",
+  "source_reference": "key:HKLM\\SYSTEM\\ControlSet002\\Services\\WinDefend\\ImagePath",
+  "parser": "registry@1",
+  "confidence": 1,
+  "raw_evidence_id": "redacted-raw_evidence_id",
+  "dedup_hash": "redacted-dedup_hash",
+  "extra": {
+    "control_set": "ControlSet001",
+    "control_set_basis": "SYSTEM\\Select\\Current",
+    "control_set_status": "selected",
+    "hive_recovery": "the primary file finished sequence 2861355 and had begun 2861356, but the earliest usable log (SYSTEM.LOG2) starts at 3028867: transactions 2861356 to 3028866 are in no log given, so nothing was applied and the registry changes of that period are missing",
+    "hive_state": "not_recoverable",
+    "registry_hive": "SYSTEM",
+    "registry_hive_type": "SYSTEM",
+    "registry_key": "HKLM\\SYSTEM\\ControlSet002\\Services\\WinDefend",
+    "registry_last_write": "2026-01-02T03:04:05Z",
+    "registry_persistence_type": "service_image_path",
+    "registry_value_data": "\"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.26060.3008-0\\MsMpEng.exe\"",
+    "registry_value_name": "ImagePath",
+    "registry_value_type": "REG_EXPAND_SZ"
+  }
+}

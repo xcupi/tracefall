@@ -4,7 +4,7 @@
 to exercise Tracefall's parsers, detection rules, and correlation engine.
 No real hostnames, usernames, IP addresses, or evidence of any kind are
 present anywhere in this directory tree. Hosts are named `WKSTN-SIM-*`,
-users are fictional (`jdoe`, `svc-sql`, `svc-backup`, `admin`), and IP
+users are fictional (`jdoe`, `svc-agent`, `svc-backup`, `admin`), and IP
 addresses use IANA-reserved documentation ranges (`203.0.113.0/24`,
 `10.0.0.0/8`).
 

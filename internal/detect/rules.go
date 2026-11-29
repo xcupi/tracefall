@@ -35,6 +35,32 @@ func All() []Rule {
 		networkAfterExecution{},
 		remoteLogonObserved{},
 		memoryProcessSignals{},
+		// Native memory events (scanner path). See memory_native_rules.go.
+		memoryIOCIndicator{},
+		memoryEncodedPowerShell{},
+		memoryDownloadCommand{},
+		memoryCarvedEVTX{},
+		memoryImageIncomplete{},
+		// High-value memory plugins (psxview, injection, ldrmodules,
+		// svcdiff, drivermodule, privileges, dlllist). See
+		// memory_artifact_rules.go.
+		memoryHiddenProcessPsXView{},
+		memoryInjectionSignals{},
+		memoryUnlinkedModule{},
+		memoryHiddenService{},
+		memoryDriverWithoutModule{},
+		memoryRiskyPrivilege{},
+		memoryUnusualDLLPath{},
+		// Memory novelty (labelled by internal/novelty). See
+		// memory_novelty_rules.go: the rules fire only on an explicit
+		// memory-only label, never on an unlabelled observation.
+		memoryOnlyProcess{},
+		memoryOnlyEVTXRecord{},
+		memoryOnlySocketBurst{},
+		memoryOnlyIndicator{},
+		memoryOnlyScheduledTask{},
+		memoryOnlyService{},
+		memoryOnlyAmcache{},
 		// Linux and server logs. See rules_hostlogs.go.
 		bruteForceSequence{},
 		webAttackIndicators{},
@@ -44,6 +70,7 @@ func All() []Rule {
 		// Packet captures. See rules_network.go.
 		rdpConnectionBurst{},
 		executableFromBareAddress{},
+		edrContainmentActivity{}, // responder activity; see rules_edr_containment.go
 	}, append(append(append(windowsServerRules(), sqlRules()...), containerRules()...), windowsToolRules()...)...)
 }
 
@@ -165,7 +192,7 @@ func (r newRegistryRunKey) Inputs() model.EventFilter {
 func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
 	var findings []model.Finding
 	for _, e := range byType(events, model.EventRegistryRunKey) {
-		suspicious := procclass.HasSuspiciousPath(e.FilePath)
+		suspicious, dataOnly := runKeyTargetSuspicious(e.FilePath)
 		severity, confidence := model.SeverityLow, model.ConfidenceLow
 		if suspicious {
 			severity, confidence = model.SeverityHigh, model.ConfidenceMedium
@@ -177,7 +204,9 @@ func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
 				"not a malware verdict; see correlated findings for corroborating execution evidence.",
 			orDash(e.Extra["value_name"]), orDash(e.FilePath), e.RegistryPath, e.Host, fmtTime(e.Timestamp))
 		if suspicious {
-			desc += " The target path is located in a user-writable/non-standard directory, which raises confidence."
+			desc += " The target runs code from a user-writable/non-standard directory, which raises confidence."
+		} else if dataOnly {
+			desc += " Its arguments name user-writable data files (not code); that alone does not raise confidence."
 		}
 		findings = append(findings, newFinding(e.CaseID, r.ID(), title, severity, confidence, desc,
 			[]string{"T1547.001"}, []model.Event{e}))
@@ -660,6 +689,15 @@ func (r suspiciousParentChildLineage) Evaluate(events []model.Event) []model.Fin
 			}
 			reason = "svchost.exe child with corroborating user-writable path or suspicious command indicators; lineage alone was not used"
 			severity, confidence = model.SeverityHigh, model.ConfidenceMedium
+			// ProgramData is a weak marker on its own: platform components
+			// (Defender among them) install there. With no command indicator
+			// and no other user-writable marker the event stays visible as a
+			// low lead instead of a high one. This is not a trust decision
+			// about the binary; its hash/signature were not checked.
+			if len(indicatorsIn(e.CommandLine)) == 0 && !strongUserWritablePath(e.ProcessPath) && !strongUserWritablePath(e.CommandLine) {
+				reason = "svchost.exe child whose only corroboration is a ProgramData path (also where platform components such as Defender install) with no command-line indicator; binary identity and signature not verified"
+				severity, confidence = model.SeverityLow, model.ConfidenceLow
+			}
 
 		default:
 			continue
@@ -741,6 +779,10 @@ func (r registryPersistenceExtended) Evaluate(events []model.Event) []model.Find
 			continue
 		}
 		mechanism, techniques := persistenceMechanism(e)
+		if isRegistrySnapshot(e) {
+			findings = append(findings, registrySnapshotFinding(r.ID(), e, mechanism, techniques))
+			continue
+		}
 		suspicious := procclass.HasSuspiciousPath(e.FilePath)
 		severity, confidence := model.SeverityMedium, model.ConfidenceLow
 		// Winlogon/IFEO hijacks are inherently more targeted than a Run

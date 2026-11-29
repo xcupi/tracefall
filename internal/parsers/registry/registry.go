@@ -238,6 +238,15 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	if walkErr != nil {
 		return parsers.ParseResult{}, fmt.Errorf("registry: walking hive: %w", walkErr)
 	}
+	// BAM/DAM activity records live in a SYSTEM hive. They are appended
+	// after the persistence walk so existing event order is unchanged,
+	// and before the control-set annotation below so each new event
+	// carries the same generic control-set provenance as every other
+	// event from this hive.
+	bam := p.bamActivityEvents(h, hiveType, host)
+	out.Events = append(out.Events, bam.Events...)
+	out.Raw = append(out.Raw, bam.Raw...)
+	bam.annotate(&out)
 	if hiveType == HiveSystem {
 		cs, reason := selectedControlSet(h)
 		for i := range out.Events {

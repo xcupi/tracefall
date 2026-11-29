@@ -36,3 +36,9 @@
 
 # Editor/agent run configuration; local only.
 /.claude/
+
+# Build output and interpreter caches. `go test -c` and running the Python
+# helper tests leave these beside the sources; they are never committed.
+*.test
+__pycache__/
+*.pyc

@@ -124,11 +124,22 @@ func (h *handlers) currentSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info := SessionInfo{AuthEnabled: true}
-	if n, err := h.svc.store.CountUsers(); err == nil && n == 0 {
+	svc := h.as(r)
+	n, err := svc.store.CountUsers()
+	if err != nil && statusReadRequest(r) {
+		writeStatusUnavailable(w)
+		return
+	}
+	if err == nil && n == 0 {
 		info.SetupRequired = true
 	}
 	if c, err := r.Cookie(sessionCookieName); err == nil {
-		if p, err := h.svc.ResolveSession(c.Value); err == nil {
+		p, err := svc.ResolveSession(c.Value)
+		if err != nil && statusReadRequest(r) && !errors.Is(err, ErrNotAuthenticated) {
+			writeStatusUnavailable(w)
+			return
+		}
+		if err == nil {
 			info.Authenticated = true
 			info.Username = p.Username
 			info.Role = p.Role

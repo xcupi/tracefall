@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,7 +52,8 @@ func TestMemory_AnImageInsideAFolderIsAnalysedAsItsOwnCollection(t *testing.T) {
 	}
 }
 
-func TestMemory_AFolderImageWithoutVolatilityIsDisclosedNotSilentlyDropped(t *testing.T) {
+func TestMemory_AFolderImageWithoutVolatilityIsRecordedAndSaysSo(t *testing.T) {
+	waitForMemoryScanGrace(t, 60*time.Second)
 	svc := newTestService(t) // no runner
 	c, _ := svc.CreateCase("nested no vol", "")
 	dir, name := nestedMemoryDir(t)
@@ -59,12 +61,14 @@ func TestMemory_AFolderImageWithoutVolatilityIsDisclosedNotSilentlyDropped(t *te
 	if err != nil {
 		t.Fatalf("the folder itself must still be catalogued: %v", err)
 	}
-	if len(res.RelatedCollections) != 1 || res.RelatedCollections[0].Status != "not_analyzed" ||
-		res.RelatedCollections[0].Path != name || res.RelatedCollections[0].Note == "" {
+	// A memory image inside a folder is still evidence when Volatility is
+	// absent: it gets its own collection and the note states the limit.
+	if len(res.RelatedCollections) != 1 || res.RelatedCollections[0].Status != "discovered" ||
+		res.RelatedCollections[0].Path != name || !strings.Contains(res.RelatedCollections[0].Note, "native analysis only") {
 		t.Fatalf("related = %+v", res.RelatedCollections)
 	}
-	if cols, _ := svc.store.ListCollections(c.ID); len(cols) != 1 {
-		t.Fatalf("case has %d collections, want only the folder", len(cols))
+	if cols, _ := svc.store.ListCollections(c.ID); len(cols) != 2 {
+		t.Fatalf("case has %d collections, want the folder and its memory image", len(cols))
 	}
 }
 

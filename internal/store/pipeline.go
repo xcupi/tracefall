@@ -77,7 +77,7 @@ func (s *Store) CreatePipelineJob(j model.PipelineJob) error {
 
 // GetPipelineJob returns one job.
 func (s *Store) GetPipelineJob(id string) (model.PipelineJob, error) {
-	j, err := scanJob(s.db.QueryRow(`SELECT `+jobCols+` FROM pipeline_jobs WHERE id = ?`, id))
+	j, err := scanJob(s.db.QueryRowContext(s.readContext(), `SELECT `+jobCols+` FROM pipeline_jobs WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.PipelineJob{}, ErrJobNotFound
 	}
@@ -86,7 +86,7 @@ func (s *Store) GetPipelineJob(id string) (model.PipelineJob, error) {
 
 // ListPipelineJobs returns a case's jobs, newest first.
 func (s *Store) ListPipelineJobs(caseID string) ([]model.PipelineJob, error) {
-	rows, err := s.db.Query(`SELECT `+jobCols+` FROM pipeline_jobs WHERE case_id = ? ORDER BY created_at DESC, id DESC`, caseID)
+	rows, err := s.db.QueryContext(s.readContext(), `SELECT `+jobCols+` FROM pipeline_jobs WHERE case_id = ? ORDER BY created_at DESC, id DESC`, caseID)
 	if err != nil {
 		return nil, err
 	}

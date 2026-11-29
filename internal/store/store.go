@@ -9,6 +9,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -57,6 +58,8 @@ type Store struct {
 
 	sourceTx            *sql.Tx // private source-transaction view only
 	db                  *sql.DB
+	statusReader        *sql.DB
+	statusContext       context.Context
 	reviewFingerprintMu sync.Mutex
 	reviewFingerprints  map[string]reviewFingerprintCache
 }
@@ -79,6 +82,10 @@ func withBusyTimeout(path string) string {
 // Open opens (creating if necessary) the SQLite database at path and
 // ensures the schema exists.
 func Open(path string) (*Store, error) {
+	return openStore(path)
+}
+
+func openStore(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", withBusyTimeout(path))
 	if err != nil {
 		return nil, fmt.Errorf("store: open: %w", err)
@@ -107,7 +114,13 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	var err error
+	if s.statusReader != nil {
+		err = s.statusReader.Close()
+	}
+	return errors.Join(err, s.db.Close())
+}
 
 const timeLayout = "2006-01-02T15:04:05.000000000Z"
 
@@ -255,7 +268,7 @@ func (s *Store) UpdateCaseMetadata(id string, u CaseMetadataUpdate) error {
 }
 
 func (s *Store) GetCase(id string) (model.Case, error) {
-	row := s.db.QueryRow(`SELECT `+caseCols+` FROM cases WHERE id = ?`, id)
+	row := s.db.QueryRowContext(s.readContext(), `SELECT `+caseCols+` FROM cases WHERE id = ?`, id)
 	return scanCase(row)
 }
 
@@ -536,7 +549,7 @@ func scanSourceFile(row interface{ Scan(...any) error }) (model.SourceFile, erro
 // ListSourceFiles returns every active (non-deleted) source file across
 // a case -- every collection, imported or merely discovered.
 func (s *Store) ListSourceFiles(caseID string) ([]model.SourceFile, error) {
-	rows, err := s.db.Query(`SELECT `+sourceFileCols+` FROM source_files WHERE case_id = ? AND deleted_at = '' ORDER BY path`, caseID)
+	rows, err := s.db.QueryContext(s.readContext(), `SELECT `+sourceFileCols+` FROM source_files WHERE case_id = ? AND deleted_at = '' ORDER BY path`, caseID)
 	if err != nil {
 		return nil, err
 	}

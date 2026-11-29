@@ -2,11 +2,14 @@ package api
 
 import (
 	"bufio"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strconv"
 
 	"tracefall/internal/ad1"
 	"tracefall/internal/archive"
@@ -83,6 +86,24 @@ func NewRouterWithAuth(svc *Service, logger *slog.Logger, maxUploadBytes int64, 
 	mux.HandleFunc("POST /api/cases/{id}/ingest", h.discoverEvidencePath)
 	mux.HandleFunc("POST /api/cases/{id}/evidence", h.discoverEvidenceUpload)
 	mux.HandleFunc("GET /api/cases/{id}/evidence", h.listCollections)
+	// Memory-only findings: what a memory image held that the imported disk
+	// evidence of the same host did not record. Read-only; the response is a
+	// comparison, never a rewrite of either side's events. The export is a
+	// memory-collection document only and is never attached to a disk report.
+	mux.HandleFunc("GET /api/cases/{id}/memory-novelty", h.memoryNovelty)
+	mux.HandleFunc("GET /api/cases/{id}/memory-novelty/export", h.memoryNoveltyExport)
+	// Read-only progress for memory-image coverage passes, including the
+	// plans whose collection row does not exist yet because the hash is
+	// still being computed. Never touches the database, never writes (see
+	// memory_progress.go).
+	mux.HandleFunc("GET /api/cases/{id}/memory-scans", h.memoryScansWithWatches)
+	// Durable memory-image watches: wait for a still-being-written image to
+	// finish, verify its expected hash, then run the existing ingest,
+	// import and analysis. See internal/api/memory_watch.go.
+	mux.HandleFunc("POST /api/cases/{id}/memory-watch", h.createMemoryWatch)
+	mux.HandleFunc("GET /api/cases/{id}/memory-watch", h.listMemoryWatches)
+	mux.HandleFunc("GET /api/cases/{id}/memory-watch/{watchID}", h.getMemoryWatch)
+	mux.HandleFunc("DELETE /api/cases/{id}/memory-watch/{watchID}", h.deleteMemoryWatch)
 	// What this build can and cannot parse. Case-independent, so the
 	// dashboard fetches it once and renders the registry rather than
 	// keeping its own copy of what is supported.
@@ -257,7 +278,11 @@ func NewRouterWithAuth(svc *Service, logger *slog.Logger, maxUploadBytes int64, 
 // shared h.svc carries no identity and would record every action as the
 // generic local operator.
 func (h *handlers) as(r *http.Request) *Service {
-	return h.svc.WithActor(principalFrom(r)).WithRequest(r.Context())
+	svc := h.svc.WithActor(principalFrom(r)).WithRequest(r.Context())
+	if isolated, _ := r.Context().Value(statusReadKey{}).(bool); isolated {
+		svc.store = h.svc.store.StatusReadView(r.Context())
+	}
+	return svc
 }
 
 type handlers struct {
@@ -522,14 +547,24 @@ func (h *handlers) deleteSourceFiles(w http.ResponseWriter, r *http.Request) {
 
 func (h *handlers) listCollections(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	collections, err := h.as(r).ListCollections(id)
+	svc := h.as(r)
+	// The card needs the memory analysis (coverage warning, mode, progress)
+	// on the list response itself; see Service.CollectionCards. Non-memory
+	// collections serialise exactly as before.
+	cards, err := svc.CollectionCards(id)
 	if h.fail(w, err) {
 		return
 	}
-	if collections == nil {
-		collections = []model.Collection{}
+	// A memory-image pass still hashing has no collection row yet. It is
+	// appended as a pending card (pending_scan) instead of inventing one;
+	// see memory_progress.go. Active memory watches are appended the same
+	// way (memory_watch), so the evidence listing shows them too.
+	cards = svc.attachPendingMemoryScans(id, cards)
+	out, err := svc.attachMemoryWatchCards(id, cards)
+	if h.fail(w, err) {
+		return
 	}
-	writeJSON(w, http.StatusOK, collections)
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *handlers) severityModel(w http.ResponseWriter, r *http.Request) {
@@ -702,18 +737,113 @@ func (h *handlers) analyzeCase(w http.ResponseWriter, r *http.Request) {
 
 // timeline returns the case's unified timeline across every collection,
 // or just one collection's events if ?collection=<id> is given.
+//
+// q and limit are answered here, not ignored: a filter that is silently
+// dropped shows the analyst the whole case while looking exactly like a
+// successful search. See timeline_query.go for the search domain and the
+// parameter contract. A request with neither parameter takes the original
+// path below, byte for byte.
 func (h *handlers) timeline(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	collectionID := r.URL.Query().Get("collection")
-	// Sent as it is read, so the server's memory does not depend on the size
-	// of the case or on how many people ask at once.
+	// ParseQuery, not URL.Query(): Query() silently drops a pair it cannot
+	// parse, which would turn ?q=%zz into an unfiltered request that looks
+	// like a search that matched the whole case.
+	rawQuery, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "malformed query string: "+err.Error())
+		return
+	}
+	spec, err := parseTimelineQuery(rawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	svc := h.as(r)
+	if spec.collectionID != "" {
+		// A collection id is a read handle only inside its own case. The
+		// store predicate is collection_id alone, so without this check a
+		// caller could name another case's collection and stream its
+		// evidence through their own case's URL.
+		c, lookupErr := svc.store.GetCollection(spec.collectionID)
+		switch {
+		case lookupErr == nil && c.CaseID != id:
+			writeError(w, http.StatusNotFound, "collection not found in this case")
+			return
+		case lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows):
+			h.fail(w, lookupErr)
+			return
+		}
+	}
+	if !spec.filters() {
+		h.streamTimeline(w, r, svc, id, spec.collectionID)
+		return
+	}
+	// Headers are written before the body, so the answer's shape (whether
+	// it is complete, and what q covered) is stated before the first event.
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Tracefall-Search-Domain", "serialized-event-fields")
+	w.Header().Set("X-Tracefall-Search-Fields", timelineSearchFields)
+	w.Header().Set("X-Tracefall-Raw-Evidence-Searched", "false")
+	if spec.limitSet {
+		// Truncation cannot be decided while streaming: the header must be
+		// sent before the first event, so the first `limit` matches are
+		// buffered (bounded by MaxTimelineLimit) and the scan stops as soon
+		// as one further match proves the answer is incomplete.
+		matches := make([]model.Event, 0, timelineBufferCapacity(spec.limit))
+		truncated := false
+		scanErr := svc.forEachTimelineMatch(r.Context(), id, spec.collectionID, spec, func(e model.Event) error {
+			if len(matches) < spec.limit {
+				matches = append(matches, e)
+				return nil
+			}
+			truncated = true
+			return errTimelineLimitReached
+		})
+		if scanErr != nil && !errors.Is(scanErr, errTimelineLimitReached) {
+			// Nothing has been written yet, so this can still be a clean
+			// 500 instead of a cut connection.
+			h.log.Error("timeline query failed", "case", id, "error", scanErr)
+			writeError(w, http.StatusInternalServerError, "timeline query failed")
+			return
+		}
+		w.Header().Set("X-Tracefall-Truncated", strconv.FormatBool(truncated))
+		w.WriteHeader(http.StatusOK)
+		if err := writeTimelineArray(w, func(emit func(model.Event) error) error {
+			for _, e := range matches {
+				if err := emit(e); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			h.log.Error("timeline query stream failed", "case", id, "error", err)
+			panic(http.ErrAbortHandler)
+		}
+		return
+	}
+	w.Header().Set("X-Tracefall-Truncated", "false")
+	w.WriteHeader(http.StatusOK)
+	if err := writeTimelineArray(w, func(emit func(model.Event) error) error {
+		return svc.forEachTimelineMatch(r.Context(), id, spec.collectionID, spec, emit)
+	}); err != nil {
+		// As in the unfiltered stream: a cut-short array that happens to
+		// parse must not be handed over as a complete answer.
+		h.log.Error("timeline query stream failed", "case", id, "error", err)
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// streamTimeline is the unfiltered endpoint as it always was: events are sent
+// as they are read, so the server's memory does not depend on the size of the
+// case or on how many people ask at once.
+func (h *handlers) streamTimeline(w http.ResponseWriter, r *http.Request, svc *Service, id, collectionID string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	bw := bufio.NewWriterSize(w, 64<<10)
 	bw.WriteByte('[')
 	enc := json.NewEncoder(bw)
 	first := true
-	err := h.as(r).ForEachTimelineEvent(id, collectionID, func(e model.Event) error {
+	err := svc.ForEachTimelineEvent(id, collectionID, func(e model.Event) error {
 		if !first {
 			bw.WriteByte(',')
 		}
@@ -731,6 +861,28 @@ func (h *handlers) timeline(w http.ResponseWriter, r *http.Request) {
 		h.log.Error("timeline stream failed", "case", id, "error", err)
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// writeTimelineArray writes the endpoint's JSON array with the same framing
+// the handler has always used: '[', json.Encoder per event, a comma between
+// events, ']'. each yields events and stops when it returns an error.
+func writeTimelineArray(w http.ResponseWriter, each func(func(model.Event) error) error) error {
+	bw := bufio.NewWriterSize(w, 64<<10)
+	bw.WriteByte('[')
+	enc := json.NewEncoder(bw)
+	first := true
+	err := each(func(e model.Event) error {
+		if !first {
+			bw.WriteByte(',')
+		}
+		first = false
+		return enc.Encode(e)
+	})
+	if err == nil {
+		bw.WriteByte(']')
+		err = bw.Flush()
+	}
+	return err
 }
 
 // eventsLookup returns the named events. The dashboard asks for the events its
@@ -793,7 +945,7 @@ func (h *handlers) attack(w http.ResponseWriter, r *http.Request) {
 func (h *handlers) sources(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sources, err := h.as(r).Sources(id)
-	if h.fail(w, err) {
+	if h.failStatus(w, r, err) {
 		return
 	}
 	if sources == nil {

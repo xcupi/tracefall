@@ -23,12 +23,12 @@ func TestReviewPrivacy_SourceStatusCannotCarryParserErrors(t *testing.T) {
 }
 
 func TestReviewPrivacy_URLCredentialsAndQueryNeverBecomeEvidenceContext(t *testing.T) {
-	in := ReviewInput{CaseID: "c", Events: []model.Event{{ID: "e", CaseID: "c", CommandLine: `curl "https://alice:UserInfoSecret@api.example.test/download?access_token=ShortSecret42&session_id=SessionSecret9#ResetSecret7"`}}}
+	in := ReviewInput{CaseID: "c", Events: []model.Event{{ID: "e", CaseID: "c", CommandLine: `curl "https://alice:UserCredSecret@api.example.test/download?access_token=ShortSecret42&session_id=SessionSecret9#ResetSecret7"`}}}
 	p, err := PrepareReview(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"UserInfoSecret", "ShortSecret42", "SessionSecret9", "ResetSecret7", "access_token=", "session_id="} {
+	for _, bad := range []string{"UserCredSecret", "ShortSecret42", "SessionSecret9", "ResetSecret7", "access_token=", "session_id="} {
 		if strings.Contains(p.User, bad) {
 			t.Errorf("URL credential/query/fragment reached packet: %s", bad)
 		}

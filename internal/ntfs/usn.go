@@ -310,6 +310,16 @@ func ParseUsnRecord(buf []byte, offset int64, lim Limits) (rec UsnRecord, size i
 type UsnScanOptions struct {
 	// Strict rejects undecodable nonzero regions instead of resynchronizing.
 	Strict bool
+	// EnableSparse opts into filesystem-verified allocated-range scanning.
+	// MaxFileBytes then bounds allocated data, not logical holes. Unsupported
+	// filesystems refuse oversized files; ordinary scans retain the logical bound.
+	EnableSparse bool
+	// SparseCoverage receives planned ranges and whether every range completed.
+	SparseCoverage func(UsnSparseCoverage)
+	// Allocation is an explicit, authoritative allocation map (for example the
+	// NTFS runlist recorded when Tracefall extracted the stream). When set it
+	// replaces the filesystem probe; it is validated against the opened file.
+	Allocation *UsnAllocation
 	// NonRecordRegion records unrecognized aligned bytes while preserving the
 	// legacy sparse/resynchronizing scan. Identifiable malformed records still fail.
 	NonRecordRegion func(offset int64, bytes int)
@@ -330,31 +340,50 @@ type UsnScanOptions struct {
 func ScanUsnJournal(path string, opts UsnScanOptions, fn func(UsnRecord) error) error {
 	lim := opts.Limits.withDefaults()
 
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if info.Size() > lim.MaxFileBytes {
-		return fmt.Errorf("%w: file is %d bytes", ErrLimitExceeded, info.Size())
-	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: USN source must be a regular file", ErrCorrupt)
+	}
+	if opts.Cancelled != nil && opts.Cancelled() {
+		return ErrCancelled
+	}
+	if opts.EnableSparse || opts.Allocation != nil {
+		return scanSparseUsn(f, info.Size(), opts, fn)
+	}
+	if info.Size() > lim.MaxFileBytes {
+		return fmt.Errorf("%w: file is %d bytes", ErrLimitExceeded, info.Size())
+	}
+	return scanUsnReader(io.NewSectionReader(f, 0, info.Size()), 0, opts, fn, &usnScanState{})
+}
 
+type usnScanState struct {
+	records       int
+	found, resync bool
+}
+
+func scanUsnReader(f io.Reader, baseOffset int64, opts UsnScanOptions, fn func(UsnRecord) error, state *usnScanState) error {
+	lim := opts.Limits.withDefaults()
 	const window = 1 << 20 // 1 MiB
 	buf := make([]byte, 0, window+usnMaxRecord)
 	chunk := make([]byte, window)
 
 	var (
-		fileOffset int64 // offset in the file of buf[0]
-		records    int
-		found      bool
+		fileOffset = baseOffset // logical offset of buf[0]
+		records    = state.records
+		found      = state.found
 		eof        bool
 	)
 	steps := 0
-	resync := false
+	resync := state.resync
+	defer func() { state.records, state.found, state.resync = records, found, resync }()
 	for {
 		if !eof && len(buf) < usnMaxRecord {
 			n, rerr := f.Read(chunk)
@@ -373,9 +402,6 @@ func ScanUsnJournal(path string, opts UsnScanOptions, fn func(UsnRecord) error) 
 		steps++
 		if opts.Cancelled != nil && (steps == 1 || steps%256 == 0) && opts.Cancelled() {
 			return ErrCancelled
-		}
-		if records >= lim.MaxRecords {
-			return fmt.Errorf("%w: more than %d USN records", ErrLimitExceeded, lim.MaxRecords)
 		}
 
 		// Once framing is lost, arbitrary words are not record headers merely
@@ -482,6 +508,9 @@ func ScanUsnJournal(path string, opts UsnScanOptions, fn func(UsnRecord) error) 
 					return atOffset(fileOffset, fmt.Errorf("%w: invalid UTF-16 at %d", ErrCorrupt, fileOffset))
 				}
 			}
+		}
+		if records >= lim.MaxRecords {
+			return atOffset(fileOffset, fmt.Errorf("%w: more than %d USN records", ErrLimitExceeded, lim.MaxRecords))
 		}
 		resync = false
 		found = true

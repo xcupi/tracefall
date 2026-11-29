@@ -64,6 +64,14 @@ func (r memoryProcessSignals) Evaluate(events []model.Event) []model.Finding {
 	processes := map[memoryProcessKey][]model.Event{}
 	observations := map[memoryProcessKey][]model.Event{}
 	snapshots := map[memoryProcessKey]model.Event{}
+	// listed reports, per acquisition, that the ACTIVE process list returned at
+	// least one process the parser could store. A plugin status of "pslist:ok"
+	// is not that fact: on the real image pslist ran and returned two rows with
+	// no name and no create time, the parser skipped both, and "pslist:ok" still
+	// said the plugin had run. Treating that as a readable list turned 55
+	// pool-scan-only processes into leads claiming they were absent from a list
+	// that had in fact never been read.
+	listed := map[memoryProcessKey]bool{}
 	var pivots []model.Event
 	for _, e := range events {
 		if e.ArtifactType != model.ArtifactMemoryAnalysis || e.CollectionID == "" {
@@ -81,6 +89,11 @@ func (r memoryProcessSignals) Evaluate(events []model.Event) []model.Finding {
 		switch e.EventType {
 		case model.EventProcessCreate:
 			processes[k] = append(processes[k], e)
+			if strings.Contains(e.Extra["memory_source"], "pslist") {
+				listedKey := k
+				listedKey.pid = 0
+				listed[listedKey] = true
+			}
 			if !e.Timestamp.IsZero() && e.Extra["exit_time"] == "" {
 				pivots = append(pivots, e)
 			}
@@ -113,7 +126,8 @@ func (r memoryProcessSignals) Evaluate(events []model.Event) []model.Finding {
 		snapshot := snapshots[sk]
 		plugins := "," + snapshot.Extra["plugins"] + ","
 		hidden := p.Extra["hidden_process"] == "true" && p.Extra["memory_source"] == "psscan" &&
-			strings.Contains(plugins, ",pslist:ok,") && strings.Contains(plugins, ",psscan:ok,") && !snapshot.Timestamp.Before(p.Timestamp)
+			strings.Contains(plugins, ",pslist:ok,") && strings.Contains(plugins, ",psscan:ok,") &&
+			listed[sk] && !snapshot.Timestamp.Before(p.Timestamp)
 		if !pe && !corroboratedRegion && !hidden && !(writable && len(sockets) > 0) {
 			continue
 		}

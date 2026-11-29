@@ -23,7 +23,7 @@ const maxLine = 1 << 20
 
 type Parser struct{ Audit bool }
 
-func New() *Parser      { return &Parser{} }
+// New is defined in native_stream.go (engine selection).
 func NewAudit() *Parser { return &Parser{Audit: true} }
 func (p Parser) Name() string {
 	if p.Audit {

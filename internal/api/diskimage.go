@@ -358,8 +358,12 @@ func classifyDiskFile(vol fsvol.Volume, f fsvol.File, registry []parsers.Artifac
 	e := diskEntry{Rel: rel, Size: f.Size}
 	// Name did not decide it. Only a non-empty unnamed stream can hold a
 	// hive or a log; directories and empty files cannot. Files in the
-	// skipped folders are not sniffed (see sniffSkipped).
-	if vol == nil || f.Size == 0 || sniffSkipped(rel) {
+	// skipped folders are not sniffed -- unless their own NAME is an
+	// artifact name a parser only accepts once the bytes agree (see
+	// nameNeedsConfirmation): the skip exists to keep installed
+	// applications from being mistaken for artifacts, and must not hide
+	// a file called ERRORLOG or SQLAGENT.OUT.
+	if vol == nil || f.Size == 0 || (sniffSkipped(rel) && !nameNeedsConfirmation(rel, registry)) {
 		return e, true
 	}
 	dr, err := vol.OpenStream(f.Record, "")
@@ -390,6 +394,25 @@ func sniffSkipped(rel string) bool {
 	low := strings.ToLower(rel)
 	for _, p := range sniffSkipPrefixes {
 		if strings.HasPrefix(low, strings.ToLower(p)) {
+			return true
+		}
+	}
+	return false
+}
+
+// nameNeedsConfirmation reports whether rel's NAME alone matches a parser
+// that only claims the file when its first bytes agree
+// (parsers.ContentConfirmer). Such a file is sniffed even inside a skipped
+// folder: the skip suppresses CONTENT-driven detection, not the confirmation
+// of a name that is itself an artifact name. SQL Server's ERRORLOG,
+// ERRORLOG.N, SQLAGENT.OUT and SQLAGENT.N always live under Program Files,
+// and skipping their confirmation left every one of them unsupported.
+func nameNeedsConfirmation(rel string, registry []parsers.ArtifactParser) bool {
+	for _, p := range registry {
+		if !p.Detect(rel) {
+			continue
+		}
+		if _, ok := p.(parsers.ContentConfirmer); ok {
 			return true
 		}
 	}
@@ -466,7 +489,8 @@ func (s *Service) catalogDiskImage(caseID string, collection model.Collection, s
 			// Confirm by content, as the other catalogs do, so a text file that
 			// merely carries a hive's name is not claimed. A file the classifier
 			// already sniffed keeps those bytes; a name-claimed file is read
-			// here; a skipped folder is not read at all.
+			// here; a skipped folder is not read unless the classifier
+			// sniffed a name that needs confirmation (nameNeedsConfirmation).
 			header := e.Sniff
 			if header == nil && e.Size > 0 && !sniffSkipped(e.Rel) {
 				if dr, err := ov.vol.OpenStream(f.Record, e.Stream); err == nil {
@@ -515,8 +539,8 @@ func (s *Service) catalogDiskImage(caseID string, collection model.Collection, s
 		}
 		vr.Deleted, vr.CorruptRecords = stats.Deleted, stats.CorruptCount
 		vr.NotCataloged = vr.FilesInUse - vr.Cataloged
-		if stats.CorruptCount > 0 {
-			rep.Notes = append(rep.Notes, fmt.Sprintf("partition %d: %d MFT record(s) are damaged and could not be read; files described only by them are missing", ov.part.Index, stats.CorruptCount))
+		if note := corruptRecordNote(ov.part.Index, stats); note != "" {
+			rep.Notes = append(rep.Notes, note)
 		}
 		rep.Volumes = append(rep.Volumes, vr)
 	}
@@ -600,6 +624,9 @@ type diskExtractor struct {
 	// companions is what became of each extracted hive's logs, by hive path.
 	companions map[string][]model.HiveCompanion
 	rows       map[string]model.SourceFile
+	// allocations is the allocation map of each sparse stream written by this
+	// extractor, by catalog path (see diskimage_sparse.go).
+	allocations map[string]*parsers.Allocation
 }
 
 // companionLog is one candidate transaction log found while indexing the image.
@@ -690,9 +717,14 @@ func (x *diskExtractor) extract(sf model.SourceFile) error {
 // writeFile copies one file's logical stream to its place under the
 // collection's evidence directory and returns the SHA-256 of what it wrote.
 func (x *diskExtractor) writeFile(relPath string, loc diskLocator) (string, error) {
+	delete(x.allocations, relPath) // a stale map must never outlive a rewrite
 	dr, err := loc.vol.OpenStream(loc.record, loc.stream)
 	if err != nil {
 		return "", err
+	}
+	ranges := dr.AllocatedRanges()
+	if err := checkAllocatedRanges(ranges, dr.Size()); err != nil {
+		return "", fmt.Errorf("%w: %q: %v", ntfsvol.ErrCorrupt, relPath, err)
 	}
 	root, err := filepath.Abs(x.svc.files.EvidenceDir(x.caseID, x.collectionID))
 	if err != nil {
@@ -721,7 +753,6 @@ func (x *diskExtractor) writeFile(relPath string, loc diskLocator) (string, erro
 	// sparse $UsnJrnl:$J does not become gigabytes of zeros on disk.
 	h := sha256.New()
 	buf := make([]byte, 1<<20)
-	ranges := dr.AllocatedRanges()
 	var pos int64
 	zeros := make([]byte, 1<<20)
 	hashZeros := func(n int64) {
@@ -764,6 +795,7 @@ func (x *diskExtractor) writeFile(relPath string, loc diskLocator) (string, erro
 	if err := out.Truncate(dr.Size()); err != nil {
 		return "", err
 	}
+	x.recordAllocation(relPath, loc, dr.Size(), ranges)
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 

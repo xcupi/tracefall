@@ -87,6 +87,12 @@ type ProvenanceSourceFile struct {
 	// dropping the link and implying it never existed.
 	Deleted   bool   `json:"deleted"`
 	DeletedAt string `json:"deleted_at,omitempty"`
+
+	// PartialStatement is the explicit sentence for a source whose final
+	// record was cut short, derived from parse_coverage.truncated_tail.
+	// Omitted when the source makes no tail claim, so the historical JSON
+	// for a complete source is byte-identical; empty never means "complete".
+	PartialStatement string `json:"partial_statement,omitempty"`
 }
 
 func provenanceSourceFile(sf model.SourceFile) ProvenanceSourceFile {
@@ -101,6 +107,9 @@ func provenanceSourceFile(sf model.SourceFile) ProvenanceSourceFile {
 		SHA256:           sf.SHA256,
 		ImportStatus:     sf.ImportStatus,
 		Deleted:          sf.DeletedAt != nil,
+	}
+	if sf.ParseCoverage != nil {
+		out.PartialStatement = sf.ParseCoverage.TailSummary()
 	}
 	if sf.ImportedAt != nil {
 		out.ImportedAt = sf.ImportedAt.UTC().Format("2006-01-02T15:04:05Z")
@@ -334,6 +343,13 @@ type CaseProvenance struct {
 	// LegacyFindingCount is how many current findings carry no run id.
 	// Reported rather than backfilled.
 	LegacyFindingCount int `json:"legacy_finding_count"`
+
+	// PartialSourceFileCount counts active source files whose parser made a
+	// truncated-tail claim. PartialSources states each claim in words,
+	// sorted by path. Both are omitted when no source makes a claim, so a
+	// complete case keeps the historical response bytes.
+	PartialSourceFileCount int             `json:"partial_source_file_count,omitempty"`
+	PartialSources         []PartialSource `json:"partial_sources,omitempty"`
 }
 
 // CaseProvenanceFor assembles the case-level view in a fixed number of
@@ -383,6 +399,8 @@ func (s *Service) CaseProvenanceFor(caseID string) (CaseProvenance, error) {
 		}
 		out.SourceFileCount++
 	}
+	out.PartialSources = partialSources(sourceFiles)
+	out.PartialSourceFileCount = len(out.PartialSources)
 	for _, f := range findings {
 		if f.AnalysisRunID == "" {
 			out.LegacyFindingCount++

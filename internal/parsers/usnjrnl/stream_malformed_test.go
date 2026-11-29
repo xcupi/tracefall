@@ -57,9 +57,13 @@ func TestStreamRejectsMalformedJournal(t *testing.T) {
 			if err := os.WriteFile(path, b, 0600); err != nil {
 				t.Fatal(err)
 			}
-			cov, err := usnjrnl.New().ParseStream(context.Background(), path, parsers.ParseContext{}, func(parsers.ParseResult) error { return nil })
-			if err == nil || cov.RecordsFailed == 0 {
-				t.Fatalf("malformed source accepted: %+v %v", cov, err)
+			for _, sparse := range []bool{false, true} {
+				p := usnjrnl.New()
+				p.EnableSparse = sparse
+				cov, err := p.ParseStream(context.Background(), path, parsers.ParseContext{}, func(parsers.ParseResult) error { return nil })
+				if err == nil || cov.RecordsFailed == 0 {
+					t.Fatalf("malformed source accepted sparse=%t: %+v %v", sparse, cov, err)
+				}
 			}
 		})
 	}

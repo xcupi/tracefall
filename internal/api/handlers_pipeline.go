@@ -34,6 +34,7 @@ type jobResponse struct {
 	CancelRequested bool            `json:"cancel_requested"`
 	CreatedBy       string          `json:"created_by"`
 	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"` // last durable checkpoint; not live in-transaction progress
 	StartedAt       *time.Time      `json:"started_at,omitempty"`
 	FinishedAt      *time.Time      `json:"finished_at,omitempty"`
 }
@@ -42,7 +43,7 @@ func toJobResponse(j model.PipelineJob) jobResponse {
 	r := jobResponse{
 		ID: j.ID, CaseID: j.CaseID, Kind: j.Kind, Status: j.Status, Stage: j.Stage, CollectionID: j.CollectionID,
 		Error: j.Error, Attempts: j.Attempts, CancelRequested: j.CancelRequested, CreatedBy: j.CreatedBy,
-		CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt,
+		CreatedAt: j.CreatedAt, UpdatedAt: j.UpdatedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt,
 	}
 	if json.Valid([]byte(j.Progress)) {
 		r.Progress = json.RawMessage(j.Progress)
@@ -118,7 +119,7 @@ func (h *handlers) enqueuePipelineJob(w http.ResponseWriter, r *http.Request) {
 
 func (h *handlers) listPipelineJobs(w http.ResponseWriter, r *http.Request) {
 	jobs, err := h.as(r).ListPipelineJobs(r.PathValue("id"))
-	if h.fail(w, err) {
+	if h.failStatus(w, r, err) {
 		return
 	}
 	out := make([]jobResponse, 0, len(jobs))
@@ -130,7 +131,7 @@ func (h *handlers) listPipelineJobs(w http.ResponseWriter, r *http.Request) {
 
 func (h *handlers) getPipelineJob(w http.ResponseWriter, r *http.Request) {
 	j, err := h.as(r).GetPipelineJob(r.PathValue("id"), r.PathValue("jobID"))
-	if h.fail(w, err) {
+	if h.failStatus(w, r, err) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toJobResponse(j))

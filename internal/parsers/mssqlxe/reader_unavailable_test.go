@@ -16,7 +16,7 @@ func TestBinary_UnconfiguredReaderIsAClassifiedError(t *testing.T) {
 	if err := os.WriteFile(f, []byte("XELF"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := New().ParseWithContext(f, parsers.ParseContext{})
+	_, err := NewXELite().ParseWithContext(f, parsers.ParseContext{})
 	if !errors.Is(err, ErrReaderUnavailable) {
 		t.Fatalf("err = %v, want ErrReaderUnavailable", err)
 	}

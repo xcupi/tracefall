@@ -64,7 +64,22 @@ func Normalize(ev *model.Event, in Input) bool {
 	if handled, mapped := normalizeMSSQLEvent(ev, in); handled {
 		return mapped
 	}
+	// RdpCoreTS shares numeric IDs with Eventlog (104) and Task Scheduler
+	// (100/102/107); its gate falls through for those when the provider is not
+	// RdpCoreTS, so it must run before those mappers.
+	if handled, mapped := normalizeRdpCoreTSEvent(ev, in); handled {
+		return mapped
+	}
 	if handled, mapped := normalizeServerEvent(ev, in); handled {
+		return mapped
+	}
+	if handled, mapped := normalizeRDPClientEvent(ev, in); handled {
+		return mapped
+	}
+	if handled, mapped := normalizeRCMAdminEvent(ev, in); handled {
+		return mapped
+	}
+	if handled, mapped := normalizePowerShellOperationalEvent(ev, in); handled {
 		return mapped
 	}
 	if handled, mapped := normalizeTaskPSEvent(ev, in); handled {
@@ -265,20 +280,25 @@ func Normalize(ev *model.Event, in Input) bool {
 	// which one it actually was.
 	case strings.Contains(channel, "powershell") && eventID == "4104":
 		ev.EventType = model.EventPowerShellScript
-		ev.CommandLine = firstNonEmpty(payload["ScriptBlockText"], in.Description)
+		ev.CommandLine = psRedactText(firstNonEmpty(payload["ScriptBlockText"], in.Description))
 		ev.FilePath = payload["Path"]
 		ev.ProcessName = "powershell.exe"
 		ev.Extra["log_type"] = "script_block"
 		ev.Extra["script_block_id"] = payload["ScriptBlockId"]
 		ev.Extra["message_number"] = payload["MessageNumber"]
+		setExtra(ev, "message_total", payload["MessageTotal"])
+		ev.Extra["evidence_meaning"] = "PowerShell recorded script-block text. The text is retained as evidence with secret-shaped values masked; it is not proof that any command in it ran or that a user typed it."
+		ev.Extra["limitations"] = "Script-block logging can record blocks that were compiled but never run, and a block split across records is not joined here: one source record stays one event, and only the explicit ScriptBlockId/MessageNumber/MessageTotal identify the parts. Redaction is best-effort, not a guarantee that no secret remains. The text is data and is never executed by Tracefall."
 		return true
 
 	case strings.Contains(channel, "powershell") && eventID == "4103":
 		ev.EventType = model.EventPowerShellScript
-		ev.CommandLine = firstNonEmpty(payload["Payload"], in.Description)
+		ev.CommandLine = psRedactText(firstNonEmpty(payload["Payload"], in.Description))
 		ev.ProcessName = "powershell.exe"
 		ev.Extra["log_type"] = "module_logging"
 		ev.Extra["context_info"] = truncateExtra(payload["ContextInfo"], 500)
+		ev.Extra["evidence_meaning"] = "PowerShell module logging recorded a command and its parameters as the module saw them."
+		ev.Extra["limitations"] = "Module logging is configuration-dependent and records the command as the module received it, not that it succeeded or who typed it. Secret-shaped values are masked best-effort; the text is data and is never executed by Tracefall."
 		return true
 
 	// System 7045 (Service Control Manager): a new service was installed

@@ -95,6 +95,22 @@ type ParseContext struct {
 	// hive, or nil when none was recorded. Parsers that read local-time
 	// values (registry shell items) convert them only when it is set.
 	TimeBasis *TimeBasis
+
+	// Allocation is the allocation map of the file at EvidencePath, recorded
+	// by Tracefall's own extractor from file-system metadata (the NTFS
+	// runlist) when it wrote the file; nil when unknown. It is never derived
+	// from evidence content. Parsers that use it must validate it against the
+	// file they open.
+	Allocation *Allocation
+}
+
+// Allocation lists the half-open [start,end) logical byte ranges of a file
+// that hold stored data; everything else is a hole that reads as zeros.
+// Source says which file-system structure the ranges were read from.
+type Allocation struct {
+	LogicalSize int64
+	Ranges      [][2]int64
+	Source      string
 }
 
 // BundleFile links a canonical repository role to its admitted stored path
@@ -102,10 +118,13 @@ type ParseContext struct {
 type BundleFile struct{ Role, Path, SourceFileID, SHA256 string }
 
 // TimeBasis is a host time zone as one fixed offset: UTC = local +
-// ActiveBiasMinutes. Source names the hive and value it came from, so a
-// converted value can say where its offset was read.
+// ActiveBiasMinutes. KeyName is the zone's Windows name when the hive
+// recorded one (e.g. "SE Asia Standard Time"); Source names the hive and
+// value it came from, so a converted value can say where its offset was
+// read.
 type TimeBasis struct {
 	ActiveBiasMinutes int
+	KeyName           string
 	Source            string
 }
 

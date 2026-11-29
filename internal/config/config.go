@@ -22,11 +22,15 @@ import (
 
 // Config is Tracefall's fully-resolved runtime configuration.
 type Config struct {
-	Host        string // listen host, e.g. "127.0.0.1" or "0.0.0.0"
-	Port        string
-	DBPath      string
-	DataDir     string // root directory for per-case uploaded/extracted evidence
-	MaxUploadMB int64  // maximum accepted upload size, in megabytes
+	Host   string // listen host, e.g. "127.0.0.1" or "0.0.0.0"
+	Port   string
+	DBPath string
+	// StatusReadIsolation opts into startup-only WAL + a bounded read-only
+	// status pool. Requires a plain absolute path on a supported local FS.
+	// Existing rollback-journal databases are refused, never converted.
+	StatusReadIsolation bool
+	DataDir             string // root directory for per-case uploaded/extracted evidence
+	MaxUploadMB         int64  // maximum accepted upload size, in megabytes
 
 	// AuthEnabled turns on session authentication (Phase 12).
 	//
@@ -159,6 +163,8 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		"host/IP to listen on. Use 0.0.0.0 to accept connections from other machines on the LAN.")
 	port := fs.String("port", envOr(getenv, "TRACEFALL_PORT", defaultPort), "port to listen on")
 	db := fs.String("db", envOr(getenv, "TRACEFALL_DB", defaultDB), "path to the SQLite database file")
+	statusIsolation := fs.Bool("status-read-isolation", envOrBool(getenv, "TRACEFALL_STATUS_READ_ISOLATION", false),
+		"opt into WAL/read-only status isolation at startup; requires absolute local DB path, new or already WAL (no live conversion)")
 	dataDir := fs.String("data-dir", envOr(getenv, "TRACEFALL_DATA_DIR", defaultDataDir),
 		"root directory for uploaded/extracted case evidence")
 	maxUploadMB := fs.Int64("max-upload-mb", envOrInt(getenv, "TRACEFALL_MAX_UPLOAD_MB", defaultMaxUploadMB),
@@ -184,7 +190,8 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 
 	cfg := Config{
 		Host: *host, Port: *port, DBPath: *db, DataDir: *dataDir, MaxUploadMB: *maxUploadMB,
-		AuthEnabled: *authOn, SessionTTLMinutes: *sessionTTL, SecureCookies: *secureCookies,
+		StatusReadIsolation: *statusIsolation,
+		AuthEnabled:         *authOn, SessionTTLMinutes: *sessionTTL, SecureCookies: *secureCookies,
 		TLSCert: *tlsCert, TLSKey: *tlsKey, InsecureHTTP: *insecureHTTP,
 	}
 	if cfg.TLSEnabled() {

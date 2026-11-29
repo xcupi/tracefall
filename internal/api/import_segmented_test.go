@@ -344,7 +344,10 @@ func TestSegmentedPathIsLimitedToVerifiedArtifacts(t *testing.T) {
 	svc.SetSegmentedImport(1, 100)
 	for _, p := range ingest.Registry() {
 		_, streaming := p.(parsers.StreamingParser)
-		want := streaming && p.ArtifactType() == model.ArtifactMSSQLLog
+		// Both SQL Server text logs are the same hostless streaming parser
+		// family; the SQLAGENT parity is TestSegmentedSQLAgentImportMatchesTheWholeFileImport.
+		verified := p.ArtifactType() == model.ArtifactMSSQLLog || p.ArtifactType() == model.ArtifactSQLAgentLog
+		want := streaming && verified
 		if got := svc.wantsSegmented(1<<40, p); got != want {
 			t.Errorf("wantsSegmented(%s/%s) = %v, want %v", p.Name(), p.ArtifactType(), got, want)
 		}

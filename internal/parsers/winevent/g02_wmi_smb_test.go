@@ -263,11 +263,11 @@ func TestSMBIdentity(t *testing.T) {
 	g02Distinct(t, smbIn(551, a), smbIn(1009, smb1009()))
 }
 
-// The SMB client IDs (31010 connect failure, 31002 outbound authentication
-// failure) have no real record layout available, so they stay unmapped rather
-// than guessed. Claiming the ID under the right provider must not map it.
-func TestSMBClient31010And31002AreDeferred(t *testing.T) {
-	for _, id := range []int{31010, 31002} {
+// The SMB client IDs 31001/31002/31010 are now mapped from verified real
+// layouts (see smbclient_events_test.go). A 31002 that records no ServerName
+// (its only target field) is still under-specified and stays unmapped.
+func TestSMBClient31002WithoutServerNameStaysUnmapped(t *testing.T) {
+	for _, id := range []int{31002} {
 		in := winevent.Input{Channel: "Microsoft-Windows-SmbClient/Security", Provider: "Microsoft-Windows-SMBClient", EventID: id,
 			Data: map[string]string{"Reason": "12", "Status": "3221225506", "ShareNameLength": "10", "ShareName": `\\host01\share`}}
 		if e, ok := g02Direct(in); ok || e.EventType != "" {

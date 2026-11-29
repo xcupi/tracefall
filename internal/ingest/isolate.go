@@ -78,6 +78,13 @@ func (e *ClassifiedError) Error() string {
 // nothing about the evidence being damaged.
 type ProcessFailure struct {
 	Reason string
+	// ResultBound is set only when the failure is the runner's OWN output
+	// bound: the parser produced more bytes in one run than that run may
+	// return. It is a property of the run -- not of the evidence, and not of
+	// the parser's correctness -- so it is the one process failure a caller
+	// may answer by reading the same source again in bounded batches rather
+	// than reporting the file as failed.
+	ResultBound bool
 }
 
 func (e *ProcessFailure) Error() string { return "parser process failed: " + e.Reason }
@@ -220,7 +227,7 @@ func (s Subprocess) Run(p parsers.ArtifactParser, root, abs string, pctx parsers
 
 	switch {
 	case overflow:
-		return parsers.ParseResult{}, &ProcessFailure{Reason: fmt.Sprintf("the result is larger than %d bytes", max)}
+		return parsers.ParseResult{}, &ProcessFailure{Reason: fmt.Sprintf("the result is larger than %d bytes", max), ResultBound: true}
 	case ctx.Err() == context.DeadlineExceeded:
 		return parsers.ParseResult{}, &ProcessFailure{Reason: fmt.Sprintf("it ran past the %s time limit and was stopped", s.timeout())}
 	case decErr != nil:

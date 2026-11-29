@@ -875,6 +875,8 @@ const ARTIFACT_TYPE_LABELS = {
   mssql_error_log: "SQL Server ERRORLOG",
   sql_agent_log: "SQL Server Agent text log",
   sql_instance_configuration: "SQL Server instance configuration",
+  sql_trace_file: "SQL Server default trace",
+  sql_msdb_database: "SQL Server msdb database",
   windows_event_log: "Windows Event Log (EVTX)",
   prefetch: "Prefetch",
   registry_run_key: "Registry (RECmd export)",
@@ -958,6 +960,29 @@ function artifactLabel(t) {
 // the data model, never an invented relationship -- see this phase's
 // "no fabricated confidence" rule.
 
+// EVENT_TYPE_LABELS names the native memory event types for display.
+//
+// Every other event type keeps showing the model's own vocabulary in the
+// Type column: those words are already forensic terms (logon_failure,
+// process_create), and humanizing them here would rename evidence the
+// analyst matches against the data model. The native memory types are
+// different -- "memory_string_indicator" says nothing a reader can use,
+// and the distinction that matters (a string was present in memory, not
+// that a program ran) has to survive into the label.
+//
+// The fallback is the raw type, never a guess.
+const EVENT_TYPE_LABELS = {
+  memory_image_coverage: "Memory image coverage",
+  memory_string_indicator: "String indicator in memory",
+  memory_command_fragment: "Command fragment in memory",
+  memory_evtx_record: "Carved event log record",
+  memory_pe_header: "PE header in memory",
+};
+
+function eventTypeLabel(t) {
+  return EVENT_TYPE_LABELS[t] || t;
+}
+
 // EVENT_CATEGORIES buckets internal/model's EventType constants into the
 // coarse forensic categories the timeline/filters distinguish -- see
 // Phase's "Unified Forensic Timeline" requirement. Deliberately a fixed,
@@ -972,6 +997,44 @@ const EVENT_CATEGORIES = {
   sql_login_success: "authentication",
   sql_agent_message: "other",
   sql_instance_configuration: "other",
+  // SQL Server default-trace event classes (model/sqltrace.go). A login is
+  // authentication, whatever its outcome. Principal and permission changes
+  // are account/authorization state, never a logon. The engine's lifecycle,
+  // DDL, error-log, audit and trace-configuration records change the service
+  // or its schema, so they sit with service configuration rather than
+  // execution on the host. A trace class the parser could not interpret
+  // stays explicitly "other".
+  sql_trace_login: "authentication",
+  sql_trace_login_failed: "authentication",
+  sql_trace_logout: "authentication",
+  sql_trace_server_start_stop: "system",
+  sql_trace_error_log: "system",
+  sql_trace_object_created: "system",
+  sql_trace_object_deleted: "system",
+  sql_trace_object_altered: "system",
+  sql_trace_principal_change: "account",
+  sql_trace_permission_change: "account",
+  sql_trace_audit_change: "system",
+  sql_trace_alter_trace: "system",
+  sql_trace_event: "other",
+  // SQL Server msdb (model/msdb.go). A job definition, its steps, schedules,
+  // target server and proxy are configuration that can persist execution, so
+  // they are "persistence" -- not execution. A recorded run outcome is "other":
+  // the Agent's history says what it logged, not what the command did. Backup
+  // and media rows are operational records; the database row is the file's own
+  // identity.
+  sql_msdb_job_definition: "persistence",
+  sql_msdb_job_step: "persistence",
+  sql_msdb_job_run: "other",
+  sql_msdb_job_schedule: "persistence",
+  sql_msdb_schedule: "persistence",
+  sql_msdb_job_target: "persistence",
+  sql_msdb_operator: "other",
+  sql_msdb_proxy: "persistence",
+  sql_msdb_ssis_package: "persistence",
+  sql_msdb_backup: "other",
+  sql_msdb_backup_media: "other",
+  sql_msdb_database: "system",
   logon_success: "authentication",
   logon_failure: "authentication",
   process_create: "execution",
@@ -980,6 +1043,10 @@ const EVENT_CATEGORIES = {
   registry_run_key_set: "persistence",
   scheduled_task_created: "persistence",
   network_connection: "network",
+  // An RDP client record is a connection attempt or a disconnect observed
+  // BY THE CLIENT -- network activity, never authentication or connectivity
+  // success (see model.EventRDPClientActivity).
+  rdp_client_activity: "network",
   crypto_url_retrieval: "network",
   defender_command: "execution",
   antimalware_detection: "other",
@@ -1051,6 +1118,11 @@ const EVENT_CATEGORIES = {
   // scanning the Category column nothing at all.
   userassist_activity: "execution",
   amcache_application: "execution",
+  // BAM/DAM record an application path's last-execution time. Like
+  // UserAssist and Amcache that is recorded application activity -- not a
+  // process-creation record (see model/bam.go), and not a persistence claim.
+  bam_activity: "execution",
+  dam_activity: "execution",
   // An account record is not activity of any kind -- see
   // model.EventSAMLocalAccount. Its own category so it can never be
   // read off the timeline as a logon or an execution.
@@ -1132,6 +1204,18 @@ const EVENT_CATEGORIES = {
   file_object_in_memory: "filesystem",
   file_content_from_memory: "filesystem",
   memory_snapshot: "other",
+  // Native memory events recovered by the scanner. Every one is filed
+  // under "other" on purpose: a string, a command fragment, a PE header
+  // or a carved record is what was present in memory at acquisition, not
+  // an observed execution or connection. A coverage warning is a limit of
+  // the acquisition, not host activity. None of them may inherit the
+  // "execution" or "network" category just because its content looks like
+  // a command or an address.
+  memory_image_coverage: "other",
+  memory_string_indicator: "other",
+  memory_command_fragment: "other",
+  memory_evtx_record: "other",
+  memory_pe_header: "other",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
@@ -1332,6 +1416,32 @@ function buildInvestigationSummary(caseObj, summary, findings, attackTechniques)
 
 function categoryBadge(cat) {
   return `<span class="badge status category-${esc(cat)}">${esc(EVENT_CATEGORY_LABELS[cat] || cat)}</span>`;
+}
+
+// memoryProvenanceBadges marks how an event left a memory image.
+//
+// "from memory" is the native scanner's mark: the event was emitted from
+// raw image bytes, not parsed from a file on disk. "carved" is narrower:
+// the record was recovered whole from memory instead of read from its own
+// log file. Both are provenance, and the tooltip has to stop either from
+// being read as a verdict -- a string in memory does not show that it was
+// used, and a carved record does not show how it got there.
+function memoryProvenanceBadges(e) {
+  const x = (e && e.extra) || {};
+  const badges = [];
+  if (x.native_scanner) {
+    badges.push(
+      `<span class="badge conf memory-badge" title="Recovered by the native memory scanner (${esc(
+        x.native_scanner
+      )}): present in memory at acquisition, not evidence of execution or of a connection.">from memory</span>`
+    );
+  }
+  if (x.carved_from_memory === "true") {
+    badges.push(
+      `<span class="badge conf carved-badge" title="Carved from memory bytes rather than read from a log file. The record's own fields are preserved; the carve does not show when or how it was written.">carved</span>`
+    );
+  }
+  return badges.length ? " " + badges.join(" ") : "";
 }
 
 // FILTER_UNKNOWN is the option value standing in for "this record has no
@@ -4981,6 +5091,7 @@ function renderOverviewTab(content, caseId) {
           <div id="ingest-progress"></div>
         </details>
       </div>
+      <div id="memory-watch-list"></div>
       <div id="collections-list">${renderCollectionsList(caseId, collections)}</div>
     </div>
 
@@ -4990,6 +5101,9 @@ function renderOverviewTab(content, caseId) {
   wireEvidenceHeader(caseId);
   wireAnalysisAction(caseId);
   wireCollectionIntegrity(caseId, document.getElementById("collections-list"));
+  wireMemoryNovelty(caseId, document.getElementById("collections-list"));
+  wirePendingScanRefresh(caseId, document.getElementById("collections-list"));
+  wireMemoryWatch(caseId, document.getElementById("memory-watch-list"));
   renderNotesSection(document.getElementById("case-notes"), caseId, "case", caseId);
   renderTagsSection(document.getElementById("case-tags"), caseId, "case", caseId);
 }
@@ -5279,6 +5393,353 @@ function wirePager(prefix, container, onChange) {
 // holding no evidence, rather than assuming evidence was lost.
 const FAILED_COLLECTION_NOTE = `<p class="collection-failed-note small">This collection was left behind by a discovery that never finished cataloging. It contains no evidence and cannot be imported or analyzed. Add the evidence again to create a new collection; this one can be ignored.</p>`;
 
+// collectionCoverageWarning returns the coverage warning recorded for a
+// memory-image collection, or "".
+//
+// A memory image can be truncated, mostly zero-filled, or hold data only
+// in its first region; the acquisition is still evidence, but it is not
+// the whole system. The server records that as coverage_warning on the
+// collection. It is shown on the card because the file/event counts above
+// it otherwise read as a complete picture of the image.
+function collectionCoverageWarning(col) {
+  const warning = col && col.coverage_warning;
+  return typeof warning === "string" ? warning.trim() : "";
+}
+
+function renderCollectionCoverageWarning(col) {
+  const warning = collectionCoverageWarning(col);
+  if (!warning) return "";
+  return `<p class="collection-coverage-warning small" role="note"><strong>Memory image coverage warning:</strong> ${esc(warning)}</p>`;
+}
+
+// analysisModeLabel names how a memory image was actually analysed. The
+// server sends analysis_mode on the card; an unrecognised value is shown raw
+// rather than guessed at, so a future mode cannot silently read as Volatility.
+function analysisModeLabel(mode) {
+  switch (mode) {
+    case "native_only": return "native scanner only (Volatility did not identify the image)";
+    case "volatility+native": return "Volatility and the native scanner";
+    case "volatility": return "Volatility 3";
+    default: return mode || "";
+  }
+}
+
+// collectionMemorySummary states, on the card, what the coverage pass measured,
+// how the image was analysed, how far the scan got, and what the native pass
+// found. Without it the file/event counts above it read as a complete picture
+// of an image that may hold data in a fraction of its bytes.
+function collectionMemorySummary(col) {
+  const m = col && col.memory;
+  if (!m) return "";
+  const parts = [];
+  const mode = analysisModeLabel(col.analysis_mode);
+  if (mode) parts.push(`Analysis: ${mode}`);
+  if (col.analysis_reason) parts.push(col.analysis_reason);
+  if (typeof m.size_bytes === "number" && typeof m.data_bytes === "number" && m.size_bytes > 0) {
+    const extents = m.extent_count ? ` in ${m.extent_count} extent(s)` : "";
+    parts.push(`${fmtBytes(m.data_bytes)} of ${fmtBytes(m.size_bytes)} holds data${extents}`);
+  }
+  if (m.scan_status) {
+    const read = typeof m.bytes_total === "number" && m.bytes_total > 0
+      ? ` (${fmtBytes(m.bytes_read)} of ${fmtBytes(m.bytes_total)} read)` : "";
+    // "pass", not "image": scan_status is how far the reading pass got.
+    // Whether the IMAGE is complete is coverage_warning's job.
+    parts.push(`Coverage pass: ${m.scan_status}${read}`);
+  }
+  if (typeof m.native_events === "number" && m.native_events > 0) {
+    parts.push(`${m.native_events} event(s) from ${m.native_scanner || "the native memory scan"}`);
+  }
+  if (!parts.length) return "";
+  return `<p class="collection-memory-summary muted small" role="note">${parts.map(esc).join(" &middot; ")}</p>`;
+}
+
+// pendingMemoryScanInfo returns the server's pending_scan object for a card
+// that is a memory coverage pass rather than a collection. The server adds
+// such a card while a multi-terabyte image is being hashed, before the
+// collection row (which needs the hash) exists.
+function pendingMemoryScanInfo(col) {
+  const p = col && col.pending_scan;
+  return p && typeof p === "object" ? p : null;
+}
+
+// scanPhaseLabel names what a memory pass is doing, in the analyst's words.
+// An unrecognised phase is shown raw rather than guessed at.
+function scanPhaseLabel(phase) {
+  switch (phase) {
+    case "scanning": return "hashing and mapping";
+    case "complete": return "finishing cataloguing";
+    case "failed": return "failed";
+    case "cancelled": return "cancelled";
+    default: return phase || "pending";
+  }
+}
+
+// scanETALabel states the server's measured remaining-time estimate. An
+// unknown estimate (-1) renders nothing; no number is invented.
+function scanETALabel(seconds) {
+  if (typeof seconds !== "number" || seconds < 0) return "";
+  if (seconds === 0) return "finishing";
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  if (h > 0) return `about ${h}h ${m}m remaining`;
+  if (m > 0) return `about ${m}m remaining`;
+  return "under a minute remaining";
+}
+
+// renderPendingMemoryScanCard renders the progress of one memory coverage
+// pass that has no collection row yet -- or of a pass that failed/was
+// cancelled and therefore never got one. It carries a bar fed only by
+// measured bytes_read/bytes_total, never a timer.
+function renderPendingMemoryScanCard(col) {
+  const p = pendingMemoryScanInfo(col);
+  if (!p) return "";
+  const pct = typeof p.percent === "number" ? p.percent : -1;
+  const bar = pct < 0
+    ? `<div class="progress-track indeterminate" role="progressbar" aria-valuetext="in progress"><div class="progress-fill"></div></div>`
+    : `<div class="progress-track" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill" style="width:${pct}%"></div></div>`;
+  const total = typeof p.bytes_total === "number" && p.bytes_total > 0 ? p.bytes_total : 0;
+  const read = total
+    ? `${fmtBytes(p.bytes_read || 0)} of ${fmtBytes(total)} read`
+    : "image size not measured yet";
+  const rate = typeof p.bytes_per_second === "number" && p.bytes_per_second > 0
+    ? ` &middot; ${fmtBytes(p.bytes_per_second)}/s` : "";
+  const eta = scanETALabel(p.eta_seconds);
+  const failed = p.phase === "failed";
+  const cancelled = p.phase === "cancelled";
+  const title = failed ? "Memory scan failed" : cancelled ? "Memory scan cancelled" : "Pending memory scan";
+  const note = failed
+    ? `<p class="collection-failed-note small">The scan did not finish, so no collection was recorded for it. The image was not catalogued as evidence by this attempt.</p>`
+    : cancelled
+      ? `<p class="collection-failed-note small">Discovery cancelled this plan, so no collection was recorded for it.</p>`
+      : `<p class="muted small">No collection row exists yet: the image is still being hashed and mapped. This card shows the scan's progress; it is not evidence yet.</p>`;
+  return `
+      <div class="collection-card pending-scan" data-collection="${esc(p.collection_id)}" data-pending-scan="${esc(p.phase || "pending")}" tabindex="0">
+        <div class="row between">
+          <strong>${title}</strong>
+          <span class="badge ${failed ? "critical" : "medium"}">${esc(scanPhaseLabel(p.phase))}</span>
+        </div>
+        <div class="muted small">Memory image &middot; ${esc(p.path || col.original_filename || "")}</div>
+        <div class="muted small">${esc(fmtDate(p.started_at || col.created_at))}</div>
+        ${bar}
+        <div class="small" style="margin-top:4px">${read}${pct >= 0 ? ` &middot; ${pct}%` : ""}${rate}${eta ? " &middot; " + eta : ""}</div>
+        ${(failed || cancelled) && p.error ? `<p class="collection-coverage-warning small" role="note"><strong>Scan error:</strong> ${esc(p.error)}</p>` : ""}
+        ${note}
+      </div>`;
+}
+
+// ---------------- durable memory-image watches ----------------
+//
+// A watch waits for a still-being-written image to stop changing, verifies
+// its hash, then runs the existing import + analysis. Its state lives on the
+// server (GET /cases/{id}/memory-watch), so this card is only a view: the work
+// continues after the browser closes and after a server restart.
+const MEMORY_WATCH_PHASE_LABELS = {
+  waiting_for_writer: "waiting for writer",
+  stable_check: "checking stability",
+  hashing: "hashing",
+  hash_verified: "hash verified",
+  hash_mismatch: "hash mismatch",
+  hash_unverified: "hash unverified",
+  importing: "importing",
+  analyzing: "analyzing",
+  done: "done",
+  failed: "failed",
+  cancelled: "cancelled"
+};
+
+function memoryWatchPhaseLabel(phase) {
+  return MEMORY_WATCH_PHASE_LABELS[phase] || phase || "pending";
+}
+
+// memoryWatchIsTerminal mirrors the server's rule exactly: a hash phase is
+// terminal when the flags say the next step was not requested.
+function memoryWatchIsTerminal(w) {
+  if (!w) return true;
+  switch (w.phase) {
+    case "done":
+    case "failed":
+    case "cancelled":
+      return true;
+    case "hash_mismatch":
+      return !(w.auto_analyze && w.analyze_on_mismatch);
+    case "hash_verified":
+    case "hash_unverified":
+      return !w.auto_analyze;
+    default:
+      return false;
+  }
+}
+
+function memoryWatchHashLine(w) {
+  const bits = [];
+  if (w.expected_sha256) bits.push(`expected SHA-256 ${w.expected_sha256}`);
+  if (w.expected_md5) bits.push(`expected MD5 ${w.expected_md5}`);
+  if (w.expected_sha1) bits.push(`expected SHA-1 ${w.expected_sha1}`);
+  if (w.observed_sha256) bits.push(`observed SHA-256 ${w.observed_sha256}`);
+  return bits.join(" \u00b7 ");
+}
+
+function renderMemoryWatchCard(w) {
+  const phase = w.phase || "pending";
+  const cls = phase === "failed" || phase === "hash_mismatch" ? "critical"
+    : phase === "done" ? "status analyzed" : "medium";
+  const progress = (typeof w.bytes_total === "number" && w.bytes_total > 0)
+    ? ` (${fmtBytes(w.bytes_read || 0)} of ${fmtBytes(w.bytes_total)} read)` : "";
+  const stable = `stable window: ${w.stable_minutes} minute(s)`;
+  const hash = memoryWatchHashLine(w);
+  const mismatch = phase === "hash_mismatch" || w.hash_status === "mismatch";
+  return `
+      <div class="collection-card memory-watch" data-watch="${esc(w.id)}" data-watch-phase="${esc(phase)}" tabindex="0">
+        <div class="row between">
+          <strong>Memory image watch</strong>
+          <span class="badge ${cls}">${esc(memoryWatchPhaseLabel(phase))}</span>
+        </div>
+        <div class="muted small">${esc(w.path || "")}</div>
+        <div class="muted small">${esc(stable)}${w.collection_id ? ` &middot; collection ${esc(w.collection_id)}` : ""}</div>
+        ${w.message ? `<p class="small" role="note">${esc(w.message)}${progress ? esc(progress) : ""}</p>` : ""}
+        ${hash ? `<p class="mono small">${esc(hash)}</p>` : ""}
+        ${mismatch ? `<p class="collection-coverage-warning small" role="note"><strong>Hash mismatch:</strong> the bytes do not match the expected evidence${w.analyze_on_mismatch ? "; results are labelled with the mismatch" : "; the image was not analysed"}.</p>` : ""}
+      </div>`;
+}
+
+// wireMemoryWatch renders the case's watches and keeps them live while any one
+// of them is still working. When the last active watch finishes, the evidence
+// list is refreshed once so the newly analysed collection appears.
+function wireMemoryWatch(caseId, root) {
+  if (!root || root.dataset.watchPoll === "1") return;
+  root.dataset.watchPoll = "1";
+  let hadActive = false;
+  let timer = null;
+  const refresh = async () => {
+    if (!document.body.contains(root)) return;
+    let watches = [];
+    try {
+      watches = await api(`/cases/${caseId}/memory-watch`);
+    } catch (e) {
+      return; // a transient read failure must not end the poll
+    }
+    if (!Array.isArray(watches)) watches = [];
+    root.innerHTML = watches.map(renderMemoryWatchCard).join("");
+    const active = watches.some((w) => !memoryWatchIsTerminal(w));
+    if (hadActive && !active) {
+      const list = document.getElementById("collections-list");
+      if (list) {
+        try {
+          const collections = await api(`/cases/${caseId}/evidence`);
+          list.innerHTML = renderCollectionsList(caseId, collections);
+          wireCollectionIntegrity(caseId, list);
+          wireMemoryNovelty(caseId, list);
+          wirePendingScanRefresh(caseId, list);
+        } catch (e) {
+          // The next page load shows the collection; the watch itself is done.
+        }
+      }
+    }
+    hadActive = hadActive || active;
+    if (!active && timer !== null) {
+      window.clearInterval(timer);
+      delete root.dataset.watchPoll;
+    }
+  };
+  timer = window.setInterval(refresh, 5000);
+  refresh();
+}
+
+// ---------------- MEM-NOV: "memory-only" lens ----------------
+//
+// Separate from the memory progress card (FIX-2). This block renders the
+// read-only /memory-novelty comparison for ONE memory collection: what the
+// image held that the imported disk evidence of the same host did not record.
+// It never renders on a disk collection and never modifies evidence.
+const NOVELTY_STATUS_LABELS = {
+  also_on_disk: "Also on disk",
+  name_on_disk_other_time: "Name on disk at another time",
+  memory_only: "Memory-only",
+  uncomparable: "Not comparable"
+};
+
+function noveltyStatusLabel(status) {
+  return NOVELTY_STATUS_LABELS[status] || status || "";
+}
+
+function noveltyStatusBadge(status) {
+  if (!status) return "";
+  const label = noveltyStatusLabel(status);
+  return `<span class="badge novelty-${esc(status)}" title="memory/disk comparison: ${esc(label)}">${esc(label)}</span>`;
+}
+
+function noveltyMatchesFilter(item, filter) {
+  if (!filter || filter === "all") return true;
+  return !!item && item.status === filter;
+}
+
+function renderMemoryNoveltySummary(data, filter) {
+  if (!data) return "";
+  const all = Array.isArray(data.memory_only) ? data.memory_only : [];
+  const items = all.filter((it) => noveltyMatchesFilter(it, filter));
+  const counts = data.status_counts || {};
+  const badges = Object.keys(NOVELTY_STATUS_LABELS)
+    .map((s) => `${noveltyStatusBadge(s)} ${esc(String(counts[s] || 0))}`)
+    .join(" &middot; ");
+  const caveat = data.caveat ? `<p class="small" role="note">${esc(data.caveat)}</p>` : "";
+  const rows = items.map((it) => `<tr>
+      <td>${noveltyStatusBadge(it.status)}</td>
+      <td class="small">${esc(it.kind || "")}</td>
+      <td><strong>${esc(it.title || "")}</strong><div class="muted small">${esc(it.detail || "")}</div></td>
+      <td class="mono small">${esc((it.event_ids || []).join(", "))}</td>
+    </tr>`).join("");
+  const table = items.length
+    ? `<div class="table-wrap"><table><thead><tr><th>Status</th><th>Kind</th><th>Observation</th><th>Memory events</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : `<p class="empty">No memory-only observations match this filter.</p>`;
+  const options = ["all", "memory_only", "also_on_disk", "name_on_disk_other_time"]
+    .map((v) => `<option value="${v}"${v === filter ? " selected" : ""}>${v === "all" ? "All statuses" : esc(noveltyStatusLabel(v))}</option>`)
+    .join("");
+  return `<div class="memory-novelty-summary">
+      <div class="small">${badges}</div>
+      <p class="small"><strong>Temuan baru dari memory (tidak ada di disk)</strong></p>
+      ${caveat}
+      <label class="small">Filter <select data-novelty-filter>${options}</select></label>
+      ${table}
+    </div>`;
+}
+
+function wireNoveltyFilter(body, data) {
+  const select = body.querySelector("[data-novelty-filter]");
+  if (!select) return;
+  select.addEventListener("change", () => {
+    body.innerHTML = renderMemoryNoveltySummary(data, select.value);
+    wireNoveltyFilter(body, data);
+  });
+}
+
+function memoryNoveltyPanel(col) {
+  if (!col || col.source_type !== "memory_image") return "";
+  return `<div class="memory-novelty" data-collection="${esc(col.collection_id)}">
+      <button type="button" class="novelty-load">Memory-only findings (not on disk)</button>
+      <div class="novelty-body"></div>
+    </div>`;
+}
+
+function wireMemoryNovelty(caseId, root) {
+  if (!root) return;
+  root.querySelectorAll(".memory-novelty").forEach((panel) => {
+    const button = panel.querySelector(".novelty-load");
+    if (!button) return;
+    button.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      const body = panel.querySelector(".novelty-body");
+      body.innerHTML = `<p class="empty">Comparing memory with imported disk evidence...</p>`;
+      try {
+        const data = await api(`/cases/${caseId}/memory-novelty?memory_collection=${encodeURIComponent(panel.dataset.collection)}`);
+        body.innerHTML = renderMemoryNoveltySummary(data, "all");
+        wireNoveltyFilter(body, data);
+      } catch (e) {
+        body.innerHTML = errorBox(e);
+      }
+    });
+  });
+}
+
 function renderCollectionsList(caseId, collections) {
   if (collections.length === 0) {
     // Shown for a genuinely empty case AND after a failed discovery --
@@ -5287,24 +5748,84 @@ function renderCollectionsList(caseId, collections) {
     // correctly remains empty rather than showing a phantom FAILED row.
     return `<p class="empty">No evidence yet. Add evidence to begin discovery -- click "+ Add Evidence" to upload a KAPE package or an AD1 forensic image.</p>`;
   }
+  let collectionNumber = 0;
   return collections
-    .map((col, i) => {
+    .map((col) => {
+      // An active memory watch is served on the evidence list too, but the
+      // dedicated watch strip above renders it (with its own live poll), so
+      // it is not counted as a collection here or shown twice.
+      if (col.memory_watch) return "";
+      if (pendingMemoryScanInfo(col)) return renderPendingMemoryScanCard(col);
+      collectionNumber += 1;
       const statusCls = col.ingestion_status === "failed" ? "critical" : col.ingestion_status === "pending" ? "medium" : "status analyzed";
       return `
       <div class="collection-card" data-collection="${esc(col.collection_id)}" tabindex="0">
         <div class="row between">
-          <strong>Collection #${i + 1}</strong>
+          <strong>Collection #${collectionNumber}</strong>
           <span class="badge ${statusCls}">${esc(col.ingestion_status)}</span>
         </div>
         <div class="muted small">${esc(SOURCE_TYPE_LABELS[col.source_type] || col.source_type)}${col.original_filename ? " &middot; " + esc(col.original_filename) : ""}</div>
         <div class="muted small">${esc(fmtDate(col.created_at))}</div>
         <div class="small" style="margin-top:4px">${col.file_count} file(s) discovered &middot; ${col.imported_file_count} imported &middot; ${col.parsed_event_count} event(s)${col.unsupported_file_count ? ` &middot; ${col.unsupported_file_count} unsupported` : ""}</div>
+        ${renderCollectionCoverageWarning(col)}
+        ${collectionMemorySummary(col)}
+        ${memoryNoveltyPanel(col)}
         ${col.ingestion_status === "failed" ? FAILED_COLLECTION_NOTE : ""}
         <div class="muted small" style="margin-top:4px; cursor:pointer">Evidence integrity &amp; metadata &#9662;</div>
         <div class="collection-integrity-detail"></div>
       </div>`;
     })
     .join("");
+}
+
+// wirePendingScanRefresh keeps a pending memory-scan card live. The server
+// reports measured bytes only; the card polls the same case's scans while one
+// is running and re-renders only that card, so open collections beside it are
+// not collapsed every tick. A terminal phase triggers one evidence fetch:
+// a completed pass becomes its real collection, a failed/cancelled plan stays
+// as a terminal card and polling stops.
+function wirePendingScanRefresh(caseId, root) {
+  if (!root || root.dataset.scanPoll === "1") return;
+  if (!root.querySelector('[data-pending-scan="scanning"]')) return;
+  root.dataset.scanPoll = "1";
+  const timer = window.setInterval(async () => {
+    if (!document.body.contains(root)) {
+      window.clearInterval(timer);
+      return;
+    }
+    try {
+      const scans = await api(`/cases/${caseId}/memory-scans`);
+      let scanning = false;
+      let terminal = false;
+      for (const scan of scans) {
+        const card = root.querySelector(`.pending-scan[data-collection="${scan.collection_id}"]`);
+        if (!card) continue;
+        if (scan.phase === "scanning") {
+          scanning = true;
+          card.outerHTML = renderPendingMemoryScanCard({
+            collection_id: scan.collection_id,
+            original_filename: scan.path,
+            pending_scan: scan,
+          });
+        } else {
+          terminal = true;
+        }
+      }
+      if (terminal) {
+        const collections = await api(`/cases/${caseId}/evidence`);
+        root.innerHTML = renderCollectionsList(caseId, collections);
+        wireCollectionIntegrity(caseId, root);
+        if (typeof overviewData === "object" && overviewData) overviewData.collections = collections;
+        scanning = !!root.querySelector('[data-pending-scan="scanning"]');
+      }
+      if (!scanning) {
+        window.clearInterval(timer);
+        delete root.dataset.scanPoll;
+      }
+    } catch (e) {
+      // A transient read failure must not end the poll; the next tick retries.
+    }
+  }, 3000);
 }
 
 // wireCollectionIntegrity makes each collection card's "Evidence
@@ -5326,6 +5847,9 @@ function wireCollectionIntegrity(caseId, root) {
       // the controls added since as well as those present today, rather
       // than each new control having to remember to stop propagation.
       if (event.target.closest("button, select, input, textarea, a, label, .pager")) return;
+      // A pending memory scan has no collection row, so there is no
+      // integrity detail to load; the card is progress only.
+      if (card.dataset.pendingScan) return;
 
       const detail = card.querySelector(".collection-integrity-detail");
       const open = detail.classList.contains("open");
@@ -6993,12 +7517,13 @@ function cardForDiscoveredFile(f, selected) {
 
 function evidenceStatusBadge(f) {
   const canSelect = f.import_status === "discovered" && f.supported;
-  if (canSelect) return `<span class="badge status ok-badge">supported</span>`;
+  const partial = partialSourceBadge(f.parse_coverage);
+  if (canSelect) return `<span class="badge status ok-badge">supported</span>${partial}`;
   const status = evidenceStatusValue(f);
   const tip = f.unsupported_reason || f.note;
   return `<span class="badge status${status === "failed" ? " critical" : ""}"${
     tip ? ` title="${esc(tip)}"` : ""
-  }>${esc(EVIDENCE_STATUS_LABELS[status] || status)}</span>`;
+  }>${esc(EVIDENCE_STATUS_LABELS[status] || status)}</span>${partial}`;
 }
 
 // evidenceDetails is where everything the narrower table no longer shows
@@ -7006,6 +7531,10 @@ function evidenceStatusBadge(f) {
 function evidenceDetails(f) {
   const row = (label, value) =>
     value ? `<div class="ev-detail"><span class="muted small">${label}</span><div class="small mono ev-detail-value">${esc(value)}</div></div>` : "";
+  // rowHTML is row() for a value that is already escaped markup -- the
+  // partial badge must ride beside the status, not be escaped into text.
+  const rowHTML = (label, value) =>
+    value ? `<div class="ev-detail"><span class="muted small">${label}</span><div class="small mono ev-detail-value">${value}</div></div>` : "";
   return `
     <div class="ev-detail-grid">
       ${row("Full path", f.path)}
@@ -7014,7 +7543,7 @@ function evidenceDetails(f) {
       ${row("Parser", f.parser)}
       ${row("Forensic priority", PRIORITY_LABELS[f.priority] || f.priority)}
       ${row("Why this priority", f.priority_reason)}
-      ${row("Status", EVIDENCE_STATUS_LABELS[evidenceStatusValue(f)] || f.import_status)}
+      ${rowHTML("Status", `${esc(EVIDENCE_STATUS_LABELS[evidenceStatusValue(f)] || f.import_status)} ${partialSourceBadge(f.parse_coverage)}`)}
       ${row("Classification", capabilityClassification(f))}
       ${row("Note", f.note)}
       ${row("Size", fmtBytes(f.size_bytes))}
@@ -7022,7 +7551,7 @@ function evidenceDetails(f) {
       ${row("Embedded hash (from container)", f.embedded_hash)}
       ${row("Source collection", collectionLabel(f.collection_id))}
       ${row("Events imported", f.event_count ? String(f.event_count) : "")}
-      ${row("Parser coverage", parseCoverageText(f.parse_coverage) + (["ntfs_mft", "ntfs_usnjrnl", "ntfs_logfile"].includes(f.artifact_type) && !f.parse_coverage?.ntfs ? "; NTFS coverage detail: not recorded" + (f.import_status === "failed" ? "; this source produced no events, which is not evidence of no activity" : "") : ""))}
+      ${rowHTML("Parser coverage", esc(parseCoverageText(f.parse_coverage) + (["ntfs_mft", "ntfs_usnjrnl", "ntfs_logfile"].includes(f.artifact_type) && !f.parse_coverage?.ntfs ? "; NTFS coverage detail: not recorded" + (f.import_status === "failed" ? "; this source produced no events, which is not evidence of no activity" : "") : "")))}
     </div>
     ${renderCapabilityBoundary(f)}`;
 }
@@ -8306,7 +8835,7 @@ function timelineRow(e) {
   return `<tr class="timeline-row" data-event="${esc(e.id)}" tabindex="0">
     <td class="mono small nowrap">${eventTimeCell(e)}</td>
     <td class="small nowrap">${esc(e.artifact_label || e.artifact_type)}</td>
-    <td class="small nowrap">${esc(e.event_type)}${hasChain ? ' <span class="badge conf chain-badge" title="Part of a reconstructed activity chain">chain</span>' : ""}</td>
+    <td class="small nowrap">${esc(eventTypeLabel(e.event_type))}${memoryProvenanceBadges(e)}${hasChain ? ' <span class="badge conf chain-badge" title="Part of a reconstructed activity chain">chain</span>' : ""}</td>
     <td class="mono small nowrap">${esc(e.host)}</td>
     <td class="mono small nowrap">${esc(e.user)}</td>
     <td class="mono small nowrap">${esc(e.process_name)}</td>
@@ -8401,7 +8930,7 @@ function rowForEvent(e, relatedFindings, relatedCorrs) {
   return `<tr class="timeline-row" data-event="${esc(e.id)}" tabindex="0">
     <td class="mono small nowrap">${eventTimeCell(e)}</td>
     <td class="small nowrap">${categoryBadge(eventCategory(e))}</td>
-    <td class="small nowrap">${esc(e.event_type)}${hasChain ? ' <span class="badge conf chain-badge" title="Part of a reconstructed activity chain">chain</span>' : ""}</td>
+    <td class="small nowrap">${esc(eventTypeLabel(e.event_type))}${memoryProvenanceBadges(e)}${hasChain ? ' <span class="badge conf chain-badge" title="Part of a reconstructed activity chain">chain</span>' : ""}</td>
     <td class="mono small nowrap">${esc(e.host)}</td>
     <td class="mono small nowrap">${esc(e.user)}</td>
     <td class="mono small nowrap">${esc(e.process_name)}</td>
@@ -9014,7 +9543,7 @@ function integrityFileRow(sf) {
     <td class="small">${fmtBytes(sf.size_bytes)}</td>
     <td class="small">${esc(fmtTime(sf.discovered_at))}</td>
     <td class="small">${sf.imported_at ? esc(fmtTime(sf.imported_at)) : "-"}</td>
-    <td class="small">${esc(sf.import_status)}</td>
+    <td class="small">${esc(sf.import_status)} ${partialSourceBadge(sf.parse_coverage)}</td>
     <td class="small">${sf.event_count || "-"}</td>
   </tr>`;
 }
@@ -9121,6 +9650,8 @@ function renderFindingProvenance(p) {
             <span class="mono small ${f.deleted ? "prov-deleted" : ""}" title="${esc(f.path)}">${esc(f.original_filename || f.path)}</span>
             ${f.deleted ? `<span class="prov-badge-deleted">Deleted</span>` : ""}
             ${f.parser ? `<span class="muted small">${esc(f.parser)}</span>` : ""}
+            ${partialSourceBadge(f.parse_coverage)}
+            ${truncatedTail(f.parse_coverage) ? `<div class="muted small">${esc(partialTailText(f.parse_coverage))}</div>` : ""}
           </div>`
         )
         .join("")
@@ -9238,7 +9769,7 @@ function renderSourceFileProvenance(p) {
     ${row("Path in evidence", `<span class="mono small">${esc(sf.path)}</span>`)}
     ${row("Artifact type", esc(artifactLabel(sf.artifact_type)))}
     ${row("Parser", sf.parser ? `<span class="mono small">${esc(sf.parser)}</span>` : `<span class="muted small">${esc(LEGACY_UNAVAILABLE)}</span>`)}
-    ${row("Status", esc(SOURCE_FILE_STATUS_LABELS[sf.import_status] || sf.import_status))}
+    ${row("Status", esc(SOURCE_FILE_STATUS_LABELS[sf.import_status] || sf.import_status) + " " + partialSourceBadge(sf.parse_coverage))}
     ${row("Parser coverage", esc(parseCoverageText(sf.parse_coverage) + (["ntfs_mft", "ntfs_usnjrnl", "ntfs_logfile"].includes(sf.artifact_type) && !sf.parse_coverage?.ntfs ? "; NTFS coverage detail: not recorded" + (sf.import_status === "failed" ? "; this source produced no events, which is not evidence of no activity" : "") : "")))}
     ${row("Imported", sf.imported_at ? esc(fmtTime(sf.imported_at)) : `<span class="muted small">Not recorded</span>`)}
     ${sf.deleted ? row("Deleted", esc(fmtTime(sf.deleted_at))) : ""}
@@ -9267,8 +9798,14 @@ function parseCoverageText(c) {
     ["records_read", "mapped", "unmapped", "undated", "records_failed", "chunks_read", "chunks_failed", "unlisted_records"].some(k => (c[k] ?? 0) !== 0) ||
     c.limit_reached === true || (c.by_event || []).length > 0 || (c.tables || []).length > 0 || (c.tables_unlisted ?? 0) !== 0 || c.ntfs != null ||
     (!c.companion_of && c.hive_replay == null && !(c.notes || []).length);
-  let text = measured ? `read=${c.records_read ?? 0} mapped=${c.mapped ?? 0} unmapped=${c.unmapped ?? 0} undated=${c.undated ?? 0} records_failed=${c.records_failed ?? 0} chunks_failed=${c.chunks_failed ?? 0} capped=${!!c.limit_reached}` : "Coverage not recorded";
-  if ((c.notes || []).length) text += "; " + c.notes.join("; ");
+  const tail = partialTailText(c);
+  let text = measured ? `read=${c.records_read ?? 0} mapped=${c.mapped ?? 0} unmapped=${c.unmapped ?? 0} undated=${c.undated ?? 0} records_failed=${c.records_failed ?? 0} chunks_failed=${c.chunks_failed ?? 0} capped=${!!c.limit_reached}` : tail ? "" : "Coverage not recorded";
+  const add = (s) => { text += (text ? "; " : "") + s; };
+  // The parser's own tail sentence says exactly what the leading claim says;
+  // printing both makes the caveat look like two separate findings.
+  const tailNote = tail ? tailSummaryNote(truncatedTail(c)) : "";
+  const notes = (c.notes || []).filter((n) => n !== tailNote);
+  if (notes.length) add(notes.join("; "));
   if (c.ntfs) {
     // Mirror model.ParseCoverage.NtfsSummary (kept in parity by TestUI_NtfsSummaryParity).
     const n = c.ntfs, N = v => v ?? 0;
@@ -9308,23 +9845,70 @@ function parseCoverageText(c) {
       parts.push(t + "; source coverage is not complete");
     }
     if (c.limit_reached) parts.push("reading stopped at a safety limit; the rest of the source was not read");
-    text += "; " + parts.join("; ");
+    add(parts.join("; "));
   }
   if (measured && ((c.tables || []).length || c.tables_unlisted)) {
     // Table census of a database source (SRUM): mirror model.ParseCoverage.TableSummary.
     const tl = c.tables || [], total = tl.length + (c.tables_unlisted || 0);
-    text += `; table census: ${total} ${total === 1 ? "table" : "tables"}, ${tl.filter(t => t.interpreted).length} interpreted, ${tl.filter(t => !t.interpreted).reduce((a, t) => a + (t.rows || 0), 0)} rows not interpreted`;
-    if (c.tables_unlisted) text += `; ${c.tables_unlisted} more tables not listed, so these counts are lower bounds`;
-    if (c.database_state) text += "; database state: " + c.database_state;
+    add(`table census: ${total} ${total === 1 ? "table" : "tables"}, ${tl.filter(t => t.interpreted).length} interpreted, ${tl.filter(t => !t.interpreted).reduce((a, t) => a + (t.rows || 0), 0)} rows not interpreted`);
+    if (c.tables_unlisted) add(`${c.tables_unlisted} more tables not listed, so these counts are lower bounds`);
+    if (c.database_state) add("database state: " + c.database_state);
   }
   if (c.hive_replay) {
-    text += "; hive transaction logs: " + c.hive_replay.state;
-    if ((c.hive_replay.logs_applied || []).length) text += "; logs applied: " + c.hive_replay.logs_applied.length;
-    for (const companion of c.hive_replay.companions || []) text += `; companion ${companion.path}: ${companion.status}`;
+    add("hive transaction logs: " + c.hive_replay.state);
+    if ((c.hive_replay.logs_applied || []).length) add("logs applied: " + c.hive_replay.logs_applied.length);
+    for (const companion of c.hive_replay.companions || []) add(`companion ${companion.path}: ${companion.status}`);
   }
-  if (c.companion_of) text += "; companion of " + c.companion_of;
+  if (c.companion_of) add("companion of " + c.companion_of);
+  // The truncation claim leads, so a partial source can never be read as a
+  // complete one; everything else it measured follows.
+  if (tail) text = text ? tail + "; " + text : tail;
   return text;
 }
+
+// The truncation helpers follow parseCoverageText as const arrows rather than
+// function declarations ON PURPOSE: the standalone UI harnesses extract one
+// function by text up to the next "function" line, so this keeps the claim
+// sentence, its validation and its badge in one extractable unit. They are
+// initialised at load time, before any renderer can call them.
+//
+// truncatedTail returns the parser's explicit truncated-tail claim, but only
+// while every number in it is a non-negative safe integer. A claim the UI
+// cannot read is never rendered as a confident "partial" marker, and never
+// silently turned into a "complete" one either.
+const truncatedTail = (c) => {
+  const t = c && c.truncated_tail;
+  if (!t || typeof t !== "object") return null;
+  const records = t.records, start = t.start_offset, unread = t.bytes_unread;
+  if (![records, start, unread].every(Number.isSafeInteger)) return null;
+  if (records < 0 || start < 0 || unread < 1) return null;
+  return { records, start, unread };
+};
+
+// partialTailText states the claim as one sentence, or "" when there is no
+// claim. The sentence LEADS the coverage text: a file whose last record was
+// cut short must not read as a complete source before an investigator
+// reaches the thirtieth note.
+const partialTailText = (c) => {
+  const t = truncatedTail(c);
+  if (!t) return "";
+  return `PARTIAL: ${t.records} records imported; the final record was cut short at byte offset ${t.start}; ${t.unread} bytes were not read. The bytes that were read are valid; absence of activity in the unread bytes is not evidence of absence.`;
+};
+
+// tailSummaryNote is the sentence parsers have historically appended to
+// ParseCoverage.Notes for this same claim (model.ParseCoverage.TailSummary).
+// When the coverage text opens with the claim, repeating it at the end is
+// noise, so exactly that note is dropped -- no other note is touched.
+const tailSummaryNote = (t) =>
+  `partial: ${t.records} records imported; the final record was cut short at byte offset ${t.start}, so ${t.unread} bytes of the file were not read`;
+
+// partialSourceBadge is an ADDITIVE marker for a partially read source. It
+// never replaces the raw import_status: "imported" still means the complete
+// records were imported, and this badge says the tail was not read.
+const partialSourceBadge = (c) => {
+  if (!truncatedTail(c)) return "";
+  return `<span class="badge partial" title="Partially read: the final record was cut short, so the end of the file was not read. Absence of activity there is not evidence of absence.">partial</span>`;
+};
 
 function noEventNote(sf, eventCount) {
   if (eventCount !== 0 || sf.import_status !== "imported") return "";
@@ -9695,7 +10279,7 @@ async function toggleFindingDetail(card, caseId, findingId) {
             .map(
               (e) => `<tr>
                 <td class="mono small">${esc(fmtTime(e.timestamp))}</td>
-                <td>${esc(e.event_type)}</td>
+                <td>${esc(eventTypeLabel(e.event_type))}${memoryProvenanceBadges(e)}</td>
                 <td class="mono small">${esc(e.process_name)}</td>
                 <td class="mono small detail-td">${detailCell(eventDetailValue(e))}</td>
                 <td class="small">${esc(artifactLabel(e.artifact_type))}</td>
@@ -10383,7 +10967,7 @@ function chainNodeLabel(e) {
     case "dns_query":
       return `DNS Query${e.network_dest ? " (" + e.network_dest + ")" : ""}`;
     default:
-      return e.event_type;
+      return eventTypeLabel(e.event_type);
   }
 }
 
@@ -10557,6 +11141,7 @@ function renderEvidenceCollectionCard(index, col, page, status, prefix) {
 // bulk selection, its key facts, and a per-row Delete action (deleting
 // exactly this one file never requires deleting the whole collection).
 function rowForEvidenceFile(f) {
+  const partial = partialSourceBadge(f.parse_coverage);
   return `
     <div class="evidence-file-row" data-file-id="${esc(f.id)}">
       <label class="evidence-file-label" title="${esc(f.original_filename)}">
@@ -10569,7 +11154,7 @@ function rowForEvidenceFile(f) {
         f.import_status === "imported"
           ? `${fmtCount(f.event_count)} event(s)`
           : esc(SOURCE_FILE_STATUS_LABELS[f.import_status] || f.import_status)
-      }</span>
+      }${partial ? " " + partial : ""}</span>
       <span class="evidence-file-actions">
         <button type="button" class="secondary small evidence-file-prov-btn" data-id="${esc(f.id)}"
                 aria-expanded="false" aria-label="Show provenance for ${esc(f.original_filename)}">Provenance</button>

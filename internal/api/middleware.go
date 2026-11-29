@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
@@ -125,6 +126,12 @@ const (
 // security headers.
 func (h *handlers) withSecurity(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r, cancelStatusRead := h.statusRequest(r)
+		defer cancelStatusRead()
+		if statusReadRequest(r) {
+			w.Header().Set("X-Tracefall-Status-Semantics", "last-committed-checkpoint")
+			w.Header().Set("X-Tracefall-Status-Read-Started-At", time.Now().UTC().Format(time.RFC3339Nano))
+		}
 		setSecurityHeaders(w, true)
 		setHSTS(w, r)
 
@@ -155,8 +162,12 @@ func (h *handlers) withSecurity(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
-		p, err := h.svc.ResolveSession(cookie.Value)
+		p, err := h.as(r).ResolveSession(cookie.Value)
 		if err != nil {
+			if statusReadRequest(r) && !errors.Is(err, ErrNotAuthenticated) {
+				writeStatusUnavailable(w)
+				return
+			}
 			// Clear the dead cookie so the browser stops presenting it.
 			clearCookie(w, sessionCookieName, h.auth.SecureCookies)
 			writeError(w, http.StatusUnauthorized, "your session has expired; sign in again")

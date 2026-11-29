@@ -137,7 +137,7 @@ func TestCaseReviewPrivacy_ExternalRequestInspectsExactExpandedPacket(t *testing
 	e := es[0]
 	e.ID = "privacy-extra"
 	e.DedupHash = "privacy-extra"
-	e.CommandLine = `AWS_SECRET_ACCESS_KEY=EnvSecret7 curl "https://alice:UserInfoSecret@api.example.test/download?access_token=ShortSecret42#ResetSecret7"`
+	e.CommandLine = `AWS_SECRET_ACCESS_KEY=EnvSecret7 curl "https://alice:UserCredSecret@api.example.test/download?access_token=ShortSecret42#ResetSecret7"`
 	e.Extra = map[string]string{"sql_statement": "PrivateSQLBody7", "cookie": "PrivateCookieBody7"}
 	if err := svc.store.SaveEvents([]model.Event{e}); err != nil {
 		t.Fatal(err)
@@ -149,7 +149,7 @@ func TestCaseReviewPrivacy_ExternalRequestInspectsExactExpandedPacket(t *testing
 	}
 	waitReview(t, svc, id)
 	req := stub.last()
-	for _, bad := range []string{"EnvSecret7", "UserInfoSecret", "ShortSecret42", "ResetSecret7", "PrivateSQLBody7", "PrivateCookieBody7"} {
+	for _, bad := range []string{"EnvSecret7", "UserCredSecret", "ShortSecret42", "ResetSecret7", "PrivateSQLBody7", "PrivateCookieBody7"} {
 		if strings.Contains(req.User, bad) {
 			t.Errorf("expanded outbound packet leaks %s", bad)
 		}

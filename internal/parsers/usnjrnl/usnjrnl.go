@@ -49,9 +49,12 @@ const DefaultMaxEvents = 300_000
 
 // Parser implements parsers.ArtifactParser and parsers.ContentDetector.
 type Parser struct {
-	limits    ntfs.Limits
-	maxEvents int
-	cancelled func() bool
+	// EnableSparse opts ParseStream into filesystem-verified sparse ranges.
+	// It does not change legacy Parse or the default parser configuration.
+	EnableSparse bool
+	limits       ntfs.Limits
+	maxEvents    int
+	cancelled    func() bool
 }
 
 func New() *Parser { return &Parser{limits: ntfs.DefaultLimits(), maxEvents: DefaultMaxEvents} }

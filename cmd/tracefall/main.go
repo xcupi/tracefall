@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	// tzdata is embedded so timezone conversion works identically on
@@ -29,10 +31,75 @@ import (
 	"tracefall/internal/config"
 	"tracefall/internal/enrich/llm"
 	"tracefall/internal/memory"
+	"tracefall/internal/memscan"
 	"tracefall/internal/parsestaging"
 	"tracefall/internal/store"
 	"tracefall/internal/web"
 )
+
+// newServerService builds the Service the server runs.
+//
+// It is a function rather than three lines in main() so the wiring can be
+// tested: what the server actually does to a Service is the thing that
+// matters, and a test that assembles its own Service proves nothing about
+// production. Callers add the staging directory, capacity limits and the
+// rest on top.
+//
+// The native memory scanner is registered by DEFAULT. A memory image that
+// Volatility cannot identify is still evidence, and the native scanner is the
+// only analysis that can run on it (see internal/api/memoryimage.go); leaving
+// it unregistered made analysis_mode=native_only name a pass nothing could
+// run. TRACEFALL_MEMORY_NATIVE=0 is the operator's off switch, so a
+// Volatility-only deployment keeps that behaviour.
+func newServerService(db *store.Store, files *casefiles.Store, getenv func(string) string) *api.Service {
+	svc := api.NewService(db, files)
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	if strings.TrimSpace(getenv("TRACEFALL_MEMORY_NATIVE")) != "0" {
+		svc.SetNativeScanner(memscan.New(memscan.Options{}))
+	}
+	return svc
+}
+
+// segmentedImportPolicyFromEnv reads TRACEFALL_SEGMENTED_IMPORT_MIN_BYTES,
+// the switch for admitting a very large streaming source in bounded segments.
+//
+// Unset means "set=false": the Service keeps the policy it was constructed
+// with (DefaultSegmentedMinBytes, MSSQL only), so an existing deployment
+// behaves exactly as before. An explicit 0 disables the segmented path
+// outright; a positive value is the byte threshold. There is no default here
+// on purpose -- a default would be a second copy of the policy, free to drift
+// from DefaultSegmentedMinBytes.
+func segmentedImportPolicyFromEnv(getenv func(string) string) (minBytes int64, events int, set bool, err error) {
+	raw := strings.TrimSpace(getenv("TRACEFALL_SEGMENTED_IMPORT_MIN_BYTES"))
+	if raw == "" {
+		return 0, 0, false, nil
+	}
+	n, perr := strconv.ParseInt(raw, 10, 64)
+	if perr != nil {
+		return 0, 0, false, fmt.Errorf("TRACEFALL_SEGMENTED_IMPORT_MIN_BYTES=%q: want a byte count (0 disables the segmented import): %v", raw, perr)
+	}
+	if n < 0 {
+		return 0, 0, false, fmt.Errorf("TRACEFALL_SEGMENTED_IMPORT_MIN_BYTES=%q: a byte count cannot be negative", raw)
+	}
+	return n, api.DefaultSegmentEvents, true, nil
+}
+
+// applySegmentedImportEnv connects the environment to the segmented import
+// path. Without this call SetSegmentedImport is dead code in production: the
+// path exists, is tested, and nothing ever selects it.
+func applySegmentedImportEnv(svc *api.Service, getenv func(string) string) error {
+	minBytes, events, set, err := segmentedImportPolicyFromEnv(getenv)
+	if err != nil {
+		return err
+	}
+	if !set {
+		return nil
+	}
+	svc.SetSegmentedImport(minBytes, events)
+	return nil
+}
 
 func main() {
 	// Offline subcommand: checking a report bundle needs no database,
@@ -42,6 +109,18 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "verify-report" {
 		os.Exit(verifyReportCmd(os.Args[2:], os.Stdout))
+	}
+	// Offline subcommand: reading a kernel PDB identity out of an image (or
+	// running Volatility's own PDB converter) needs no database, no server and
+	// no configuration, so it runs before any of them too.
+	if len(os.Args) > 1 && os.Args[1] == "memory-symbols" {
+		os.Exit(memorySymbolsCmd(os.Args[2:]))
+	}
+	// Client for the durable memory-image watch (POST /api/cases/{id}/memory-watch).
+	// It talks to a running server over HTTP, so it needs none of the local
+	// database or configuration either.
+	if len(os.Args) > 1 && os.Args[1] == "memory-watch" {
+		os.Exit(memoryWatchCmd(os.Args[2:], os.Stdout))
 	}
 
 	cfg, err := config.Load(os.Args[1:], os.Getenv)
@@ -55,18 +134,14 @@ func main() {
 	// Evidence, reports and the case database are sensitive. The data
 	// directory is owner-only, which also covers every file under it whatever
 	// its own mode; the database files are owner-only too.
-	if err := lockDownStorage(cfg.DataDir, cfg.DBPath); err != nil {
-		logger.Error("failed to restrict storage permissions", "error", err)
-		os.Exit(1)
-	}
-	capacity := serverCapacityFromEnv()
-	enableParserIsolation(logger, capacity)
-	db, err := store.Open(cfg.DBPath)
+	db, err := prepareConfiguredStore(cfg)
 	if err != nil {
-		logger.Error("failed to open database", "error", err, "path", cfg.DBPath)
+		logger.Error("failed to prepare database storage", "error", err, "path", cfg.DBPath)
 		os.Exit(1)
 	}
 	defer db.Close()
+	capacity := serverCapacityFromEnv()
+	enableParserIsolation(logger, capacity)
 
 	stagingDir := filepath.Join(cfg.DataDir, ".parser-staging")
 	staging, err := parsestaging.Open(stagingDir)
@@ -76,9 +151,33 @@ func main() {
 	}
 	defer staging.Close()
 	files := casefiles.NewStore(cfg.DataDir)
-	svc := api.NewService(db, files)
+	svc := newServerService(db, files, os.Getenv)
+	if name := svc.NativeScannerName(); name != "" {
+		logger.Info("native memory scanner registered", "scanner", name)
+	} else {
+		logger.Info("native memory scanner disabled (TRACEFALL_MEMORY_NATIVE=0)")
+	}
+	// Segmented import is opt-in through the environment; unset leaves the
+	// built-in policy alone (see segmentedImportPolicyFromEnv).
+	if err := applySegmentedImportEnv(svc, os.Getenv); err != nil {
+		fmt.Fprintln(os.Stderr, "tracefall:", err)
+		os.Exit(2)
+	}
+	if v := strings.TrimSpace(os.Getenv("TRACEFALL_SEGMENTED_IMPORT_MIN_BYTES")); v != "" {
+		logger.Info("segmented import threshold set from the environment", "TRACEFALL_SEGMENTED_IMPORT_MIN_BYTES", v)
+	}
 	svc.SetParserStagingDir(stagingDir)
 	capacity.apply(svc, logger)
+
+	// Resume durable memory-image watches before serving. A watch whose
+	// image was still being written when the host rebooted must continue
+	// waiting/verifying/analysing without the analyst re-issuing it; the
+	// state is in the database, the work is in background goroutines.
+	if resumed, err := svc.ResumeMemoryWatches(context.Background()); err != nil {
+		logger.Error("resuming memory-image watches", "error", err)
+	} else if resumed > 0 {
+		logger.Info("resumed unfinished memory-image watches", "watches", resumed)
+	}
 
 	// A segmented import left importing by a stopped process holds hidden,
 	// unfinished rows. They are removed in the background: removing millions of

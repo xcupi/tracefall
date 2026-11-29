@@ -1,10 +1,14 @@
 package mssql
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 	"tracefall/internal/parsers"
+	"unicode/utf16"
 )
 
 func TestDetectionEncodingAgent(t *testing.T) {
@@ -186,5 +190,120 @@ func TestErrorLogLocalEvidence(t *testing.T) {
 	}
 	if a.SourceReference == b.SourceReference {
 		t.Fatal("duplicate references")
+	}
+}
+
+func TestServerNameFromSystemSpidIsRecorded(t *testing.T) {
+	text := "2026-01-15 09:15:30.12 spid17s     Server name is 'host01\\LAB'. This is an informational message only. No user action is required.\r\n" +
+		"2026-01-15 09:15:31.12 Logon       Login failed for user 'alice'. [CLIENT: 203.0.113.5]\r\n"
+	path := filepath.Join(t.TempDir(), "ERRORLOG")
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New().Parse(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Events) != 2 {
+		t.Fatalf("events=%d want 2", len(r.Events))
+	}
+	for i, e := range r.Events {
+		if e.Extra["server_name"] != `host01\LAB` || e.Extra["instance"] != "LAB" || e.Extra["instance_basis"] != "recorded server name" {
+			t.Fatalf("event %d lost the recorded instance: %v", i, e.Extra)
+		}
+	}
+}
+
+func TestConflictingRecordedServerNamesLeaveAttributionUnknown(t *testing.T) {
+	text := "2026-01-15 09:15:30.12 spid17s     Server name is 'host01\\ONE'. This is an informational message only. No user action is required.\r\n" +
+		"2026-01-15 09:15:31.12 spid18s     Server name is 'host02\\TWO'. This is an informational message only. No user action is required.\r\n" +
+		"2026-01-15 09:15:32.12 Logon       Login failed for user 'alice'. [CLIENT: 203.0.113.5]\r\n"
+	path := filepath.Join(t.TempDir(), "ERRORLOG")
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New().Parse(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Events) != 3 {
+		t.Fatalf("events=%d want 3", len(r.Events))
+	}
+	for i, e := range r.Events {
+		if e.Extra["server_name"] != "" || e.Extra["instance"] != "" || e.Extra["instance_basis"] != "" {
+			t.Fatalf("event %d invented an instance from conflicting names: %v", i, e.Extra)
+		}
+	}
+}
+
+func TestNormalSessionServerNameTextIsNotAttribution(t *testing.T) {
+	text := "2026-01-15 09:15:30.12 spid51      Server name is 'host01\\EVIL'. This is an informational message only. No user action is required.\r\n" +
+		"2026-01-15 09:15:31.12 spid51      Statement contains: Server name is 'host02\\EVIL'.\r\n"
+	path := filepath.Join(t.TempDir(), "ERRORLOG")
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New().Parse(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range r.Events {
+		if e.Extra["server_name"] != "" || e.Extra["instance"] != "" {
+			t.Fatalf("event %d accepted a normal-session line as attribution: %v", i, e.Extra)
+		}
+	}
+}
+
+func TestLocalAndExplicitZoneTimestampsStayDistinct(t *testing.T) {
+	text := "2025-01-02 03:04:05.00 Server      UTC adjustment: 7:00\r\n" +
+		"2025-01-02 03:04:06+07:00 Server      explicit offset\r\n" +
+		"2025-01-02 03:04:07Z Server      explicit UTC\r\n"
+	path := filepath.Join(t.TempDir(), "ERRORLOG")
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New().Parse(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Events) != 3 {
+		t.Fatalf("events=%d want 3", len(r.Events))
+	}
+	local := r.Events[0]
+	if !local.Timestamp.IsZero() || local.Extra["timestamp_local"] != "2025-01-02 03:04:05.00" || local.Extra["timestamp_basis"] != "local time; offset not recorded" {
+		t.Fatalf("UTC adjustment line changed a local reading: %+v", local)
+	}
+	if got := r.Events[1].Timestamp.UTC().Format(time.RFC3339); got != "2025-01-01T20:04:06Z" || r.Events[1].Extra["timestamp_basis"] != "explicit offset" {
+		t.Fatalf("explicit +07:00: %s %+v", got, r.Events[1].Extra)
+	}
+	if got := r.Events[2].Timestamp.UTC().Format(time.RFC3339); got != "2025-01-02T03:04:07Z" || r.Events[2].Extra["timestamp_original"] != "2025-01-02 03:04:07Z" {
+		t.Fatalf("explicit Z: %s %+v", got, r.Events[2].Extra)
+	}
+}
+
+func TestUTF8BOMAndTruncatedUTF16Sniff(t *testing.T) {
+	utf8Text := "2025-01-02 03:04:05.00 Server Microsoft SQL Server message\n"
+	if !New().ConfirmContent([]byte("\xEF\xBB\xBF" + utf8Text)) {
+		t.Fatal("UTF-8 BOM was not accepted")
+	}
+	path := filepath.Join(t.TempDir(), "ERRORLOG")
+	if err := os.WriteFile(path, []byte("\xEF\xBB\xBF"+utf8Text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New().Parse(path)
+	if err != nil || len(r.Events) != 1 || strings.Contains(r.Events[0].Extra["message"], "\ufeff") {
+		t.Fatalf("UTF-8 BOM leaked into the event: err=%v events=%d", err, len(r.Events))
+	}
+
+	// A discovery sniff is 512 bytes and may end halfway through a UTF-16
+	// code unit; that is a truncation of the SNIFF, not of the file.
+	wide := "2025-01-02 03:04:05.00 Server Microsoft SQL Server " + strings.Repeat("x", 300) + "\r\n"
+	var data []byte
+	data = append(data, 255, 254)
+	for _, u := range utf16.Encode([]rune(wide)) {
+		data = binary.LittleEndian.AppendUint16(data, u)
+	}
+	if !New().ConfirmContent(data[:511]) {
+		t.Fatal("odd-length sniff cut through a UTF-16 code unit was rejected")
 	}
 }

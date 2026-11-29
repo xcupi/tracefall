@@ -1,7 +1,9 @@
 package detect
 
 import (
+	"strings"
 	"testing"
+
 	"tracefall/internal/model"
 )
 
@@ -83,17 +85,59 @@ func TestMemoryNetwork_IsNotAlsoCountedByTheNameOnlyTemporalRule(t *testing.T) {
 	}
 }
 
+// listedProcess is a process the ACTIVE list returned. A pslist that ran
+// without an error is not the same fact as an active list that yielded a
+// readable process: on the real image pslist reported two blank rows and
+// "ok", and treating that as a readable list turned 55 pool-scan-only
+// processes into rootkit leads.
+func listedProcess(p model.Event) model.Event {
+	listed := p
+	listed.ID, listed.PID, listed.ProcessName = "listed", 4, "System"
+	listed.ProcessPath, listed.CommandLine = `C:\Windows\System32\ntoskrnl.exe`, ""
+	listed.Timestamp = mustTime("2024-01-01T00:00:00Z")
+	listed.Extra = map[string]string{"memory_source": "pslist", "image_file_name": "System"}
+	return listed
+}
+
 func TestMemorySignals_UnlinkedProcessRequiresSuccessfulComparisons(t *testing.T) {
 	p, _ := memoryProcessFixture()
 	p.Extra = map[string]string{"hidden_process": "true", "memory_source": "psscan"}
 	s := model.Event{ID: "snapshot", CaseID: p.CaseID, CollectionID: p.CollectionID, Host: p.Host, ArtifactType: p.ArtifactType, EventType: model.EventMemorySnapshot, Timestamp: mustTime("2024-01-01T00:45:00Z"), Extra: map[string]string{"plugins": "pslist:ok,psscan:ok"}}
-	f := memoryRuleFindings(t, []model.Event{p, s})
+	f := memoryRuleFindings(t, []model.Event{p, s, listedProcess(p)})
 	if len(f) != 1 || f[0].Severity != model.SeverityMedium || f[0].Confidence != model.ConfidenceLow {
 		t.Fatalf("want explicitly heuristic process-list discrepancy, got %+v", f)
 	}
 	s.Extra["plugins"] = "pslist:failed,psscan:ok"
-	if f := memoryRuleFindings(t, []model.Event{p, s}); len(f) != 0 {
+	if f := memoryRuleFindings(t, []model.Event{p, s, listedProcess(p)}); len(f) != 0 {
 		t.Fatalf("failed pslist does not establish a hidden process: %+v", f)
+	}
+}
+
+func TestMemorySignals_UnreadableActiveListIsSilent(t *testing.T) {
+	// The real shape: pslist "ran" and returned two rows with no name and no
+	// create time, so the volatility parser stored no pslist-sourced process.
+	// There is then no readable active list to be absent from, and the rule
+	// must not claim one.
+	p, _ := memoryProcessFixture()
+	p.Extra = map[string]string{"hidden_process": "true", "memory_source": "psscan"}
+	s := model.Event{ID: "snapshot", CaseID: p.CaseID, CollectionID: p.CollectionID, Host: p.Host, ArtifactType: p.ArtifactType, EventType: model.EventMemorySnapshot, Timestamp: mustTime("2024-01-01T00:45:00Z"),
+		Extra: map[string]string{"plugins": "pslist:ok,psscan:ok", "skipped_rows": "2"}}
+	if f := memoryRuleFindings(t, []model.Event{p, s}); len(f) != 0 {
+		t.Fatalf("a pslist that stored no usable process must not be reported as a read process list, got %+v", f)
+	}
+
+	// A process that is still a legitimate lead on its own grounds (private
+	// executable memory with a PE header) must keep firing, and must not
+	// borrow the unreadable-list wording.
+	region := p
+	region.ID, region.EventType, region.Timestamp = "region", model.EventMemoryInjection, mustTime("2024-01-01T00:45:00Z")
+	region.Extra = map[string]string{"private_memory": "1", "protection": "PAGE_EXECUTE_READWRITE", "pe_header": "true", "start_vpn": "0x400000"}
+	f := memoryRuleFindings(t, []model.Event{p, region, s})
+	if len(f) != 1 {
+		t.Fatalf("the PE-header lead disappeared with the unreadable pslist: %+v", f)
+	}
+	if strings.Contains(f[0].Description, "successfully read active process list") {
+		t.Errorf("a finding claims the active process list was read when pslist stored nothing: %q", f[0].Description)
 	}
 }
 

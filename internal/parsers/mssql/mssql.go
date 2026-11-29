@@ -30,6 +30,19 @@ var client = regexp.MustCompile(`(?i)\[CLIENT: ([^\]]*)\]`)
 
 var engineName = regexp.MustCompile(`(?i)^errorlog(?:\.[0-9]+)?$`)
 var agentName = regexp.MustCompile(`(?i)^sqlagent\.(out|[0-9]+|out\.[0-9]+)$`)
+var systemSpid = regexp.MustCompile(`(?i)^spid[0-9]+s$`)
+
+// recordedServerName reports whether a record is the engine's recorded
+// server-name line. A Windows ERRORLOG writes that line from a startup system
+// session (for example spid17s), not only from the source token "Server" that
+// an early fixture used. The message prefix is what distinguishes it from
+// statement text; a normal session's spid is not accepted.
+func recordedServerName(source, message string) bool {
+	if !strings.HasPrefix(strings.ToLower(message), "server name is '") {
+		return false
+	}
+	return strings.EqualFold(source, "Server") || systemSpid.MatchString(source)
+}
 
 // Parser selects engine or Agent text record layouts.
 type Parser struct{ Agent bool }
@@ -116,6 +129,72 @@ func ApplyMessage(e *model.Event, message string) {
 	}
 }
 
+// ApplyHostTimeZone converts the local wall-clock reading of one SQL text-log
+// event to UTC with the collection's recorded host zone. It is the one rule
+// both the parser and the re-runnable enrichment use, so a record converted at
+// import and the same record converted later cannot disagree.
+//
+// It converts only an undated reading that carries timestamp_local. An
+// explicit offset is already an instant; other artifact types have their own
+// time semantics. With no basis the reading stays local and the event stays
+// undated: Tracefall never assigns a zone the evidence does not record.
+func ApplyHostTimeZone(e *model.Event, basis *parsers.TimeBasis) bool {
+	if e == nil || basis == nil || !e.Timestamp.IsZero() {
+		return false
+	}
+	if e.ArtifactType != model.ArtifactMSSQLLog && e.ArtifactType != model.ArtifactSQLAgentLog {
+		return false
+	}
+	local, ok := parseLocalTimestamp(e.Extra["timestamp_local"])
+	if !ok {
+		return false
+	}
+	e.Timestamp = local.Add(time.Duration(basis.ActiveBiasMinutes) * time.Minute).UTC()
+	if e.Extra == nil {
+		e.Extra = map[string]string{}
+	}
+	e.Extra["timestamp_basis"] = convertedBasis(basis)
+	e.Extra["timestamp_zone_source"] = basis.Source
+	return true
+}
+
+// localTimeLayouts are the wall-clock layouts the two SQL Server text logs
+// write: the engine may add fractional seconds, the Agent does not.
+var localTimeLayouts = []string{"2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05"}
+
+func parseLocalTimestamp(s string) (time.Time, bool) {
+	for _, layout := range localTimeLayouts {
+		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// convertedBasis states what was done and the mechanism's limit: the hive
+// records one offset, not daylight-saving transitions, so a reading from the
+// other side of a change can be an hour off.
+func convertedBasis(basis *parsers.TimeBasis) string {
+	zone := basis.KeyName
+	if zone == "" {
+		zone = "zone name not recorded"
+	}
+	return fmt.Sprintf(
+		"local time converted with host zone from SYSTEM hive (%s, %s); one fixed offset, daylight-saving changes not applied",
+		zone, utcOffsetText(basis.ActiveBiasMinutes))
+}
+
+// utcOffsetText renders the bias as the usual UTC offset. UTC = local + bias,
+// so the offset from UTC is -bias.
+func utcOffsetText(biasMinutes int) string {
+	off := -biasMinutes
+	sign := "+"
+	if off < 0 {
+		sign, off = "-", -off
+	}
+	return fmt.Sprintf("UTC%s%02d:%02d", sign, off/60, off%60)
+}
+
 func decode(b []byte) (string, error) {
 	if len(b) >= 2 && b[0] == 255 && b[1] == 254 {
 		if len(b)%2 != 0 {
@@ -167,7 +246,7 @@ func (p Parser) ParseWithContext(path string, ctx parsers.ParseContext) (parsers
 	lines := strings.SplitAfter(text, "\n")
 	for _, line := range lines {
 		entry := engineLine.FindStringSubmatch(strings.TrimRight(line, "\r\n"))
-		if entry == nil || !strings.EqualFold(entry[2], "Server") || !strings.HasPrefix(strings.ToLower(entry[3]), "server name is '") {
+		if entry == nil || !recordedServerName(entry[2], entry[3]) {
 			continue
 		}
 		m := serverName.FindStringSubmatch(entry[3])
@@ -231,6 +310,8 @@ func (p Parser) ParseWithContext(path string, ctx parsers.ParseContext) (parsers
 			delete(e.Extra, "timestamp_local")
 			e.Extra["timestamp_original"] = m[1]
 			e.Extra["timestamp_basis"] = "explicit offset"
+		} else {
+			ApplyHostTimeZone(&e, ctx.TimeBasis)
 		}
 		out.Events = append(out.Events, e)
 		out.Raw = append(out.Raw, model.RawEvidence{SourceReference: ref, Raw: line})

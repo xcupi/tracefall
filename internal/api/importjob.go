@@ -55,8 +55,12 @@ const (
 	PhaseEnriching  = "enriching"  // phase 2: resolve hosts across the whole batch
 	PhasePersisting = "persisting" // phase 3: deduplicate and save
 	PhaseFinalizing = "finalizing" // recompute counts, update case status, audit
-	PhaseComplete   = "complete"
-	PhaseFailed     = "failed"
+	// PhaseAnalyzing runs after a MEMORY import: the collection's analysis is
+	// part of the import, so the job is not finished until the findings exist.
+	// It never appears for a disk/archive import.
+	PhaseAnalyzing = "analyzing"
+	PhaseComplete  = "complete"
+	PhaseFailed    = "failed"
 	// PhaseCancelled is a COMPLETED import that an analyst stopped part
 	// way. It is deliberately not PhaseFailed: nothing went wrong, and
 	// the files that were imported before the stop are valid evidence.
@@ -261,6 +265,22 @@ func (s *progressSink) fileParsed(events int, failed bool) {
 			p.FilesPersisted++
 		}
 	})
+}
+
+// nativeEvents adds what the native memory pass wrote for a source to the
+// job's event counter.
+//
+// Those rows are not parser records, so they are kept out of
+// ImportResult.EventCount (which stays a statement about parser output, and
+// ImportResult.NativeEventCount carries them instead). They ARE events this
+// import produced and stored, though, and the job's counter is what an analyst
+// watches while it runs: on the real native-only image it said "0 events
+// parsed" while 93,275 rows were written, which reads as a failed import.
+func (s *progressSink) nativeEvents(n int) {
+	if s == nil || s.job == nil || n <= 0 {
+		return
+	}
+	s.job.update(func(p *ImportProgress) { p.EventsParsed += n })
 }
 
 func (s *progressSink) filePersisted(newEvents, duplicateEvents int) {

@@ -15,14 +15,27 @@ import (
 // plugin name to either its rows or {"__error": "stderr text"}; the
 // script prints what the real renderer would.
 const fakeVolPy = `#!/usr/bin/python3
-import json, sys
+import json, os, sys, time
 a = sys.argv[1:]
+DEFAULT_PLUGINS = ["windows.info.Info","windows.pslist.PsList","windows.psscan.PsScan","windows.cmdline.CmdLine",
+          "windows.netscan.NetScan","windows.malware.malfind.Malfind","windows.svcscan.SvcScan",
+          "windows.cmdscan.CmdScan","windows.consoles.Consoles","windows.filescan.FileScan","windows.dumpfiles.DumpFiles",
+          "windows.malware.psxview.PsXView","windows.malware.hollowprocesses.HollowProcesses",
+          "windows.malware.processghosting.ProcessGhosting","windows.malware.pebmasquerade.PebMasquerade",
+          "windows.malware.ldrmodules.LdrModules","windows.malware.suspicious_threads.SuspiciousThreads",
+          "windows.malware.svcdiff.SvcDiff","windows.malware.drivermodule.DriverModule",
+          "windows.netstat.NetStat","windows.sessions.Sessions","windows.getsids.GetSIDs",
+          "windows.privileges.Privs","windows.dlllist.DllList","windows.registry.userassist.UserAssist",
+          "windows.registry.scheduled_tasks.ScheduledTasks","windows.shimcachemem.ShimcacheMem",
+          "windows.registry.amcache.Amcache","windows.registry.hivelist.HiveList"]
 if a and a[0] == "-h":
     print("Volatility 3 Framework 2.99.0")
     print("    plugin:")
-    for p in ["windows.info.Info","windows.pslist.PsList","windows.psscan.PsScan","windows.cmdline.CmdLine",
-              "windows.netscan.NetScan","windows.malware.malfind.Malfind","windows.svcscan.SvcScan",
-              "windows.cmdscan.CmdScan","windows.consoles.Consoles","windows.filescan.FileScan","windows.dumpfiles.DumpFiles"]:
+    plugins = DEFAULT_PLUGINS
+    sidecar = sys.argv[0] + ".plugins"
+    if os.path.exists(sidecar):
+        plugins = [x.strip() for x in open(sidecar) if x.strip()]
+    for p in plugins:
         print("    " + p)
     sys.exit(0)
 img = a[a.index("-f")+1]
@@ -47,6 +60,9 @@ if plugin == "windows.dumpfiles.DumpFiles":
 if plugin not in doc:
     sys.stderr.write("Plugin not found: " + plugin + "\n"); sys.exit(2)
 v = doc[plugin]
+if isinstance(v, dict) and "__sleep" in v:
+    time.sleep(float(v["__sleep"]))
+    v = []
 if isinstance(v, dict) and "__error" in v:
     sys.stderr.write(v["__error"] + "\n"); sys.exit(1)
 print()
@@ -88,15 +104,33 @@ func fullDoc() map[string]any {
 			map[string]any{"Variable": "Is64Bit", "Value": "True"},
 			map[string]any{"Variable": "SystemTime", "Value": "2026-02-01 09:30:00+00:00"},
 		),
-		"windows.pslist.PsList":           rows(map[string]any{"PID": 4, "PPID": 0, "ImageFileName": "System"}),
-		"windows.psscan.PsScan":           rows(map[string]any{"PID": 4, "PPID": 0, "ImageFileName": "System"}),
-		"windows.cmdline.CmdLine":         rows(map[string]any{"PID": 4, "Process": "System", "Args": "Required memory at 0x20 is inaccessible"}),
-		"windows.netscan.NetScan":         rows(),
-		"windows.malware.malfind.Malfind": rows(),
-		"windows.svcscan.SvcScan":         rows(),
-		"windows.cmdscan.CmdScan":         rows(),
-		"windows.consoles.Consoles":       rows(),
-		"windows.filescan.FileScan":       rows(),
+		"windows.pslist.PsList":                                rows(map[string]any{"PID": 4, "PPID": 0, "ImageFileName": "System"}),
+		"windows.psscan.PsScan":                                rows(map[string]any{"PID": 4, "PPID": 0, "ImageFileName": "System"}),
+		"windows.cmdline.CmdLine":                              rows(map[string]any{"PID": 4, "Process": "System", "Args": "Required memory at 0x20 is inaccessible"}),
+		"windows.netscan.NetScan":                              rows(),
+		"windows.malware.malfind.Malfind":                      rows(),
+		"windows.svcscan.SvcScan":                              rows(),
+		"windows.cmdscan.CmdScan":                              rows(),
+		"windows.consoles.Consoles":                            rows(),
+		"windows.filescan.FileScan":                            rows(),
+		"windows.malware.psxview.PsXView":                      rows(),
+		"windows.malware.hollowprocesses.HollowProcesses":      rows(),
+		"windows.malware.processghosting.ProcessGhosting":      rows(),
+		"windows.malware.pebmasquerade.PebMasquerade":          rows(),
+		"windows.malware.ldrmodules.LdrModules":                rows(),
+		"windows.malware.suspicious_threads.SuspiciousThreads": rows(),
+		"windows.malware.svcdiff.SvcDiff":                      rows(),
+		"windows.malware.drivermodule.DriverModule":            rows(),
+		"windows.netstat.NetStat":                              rows(),
+		"windows.sessions.Sessions":                            rows(),
+		"windows.getsids.GetSIDs":                              rows(),
+		"windows.privileges.Privs":                             rows(),
+		"windows.dlllist.DllList":                              rows(),
+		"windows.registry.userassist.UserAssist":               rows(),
+		"windows.registry.scheduled_tasks.ScheduledTasks":      rows(),
+		"windows.shimcachemem.ShimcacheMem":                    rows(),
+		"windows.registry.amcache.Amcache":                     rows(),
+		"windows.registry.hivelist.HiveList":                   rows(),
 	}
 }
 

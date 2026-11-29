@@ -383,8 +383,9 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 		add(ev, rawJSON(ev.Extra["memory_source"], raws...))
 	}
 
-	// ---- network
-	for i, r := range rowsOf["netscan"] {
+	// ---- network (netscan and netstat merged; one socket is one event)
+	for _, sr := range mergeSocketRows(rowsOf["netscan"], pluginName["netscan"], rowsOf["netstat"], pluginName["netstat"]) {
+		r := sr.row
 		pid, _ := intv(r, "PID")
 		lport, _ := intv(r, "LocalPort")
 		fport, _ := intv(r, "ForeignPort")
@@ -394,7 +395,7 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 			Extra: map[string]string{
 				"protocol": clip(str(r, "Proto"), 16), "state": clip(str(r, "State"), 32), "local_port": strconv.FormatInt(lport, 10),
 			},
-			SourceReference: fmt.Sprintf("windows.netscan row %d", i),
+			SourceReference: fmt.Sprintf("%s row %d", sr.plugin, sr.index),
 			Confidence:      0.8,
 		}
 		if t, ok := timeOf(r, "Created"); ok {
@@ -417,7 +418,7 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 				ev.EventType, ev.NetworkDest, ev.NetworkDestPort = model.EventNetworkConnection, foreign, int(fport)
 			}
 		}
-		add(ev, rawJSON(pluginName["netscan"], r))
+		add(ev, rawJSON(sr.plugin, r))
 	}
 
 	// ---- malfind
@@ -501,8 +502,9 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 			l, routine, junk, other := fileEvents(fr, pluginName["filescan"], snapshot, add)
 			filesNote = fmt.Sprintf("listed %d; not listed: %d in operating-system or installed-software locations, %d of other types, %d unreadable names", l, routine, other, junk)
 		}
-	} else if len(rowsOf["cmdscan"])+len(rowsOf["consoles"])+len(rowsOf["filescan"]) > 0 {
-		skipped += len(rowsOf["cmdscan"]) + len(rowsOf["consoles"]) + len(rowsOf["filescan"])
+		artifactEvents(rowsOf, pluginName, snapshot, add, &skipped)
+	} else if len(rowsOf["cmdscan"])+len(rowsOf["consoles"])+len(rowsOf["filescan"])+artifactRowCount(rowsOf) > 0 {
+		skipped += len(rowsOf["cmdscan"]) + len(rowsOf["consoles"]) + len(rowsOf["filescan"]) + artifactRowCount(rowsOf)
 	}
 
 	// ---- the snapshot itself
