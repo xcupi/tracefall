@@ -451,7 +451,7 @@ func (r kerberoastingRC4TicketRule) Evaluate(events []model.Event) []model.Findi
 		title := fmt.Sprintf("RC4 Kerberos service ticket requested for %s by %s", svc, orDash(first.User))
 		desc := fmt.Sprintf(
 			"Security Event 4769 on %s recorded %d RC4-encrypted (0x17) Kerberos TGS request(s) for non-machine service %q by %s from %s (first seen %s).%s "+
-				"Requesting RC4-encrypted service tickets for user-backed SPNs is the primary indicator of Kerberoasting (offline password cracking), "+
+				"Requesting RC4-encrypted service tickets for user-backed SPNs is the primary indicator of Kerberoasting (offline credential recovery), "+
 				"though legacy services configured without AES encryption can also trigger RC4 tickets. Corroborate whether the service account supports AES and whether the requester normally accesses this service.",
 			orDash(first.Host), len(es), svc, orDash(first.User), orDash(first.NetworkSource), fmtTime(first.Timestamp), burstNote)
 		out = append(out, newFinding(first.CaseID, r.ID(), title, sev, conf, desc, []string{"T1558.003"}, es))
