@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"tracefall/internal/archive"
+	"tracefall/internal/egress"
 	"tracefall/internal/memory"
 	"tracefall/internal/model"
 	"tracefall/internal/store"
@@ -97,6 +98,11 @@ type IngestJobParams struct {
 	// only when an LLM is configured, egress permits (or the model is local),
 	// and findings exist.
 	IncludeAI *bool `json:"include_ai,omitempty"`
+	// AllowPseudonymizedAI is an explicit analyst opt-in (default false).
+	// When true, if the case's egress level is below "pseudonymized" (e.g.
+	// "none"), the pipeline raises it to "pseudonymized" through the audited
+	// SetEgressLevel path before StageEnrich runs.
+	AllowPseudonymizedAI bool `json:"allow_pseudonymized_ai,omitempty"`
 }
 
 func (p IngestJobParams) analyze() bool { return p.Analyze == nil || *p.Analyze }
@@ -670,6 +676,13 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 		res.AIReviewStatus = PipelineAISkippedDisabled
 		res.AIReviewInsightAdded = false
 	} else {
+		if p.AllowPseudonymizedAI {
+			if lvl, err := svc.EgressLevel(job.CaseID); err == nil && !lvl.AtLeast(egress.Pseudonymized) {
+				if _, err := svc.SetEgressLevel(job.CaseID, string(egress.Pseudonymized)); err != nil {
+					slog.Warn("pipeline: failed to apply explicit pseudonymized AI opt-in", "job", job.ID, "case", job.CaseID, "error", err)
+				}
+			}
+		}
 		enrichCtx, enrichCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		res.AIStatus, res.AIInsightAdded = svc.runNarrativeForPipeline(enrichCtx, job.CaseID, func() {
 			svc.setStage(job.ID, model.StageEnrich, &collectionID, &PipelineProgress{

@@ -366,6 +366,7 @@ func (s *Service) assembleReportData(in reportInputs) report.Data {
 	for _, sev := range []string{model.SeverityCritical, model.SeverityHigh, model.SeverityMedium, model.SeverityLow} {
 		d.Summary.Severity = append(d.Summary.Severity, report.Count{Name: sev, N: in.summary.SeverityCounts[sev]})
 	}
+	d.IOCs, d.IOCsOmitted = reportIOCSummary(c.ID, fs, cs, lookup)
 
 	timelineDescription := "Normalized timeline, one row per stored event, UTC."
 	if len(partialSources(in.sourceFiles)) > 0 {

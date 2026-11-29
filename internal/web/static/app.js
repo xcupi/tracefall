@@ -4115,6 +4115,10 @@ async function renderCaseList() {
         </div>
       </div>
       <p class="field-info-note">Case names must be unique (case-insensitive, trimmed of leading/trailing spaces).</p>
+      <label class="optin-checkbox small" for="new-case-allow-ai">
+        <input type="checkbox" id="new-case-allow-ai" />
+        <span>Allow pseudonymized AI narrative &amp; additional review (optional &mdash; hostnames, users, IPs, hashes, and paths are pseudonymized before sending)</span>
+      </label>
       <div class="new-case-actions">
         <button id="create-case-btn">Create case</button>
       </div>
@@ -4142,13 +4146,14 @@ async function renderCaseList() {
   document.getElementById("create-case-btn").addEventListener("click", async () => {
     const name = nameInput.value.trim();
     const description = document.getElementById("new-case-desc").value.trim();
+    const allow_pseudonymized_ai = !!document.getElementById("new-case-allow-ai")?.checked;
     clearNameFieldError();
     if (!name) {
       setNameFieldError(new Error("Name is required"));
       return;
     }
     try {
-      const c = await api("/cases", { method: "POST", body: JSON.stringify({ name, description }) });
+      const c = await api("/cases", { method: "POST", body: JSON.stringify({ name, description, allow_pseudonymized_ai }) });
       window.location.hash = `#/cases/${c.id}`;
     } catch (e) {
       setNameFieldError(e);
@@ -5082,6 +5087,11 @@ function renderCaseHeader(caseId, c, summary, staleAnalysis, invalidated) {
               <a role="menuitem" href="/api/cases/${caseId}/export" target="_blank" rel="noopener">Case JSON</a>
               <a role="menuitem" href="/api/cases/${caseId}/export/timeline.csv" target="_blank" rel="noopener">Timeline CSV</a>
               <a role="menuitem" href="/api/cases/${caseId}/export/findings.csv" target="_blank" rel="noopener">Findings CSV</a>
+              <div class="dropdown-divider" role="separator"></div>
+              <a role="menuitem" href="/api/cases/${caseId}/export/iocs.csv" target="_blank" rel="noopener">IOCs (CSV)</a>
+              <a role="menuitem" href="/api/cases/${caseId}/export/iocs.stix.json" target="_blank" rel="noopener">IOCs (STIX 2.1)</a>
+              <a role="menuitem" href="/api/cases/${caseId}/export/iocs.txt" target="_blank" rel="noopener">IOCs (Defanged TXT)</a>
+              <div class="dropdown-divider" role="separator"></div>
               <a role="menuitem" href="/api/cases/${caseId}/report.html" target="_blank" rel="noopener">Forensic report (HTML)</a>
               <a role="menuitem" href="/api/cases/${caseId}/report.pdf" target="_blank" rel="noopener">Forensic report (PDF)</a>
               <a role="menuitem" href="/api/cases/${caseId}/report.zip">Report bundle (ZIP + hash manifest)</a>
@@ -5715,7 +5725,10 @@ function renderAddEvidenceForm(caseId, expanded) {
           <p class="muted small" style="margin:8px 0 0">Drop multiple evidence files here or select them together to correlate them within this case.</p>
           <div id="upload-selected-files" class="upload-file-list"></div>
         </div>
-        <label class="small" for="upload-auto-analyze"><input type="checkbox" id="upload-auto-analyze" checked /> Automatically import all supported files, run analysis, and generate forensic report after upload</label>
+        <div class="upload-options">
+          <label class="optin-checkbox small" for="upload-auto-analyze"><input type="checkbox" id="upload-auto-analyze" checked /><span>Automatically import all supported files, run analysis, and generate forensic report after upload</span></label>
+          <label class="optin-checkbox small" for="upload-allow-ai"><input type="checkbox" id="upload-allow-ai" /><span id="upload-allow-ai-label">Allow pseudonymized AI narrative &amp; additional review (optional &mdash; hostnames, users, IPs, hashes, and paths are pseudonymized before sending)</span></label>
+        </div>
         <div id="upload-error"></div>
         <div id="upload-progress"></div>
 
@@ -7323,7 +7336,24 @@ function wireEvidenceHeader(caseId) {
   const fileInput = document.getElementById("upload-file");
   const dropzone = document.getElementById("upload-dropzone");
   const selectedBox = document.getElementById("upload-selected-files");
+  const allowAICheckbox = document.getElementById("upload-allow-ai");
+  const allowAILabel = document.getElementById("upload-allow-ai-label");
   let selectedFiles = [];
+
+  if (allowAICheckbox) {
+    api(`/cases/${caseId}/egress`)
+      .then((eg) => {
+        if (!allowAICheckbox.isConnected) return;
+        if (eg && (eg.level === "pseudonymized" || eg.level === "full")) {
+          allowAICheckbox.checked = true;
+          allowAICheckbox.disabled = true;
+          if (allowAILabel) {
+            allowAILabel.textContent = "Pseudonymized AI egress is already enabled for this case (hostnames, users, IPs, hashes, and paths are pseudonymized before sending).";
+          }
+        }
+      })
+      .catch(() => {});
+  }
 
   const renderSelectedFiles = () => {
     if (!selectedBox) return;
@@ -7411,7 +7441,9 @@ function wireEvidenceHeader(caseId) {
           bytesPrior += f.size || 0;
           uploadIds.push(uploadId);
         }
+        const allowAI = !!document.getElementById("upload-allow-ai")?.checked;
         const jobParams = uploadIds.length === 1 ? { upload_id: uploadIds[0], analyze: true } : { upload_ids: uploadIds, analyze: true };
+        if (allowAI) jobParams.allow_pseudonymized_ai = true;
         await runServerPipeline(caseId, progress, jobParams);
         return;
       }
@@ -7704,7 +7736,7 @@ function safeReportPath(path, fallback) {
   return fb.startsWith("/api/cases/") ? fb : "";
 }
 
-function renderPipelineAIStatus(aiStatus, aiInsightAdded) {
+function renderPipelineAIStatus(aiStatus, aiInsightAdded, caseId) {
   if (!aiStatus) return "";
   const map = {
     added: { badge: "AI summary included", cls: "ok-badge", note: "Pseudonymized AI narrative added to Appendix E of the report." },
@@ -7717,9 +7749,14 @@ function renderPipelineAIStatus(aiStatus, aiInsightAdded) {
   };
   const info = map[aiStatus] || { badge: `AI: ${aiStatus}`, cls: "", note: "" };
   const addedFlag = aiInsightAdded ? " ok-badge" : info.cls ? " " + info.cls : "";
+  const egressAction =
+    aiStatus === "skipped_egress" && caseId
+      ? `<a class="pipeline-egress-link" href="#/cases/${esc(caseId)}/external">Enable pseudonymized AI &rarr;</a>`
+      : "";
   return `<div class="pipeline-ai-row small">
     <span class="badge status${addedFlag}">${esc(info.badge)}</span>
     ${info.note ? `<span class="muted">${esc(info.note)}</span>` : ""}
+    ${egressAction}
   </div>`;
 }
 
@@ -7785,7 +7822,7 @@ function renderPipelineOutcome(job) {
     return `<div class="panel" style="background:var(--bg-panel); margin-top:12px; margin-bottom:0">
       <h3>${heading}</h3>
       ${analysis}
-      ${renderPipelineAIStatus(r.ai_status, !!r.ai_insight_added)}
+      ${renderPipelineAIStatus(r.ai_status, !!r.ai_insight_added, caseId)}
       ${reportReady}
       ${batchCount ? uploadStep(`${fmtCount(batchCount)} evidence collection(s) discovered`, true) : ""}
       ${uploadStep(`${fmtCount(r.files_imported || 0)} file(s) imported`, true)}

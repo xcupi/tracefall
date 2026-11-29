@@ -517,7 +517,8 @@ tr:hover td { background: rgba(var(--w),0.02); }
   top: calc(100% + var(--space-1));
   right: 0;
   z-index: 50;
-  min-width: 200px;
+  min-width: 210px;
+  max-width: calc(100vw - 24px);
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
@@ -536,6 +537,11 @@ tr:hover td { background: rgba(var(--w),0.02); }
   white-space: nowrap;
 }
 .dropdown-menu a:hover { background: rgba(var(--w),0.06); text-decoration: none; }
+.dropdown-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 3px 2px;
+}
 
 /* Evidence rows are a fixed column grid, not a flex row that lets each
    file's own text decide the layout: checkbox | filename (flexible) |
@@ -656,7 +662,8 @@ tr:hover td { background: rgba(var(--w),0.02); }
   text-decoration: none;
 }
 .investigation-row:hover { border-color: var(--accent); }
-.inv-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.inv-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.inv-row-head > * { max-width: 100%; overflow-wrap: anywhere; }
 
 /* Phase 6: analyst workflow. .analyst-assessment is deliberately a
    visually distinct box (dashed border, muted background) wherever it
@@ -1885,16 +1892,18 @@ tr:hover td { background: rgba(var(--w),0.02); }
   justify-content: flex-end;
   min-width: 0;
 }
-.user-bar { display: flex; align-items: center; gap: var(--space-3); }
+.user-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); min-width: 0; }
 .user-bar a[href="#/settings/integrations"] {
   padding: 3px 9px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: rgba(var(--w),0.04);
+  color: var(--text);
   font-weight: 500;
 }
 .user-bar a[href="#/settings/integrations"]:hover {
   border-color: var(--accent);
+  color: var(--accent-text);
   text-decoration: none;
 }
 .user-chip { display: inline-flex; align-items: center; gap: var(--space-2); }
@@ -3064,13 +3073,39 @@ details > summary { cursor: pointer; }
   flex-wrap: wrap;
 }
 .upload-dropzone-row input[type="file"] {
-  flex: 1 1 260px;
+  flex: 1 1 240px;
+  min-width: 0;
+  max-width: 100%;
   width: auto;
   min-height: 36px;
 }
 .upload-dropzone-row button {
   min-height: 36px;
   flex-shrink: 0;
+}
+.upload-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.optin-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  line-height: 1.45;
+  color: var(--text);
+  cursor: pointer;
+  margin-top: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.upload-options .optin-checkbox {
+  margin-top: 0;
+}
+.optin-checkbox input[type="checkbox"] {
+  margin-top: 2px;
+  flex: 0 0 auto;
 }
 .analysis-action-bar {
   display: flex;
@@ -3079,6 +3114,7 @@ details > summary { cursor: pointer; }
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 8px;
+  min-width: 0;
 }
 .analysis-action-bar .pipeline-report-actions {
   margin-top: 0;
@@ -3092,6 +3128,8 @@ details > summary { cursor: pointer; }
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .pipeline-report-ready {
   margin-top: 12px;
@@ -3100,16 +3138,21 @@ details > summary { cursor: pointer; }
   border-left: 3px solid var(--ok);
   border-radius: 8px;
   background: var(--bg-panel-2);
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .pipeline-report-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
+  min-width: 0;
 }
 .pipeline-report-actions a.btn-link {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   padding: 6px 12px;
   border-radius: 6px;
   font-size: 13px;
@@ -3118,10 +3161,21 @@ details > summary { cursor: pointer; }
   border: 1px solid var(--border);
   background: var(--bg-panel);
   color: var(--text);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.pipeline-report-actions a.btn-link:hover {
+  background: rgba(var(--w),0.08);
+  border-color: var(--border-strong);
+  text-decoration: none;
 }
 .pipeline-report-actions a.btn-link.primary {
   background: var(--accent, #4f46e5);
   border-color: transparent;
+  color: #ffffff;
+}
+.pipeline-report-actions a.btn-link.primary:hover {
+  background: var(--accent-hover, #4338ca);
   color: #ffffff;
 }
 .pipeline-ai-row {
@@ -3130,4 +3184,153 @@ details > summary { cursor: pointer; }
   align-items: center;
   gap: 8px;
   margin: 8px 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pipeline-egress-link {
+  color: var(--accent-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Light mode contrast polish for Phase 6-8 interactive surfaces */
+:root[data-theme="light"] .dropdown-menu {
+  background: #ffffff;
+  border-color: var(--border-strong);
+  box-shadow: 0 10px 26px rgba(15,18,26,0.14);
+}
+:root[data-theme="light"] .dropdown-menu a {
+  color: var(--text);
+}
+:root[data-theme="light"] .dropdown-menu a:hover {
+  background: #f1f2f5;
+  color: var(--text);
+}
+:root[data-theme="light"] .dropdown-divider {
+  background: rgba(15,18,26,0.12);
+}
+:root[data-theme="light"] .user-bar a[href="#/settings/integrations"] {
+  background: #ffffff;
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+:root[data-theme="light"] .user-bar a[href="#/settings/integrations"]:hover {
+  background: #f1f2f5;
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+:root[data-theme="light"] .upload-dropzone {
+  border-color: var(--border-strong);
+  background: #f8f9fb;
+  color: var(--text);
+}
+:root[data-theme="light"] .upload-dropzone.upload-dropzone-active {
+  border-color: var(--accent);
+  background: rgba(79,70,229,0.08);
+}
+:root[data-theme="light"] .pipeline-report-ready {
+  background: #f4fbf7;
+  border-color: rgba(15,122,77,0.28);
+  border-left-color: var(--ok);
+  color: var(--text);
+}
+:root[data-theme="light"] .pipeline-report-actions a.btn-link {
+  background: #ffffff;
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+:root[data-theme="light"] .pipeline-report-actions a.btn-link:hover {
+  background: #f1f2f5;
+  color: var(--text);
+}
+:root[data-theme="light"] .pipeline-report-actions a.btn-link.primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: #ffffff;
+}
+:root[data-theme="light"] .pipeline-report-actions a.btn-link.primary:hover {
+  background: #4338ca;
+  color: #ffffff;
+}
+:root[data-theme="light"] .analyst-assessment {
+  background: #f8f9fb;
+  border-color: var(--border-strong);
+}
+:root[data-theme="light"] .investigation-row {
+  background: #f8f9fb;
+  border-color: var(--border-strong);
+}
+:root[data-theme="light"] .investigation-row:hover {
+  background: #ffffff;
+  border-color: var(--accent);
+}
+:root[data-theme="light"] .pipeline-egress-link {
+  color: var(--accent-text);
+}
+
+/* Tablet (768px) and Mobile (390px) responsive layout polish */
+@media (max-width: 768px) {
+  .topbar {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+  .user-bar {
+    gap: var(--space-2);
+  }
+  .upload-dropzone-row input[type="file"] {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+  .analysis-action-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .analysis-action-bar .pipeline-report-actions {
+    width: 100%;
+  }
+  .dropdown-menu {
+    right: 0;
+    left: auto;
+    max-width: calc(100vw - 24px);
+  }
+}
+
+@media (max-width: 480px) {
+  .case-header-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .dropdown-menu {
+    left: 0;
+    right: auto;
+    min-width: 190px;
+    max-width: calc(100vw - 28px);
+  }
+  .dropdown-menu a {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .upload-dropzone {
+    padding: 10px 12px;
+  }
+  .upload-dropzone-row button {
+    width: 100%;
+  }
+  .pipeline-report-ready {
+    padding: 10px 12px;
+  }
+  .pipeline-report-actions a.btn-link {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+  .analyst-assessment-row .status-select,
+  .analyst-assessment-row .analyst-note-input,
+  .analyst-assessment-row button {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+  .pipeline-egress-link {
+    white-space: normal;
+  }
 }
