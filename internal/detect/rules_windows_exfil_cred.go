@@ -176,8 +176,8 @@ func (externalFTPExfiltrationRule) Inputs() model.EventFilter {
 }
 
 const (
-	ftpExfilMinBytes   = 5 << 20 // 5 MiB outbound upload threshold
-	ftpExfilMinRatio   = 5       // outbound bytes must be >= 5x inbound bytes
+	ftpExfilMinBytes = 5 << 20 // 5 MiB outbound upload threshold
+	ftpExfilMinRatio = 5       // outbound bytes must be >= 5x inbound bytes
 )
 
 func isPublicIPv4OrV6(raw string) bool {
