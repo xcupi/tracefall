@@ -55,10 +55,12 @@ const (
 	kindSystemdService
 	kindSystemdTimer
 	kindSSHAuthorizedKeys
+	kindRCLocal
 )
 
 var (
 	cronFieldRe = regexp.MustCompile(`^[0-9*,/\-A-Za-z]+$`)
+	rcExitZero  = regexp.MustCompile(`^exit(?:\s+0)?\s*;?\s*(?:#.*)?$`)
 	sshKeyTypes = map[string]bool{
 		"ssh-rsa":                                  true,
 		"ssh-ed25519":                              true,
@@ -187,6 +189,11 @@ func classifyPath(relPath string) artifactKind {
 		return kindUserCron
 	}
 
+	// 4. SysV /etc/rc.local and /etc/rc.d/rc.local.
+	if strings.HasSuffix(p, "/etc/rc.local") || strings.HasSuffix(p, "/etc/rc.d/rc.local") {
+		return kindRCLocal
+	}
+
 	return kindUnknown
 }
 
@@ -235,6 +242,8 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 		return parseSystemdUnit(f, sourcePath, "timer")
 	case kindSSHAuthorizedKeys:
 		return parseAuthorizedKeys(f, sourcePath)
+	case kindRCLocal:
+		return parseRCLocal(f, sourcePath)
 	default:
 		return parsers.ParseResult{}, fmt.Errorf("linuxpersist: unsupported kind for %q", sourcePath)
 	}
@@ -978,6 +987,109 @@ func unquoteSSHValue(s string) string {
 		s = s[1 : len(s)-1]
 	}
 	return strings.ReplaceAll(s, `\"`, `"`)
+}
+
+// ---------- 4. SysV /etc/rc.local parser ----------
+
+func parseRCLocal(r io.Reader, sourcePath string) (parsers.ParseResult, error) {
+	cov := &model.ParseCoverage{}
+	var out parsers.ParseResult
+	rd := bufio.NewReaderSize(r, 32<<10)
+
+	unitName := filepath.Base(strings.ReplaceAll(sourcePath, `\`, "/"))
+	lineNo := 0
+	for {
+		line, tooLong, err := readLine(rd)
+		if err == io.EOF && line == "" && !tooLong {
+			break
+		}
+		if err != nil && err != io.EOF {
+			cov.RecordsFailed++
+			out.Coverage = cov
+			return out, err
+		}
+		lineNo++
+		if lineNo == 1 {
+			line = strings.TrimPrefix(line, "\xef\xbb\xbf")
+		}
+		if tooLong {
+			cov.RecordsRead++
+			cov.Unmapped++
+			if err == io.EOF {
+				break
+			}
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || rcExitZero.MatchString(trimmed) {
+			if err == io.EOF {
+				break
+			}
+			continue
+		}
+		if len(out.Events) >= maxEvents {
+			cov.LimitReached = true
+			break
+		}
+
+		procPath, procName := extractRCLocalExec(trimmed)
+		extra := map[string]string{
+			"unit_name":       unitName,
+			"init_flavor":     "rc_local",
+			"source_path":     sourcePath,
+			"line_number":     strconv.Itoa(lineNo),
+			"timestamp_known": "false",
+			"timestamp_basis": "rc.local files record boot-time startup commands, not modification or execution timestamps",
+		}
+
+		ref := "line:" + strconv.Itoa(lineNo)
+		ev := model.Event{
+			EventType:       model.EventLinuxSystemdUnit,
+			User:            "root",
+			ProcessName:     procName,
+			ProcessPath:     procPath,
+			CommandLine:     trimmed,
+			FilePath:        sourcePath,
+			ArtifactType:    model.ArtifactLinuxPersistence,
+			Parser:          parserName,
+			SourceReference: ref,
+			Confidence:      0.95,
+			Extra:           extra,
+		}
+		rawJSON, _ := json.Marshal(map[string]any{
+			"source_path": sourcePath,
+			"line_number": lineNo,
+			"init_flavor": "rc_local",
+			"command":     trimmed,
+		})
+		out.Events = append(out.Events, ev)
+		out.Raw = append(out.Raw, model.RawEvidence{SourceReference: ref, Raw: string(rawJSON)})
+		cov.RecordsRead++
+		cov.Mapped++
+		cov.Undated++
+
+		if err == io.EOF {
+			break
+		}
+	}
+	out.Coverage = cov
+	return out, nil
+}
+
+func extractRCLocalExec(cmd string) (procPath, procName string) {
+	fields := strings.Fields(cmd)
+	for _, f := range fields {
+		tok := strings.Trim(f, `"'`)
+		if tok == "" {
+			continue
+		}
+		// Skip leading shell variable assignments like PATH=/usr/bin.
+		if eq := strings.IndexByte(tok, '='); eq > 0 && !strings.Contains(tok[:eq], "/") {
+			continue
+		}
+		return tok, filepath.Base(tok)
+	}
+	return "", ""
 }
 
 // userFromLinuxPath infers the owning account from standard Linux paths:

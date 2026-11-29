@@ -13,6 +13,26 @@ import (
 // can legitimately have been running for days before creating its child.
 const parentLookupWindow = 2 * time.Hour
 
+const (
+	// maxChainsPerSignature bounds repetitive identical (host, title) process
+	// chains (e.g. collector loops spawning thousands of identical pairs).
+	maxChainsPerSignature = 10
+	// maxProcessChainsPerCase bounds total emitted process_chain correlations
+	// per case so analysis stays fast and high-signal lineages stay visible.
+	maxProcessChainsPerCase = 500
+	maxChainDepthTraverse   = 32
+)
+
+type processChainCandidate struct {
+	corr      model.Correlation
+	parentID  string
+	childID   string
+	strong    bool
+	selfSpawn bool
+	origIdx   int
+	chainLen  int
+}
+
 func processScope(e model.Event) string {
 	return strings.Join([]string{e.CaseID, e.Host, e.CollectionID}, "\x00")
 }
@@ -48,7 +68,8 @@ func BuildProcessChains(caseID string, events []model.Event) []model.Correlation
 		k := scope + "\x00" + e.ProcessName
 		byName[k] = append(byName[k], e)
 	}
-	var out []model.Correlation
+	var candidates []processChainCandidate
+	sigCounts := map[string]int{}
 	for _, child := range creates {
 		if child.Host == "" || !processTime(child) || (child.PID > 0 && child.PID == child.PPID) || (child.CaseID != "" && child.CaseID != caseID) {
 			continue
@@ -56,22 +77,22 @@ func BuildProcessChains(caseID string, events []model.Event) []model.Correlation
 		scope := processScope(child)
 		pg := child.Extra["parent_process_guid"]
 		identified := pg != "" || child.PPID > 0
-		var candidates []model.Event
+		var parentCandidates []model.Event
 		switch {
 		case child.PPID > 0:
-			candidates = byPID[fmt.Sprintf("%s\x00%d", scope, child.PPID)]
+			parentCandidates = byPID[fmt.Sprintf("%s\x00%d", scope, child.PPID)]
 		case pg != "":
-			candidates = byGUID[scope+"\x00"+pg]
+			parentCandidates = byGUID[scope+"\x00"+pg]
 		default:
 			if child.ParentProcessName == "" || child.ArtifactType == model.ArtifactMemoryAnalysis {
 				continue
 			}
-			candidates = byName[scope+"\x00"+child.ParentProcessName]
+			parentCandidates = byName[scope+"\x00"+child.ParentProcessName]
 		}
 		var parent model.Event
 		count := 0
 		ambiguous := false
-		for _, p := range candidates {
+		for _, p := range parentCandidates {
 			if p.ID == child.ID {
 				continue
 			}
@@ -143,7 +164,113 @@ func BuildProcessChains(caseID string, events []model.Event) []model.Correlation
 			title = "Hypothetical: " + title
 			desc = fmt.Sprintf("Hypothetical parent-name relationship: %s and %s on host %s have compatible names and ordered timestamps. Missing process or acquisition identity prevents attribution to a particular parent instance; causation is not established.", parent.ProcessName, child.ProcessName, child.Host)
 		}
-		out = append(out, model.Correlation{CaseID: caseID, Type: model.CorrelationProcessChain, Title: title, Description: desc, EventIDs: []string{parent.ID, child.ID}, FirstSeen: parent.Timestamp, LastSeen: child.Timestamp})
+		sig := strings.ToLower(child.Host) + "|" + strings.ToLower(title)
+		if sigCounts[sig] >= maxChainsPerSignature {
+			continue
+		}
+		sigCounts[sig]++
+		candidates = append(candidates, processChainCandidate{
+			corr: model.Correlation{
+				CaseID:      caseID,
+				Type:        model.CorrelationProcessChain,
+				Title:       title,
+				Description: desc,
+				EventIDs:    []string{parent.ID, child.ID},
+				FirstSeen:   parent.Timestamp,
+				LastSeen:    child.Timestamp,
+			},
+			parentID:  parent.ID,
+			childID:   child.ID,
+			strong:    strong,
+			selfSpawn: strings.EqualFold(parent.ProcessName, child.ProcessName),
+			origIdx:   len(candidates),
+		})
+	}
+	return capProcessChainCandidates(candidates)
+}
+
+func capProcessChainCandidates(candidates []processChainCandidate) []model.Correlation {
+	if len(candidates) == 0 {
+		return nil
+	}
+	if len(candidates) > maxProcessChainsPerCase {
+		parentOf := make(map[string]string, len(candidates))
+		childrenOf := make(map[string][]string, len(candidates))
+		for _, c := range candidates {
+			parentOf[c.childID] = c.parentID
+			childrenOf[c.parentID] = append(childrenOf[c.parentID], c.childID)
+		}
+		ancMemo := make(map[string]int, len(candidates))
+		var ancDepth func(id string, depth int) int
+		ancDepth = func(id string, depth int) int {
+			if depth >= maxChainDepthTraverse {
+				return 0
+			}
+			if v, ok := ancMemo[id]; ok {
+				return v
+			}
+			p, ok := parentOf[id]
+			if !ok || p == id {
+				ancMemo[id] = 0
+				return 0
+			}
+			ancMemo[id] = 0 // break any cycle
+			v := 1 + ancDepth(p, depth+1)
+			ancMemo[id] = v
+			return v
+		}
+		descMemo := make(map[string]int, len(candidates))
+		var descDepth func(id string, depth int) int
+		descDepth = func(id string, depth int) int {
+			if depth >= maxChainDepthTraverse {
+				return 0
+			}
+			if v, ok := descMemo[id]; ok {
+				return v
+			}
+			kids := childrenOf[id]
+			if len(kids) == 0 {
+				descMemo[id] = 0
+				return 0
+			}
+			descMemo[id] = 0 // break any cycle
+			best := 0
+			for _, k := range kids {
+				if k == id {
+					continue
+				}
+				if d := 1 + descDepth(k, depth+1); d > best {
+					best = d
+				}
+			}
+			descMemo[id] = best
+			return best
+		}
+		for i := range candidates {
+			c := &candidates[i]
+			c.chainLen = ancDepth(c.parentID, 0) + 1 + descDepth(c.childID, 0)
+		}
+		sort.Slice(candidates, func(i, j int) bool {
+			a, b := candidates[i], candidates[j]
+			if a.selfSpawn != b.selfSpawn {
+				return !a.selfSpawn
+			}
+			if a.strong != b.strong {
+				return a.strong
+			}
+			if a.chainLen != b.chainLen {
+				return a.chainLen > b.chainLen
+			}
+			return a.origIdx < b.origIdx
+		})
+		candidates = candidates[:maxProcessChainsPerCase]
+		sort.Slice(candidates, func(i, j int) bool {
+			return candidates[i].origIdx < candidates[j].origIdx
+		})
+	}
+	out := make([]model.Correlation, len(candidates))
+	for i, c := range candidates {
+		out[i] = c.corr
 	}
 	return out
 }

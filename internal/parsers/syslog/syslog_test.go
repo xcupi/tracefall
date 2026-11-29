@@ -23,18 +23,25 @@ func writeLog(t *testing.T, name, body string) string {
 
 func TestDetect(t *testing.T) {
 	p := New()
-	for _, ok := range []string{"syslog", "var/log/syslog", `[root]\var\log\syslog`, "SYSLOG", "syslog.1"} {
+	for _, ok := range []string{
+		"syslog", "var/log/syslog", `[root]\var\log\syslog`, "SYSLOG", "syslog.1",
+		"kern.log", "var/log/kern.log", "var/log/kern.log.0", "var/log/kern.log.1",
+		"messages", "var/log/messages", "var/log/messages.1", "var/log/messages-20260321",
+	} {
 		if !p.Detect(ok) {
 			t.Errorf("Detect(%q) = false, want true", ok)
 		}
 	}
-	for _, no := range []string{"syslog.2.gz", "syslog.1.gz", "syslogd", "messages", "auth.log"} {
+	for _, no := range []string{
+		"syslog.2.gz", "syslog.1.gz", "syslogd", "auth.log",
+		"kern.log.1.gz", "kern.log.gz", "messages.1.gz", "messages.bz2",
+	} {
 		if p.Detect(no) {
 			t.Errorf("Detect(%q) = true; compressed or unrelated files must not be claimed", no)
 		}
 	}
 	if p.DetectContent([]byte("Mar 21 16:25:01 h CRON[1]: (root) CMD (x)")) {
-		t.Error("DetectContent claimed a text file; syslog has no signature")
+		t.Error("DetectContent claimed a text file; syslog has no unique content-only signature")
 	}
 }
 
@@ -178,17 +185,66 @@ func parseText(t *testing.T, name, body string) parsers.ParseResult {
 	return res
 }
 
-func TestDetect_DaemonLogButNotMessages(t *testing.T) {
+func TestDetect_DaemonKernAndMessagesWithContentConfirmation(t *testing.T) {
 	p := New()
-	for _, ok := range []string{"daemon.log", "var/log/daemon.log", "DAEMON.LOG", "daemon.log.1"} {
+	for _, ok := range []string{
+		"daemon.log", "var/log/daemon.log", "DAEMON.LOG", "daemon.log.1",
+		"kern.log", "var/log/kern.log", "kern.log.0", "kern.log.1",
+		"messages", "var/log/messages", "messages.1",
+	} {
 		if !p.Detect(ok) {
-			t.Errorf("Detect(%q) = false", ok)
+			t.Errorf("Detect(%q) = false, want true", ok)
 		}
 	}
-	for _, no := range []string{"messages", "daemon.log.gz", "daemon.logger", "kern.log"} {
+	for _, no := range []string{"daemon.log.gz", "daemon.logger", "kern.log.2.gz", "messages.gz", "messages.txt"} {
 		if p.Detect(no) {
-			t.Errorf("Detect(%q) = true", no)
+			t.Errorf("Detect(%q) = true, want false", no)
 		}
+	}
+
+	// ConfirmContent accepts BSD and ISO-8601 syslog headers, rejects non-syslog / binary.
+	for _, good := range [][]byte{
+		[]byte("Mar 21 16:25:01 host01 kernel: [ 0.000000] Linux version 6.1.0\n"),
+		[]byte("Mar  5 08:00:00 host01 CRON[100]: (root) CMD (/usr/bin/true)\n"),
+		[]byte("2026-03-21T16:25:01.123456+00:00 host01 kernel: [ 0.000000] Booting Linux\n"),
+		[]byte("2026-03-21T16:25:01Z host01 mysqld[7275]: ready for connections.\n"),
+	} {
+		if !p.ConfirmContent(good) {
+			t.Errorf("ConfirmContent(%q) = false, want true", string(good))
+		}
+	}
+	for _, bad := range [][]byte{
+		{},
+		[]byte("just some plain text messages file\n"),
+		[]byte(`{"messages": [{"id": 1}]}` + "\n"),
+		{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00},
+		{0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00},
+	} {
+		if p.ConfirmContent(bad) {
+			t.Errorf("ConfirmContent(%q) = true, want false", string(bad))
+		}
+	}
+}
+
+func TestParse_KernLogAndMessagesIncludingISO8601(t *testing.T) {
+	kernBody := "Mar 21 16:25:01 srv01 kernel: [ 0.000000] Linux version 6.1.0\n"
+	kernRes := parseText(t, "kern.log", kernBody)
+	if len(kernRes.Events) != 0 {
+		t.Fatalf("ordinary kernel boot chatter should parse cleanly with 0 events, got %d", len(kernRes.Events))
+	}
+
+	msgBody := "" +
+		"2026-03-21T16:25:01.500000+00:00 srv01 CRON[2100]: (root) CMD (/usr/local/bin/backup.sh)\n" +
+		"Mar 21 16:30:00 srv01 mysqld[7275]: 260321 16:30:00 [Note] /usr/sbin/mysqld: ready for connections.\n"
+	msgRes := parseText(t, "messages", msgBody)
+	if len(msgRes.Events) != 2 {
+		t.Fatalf("got %d events from messages, want 2", len(msgRes.Events))
+	}
+	if msgRes.Events[0].EventType != model.EventScheduledJobRun || msgRes.Events[0].Timestamp.IsZero() || msgRes.Events[0].Extra["timestamp_known"] != "true" {
+		t.Errorf("ISO-8601 messages event = %+v", msgRes.Events[0])
+	}
+	if msgRes.Events[1].EventType != model.EventServiceMessage || !msgRes.Events[1].Timestamp.IsZero() || msgRes.Events[1].Extra["timestamp_partial"] != "Mar 21 16:30:00" {
+		t.Errorf("BSD messages event = %+v", msgRes.Events[1])
 	}
 }
 

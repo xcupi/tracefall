@@ -190,7 +190,7 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 		any2xx := false
 		for _, e := range reqs {
 			status[statusClass(e.Extra["status"])]++
-			if strings.HasPrefix(e.Extra["status"], "2") {
+			if code, err := strconv.Atoi(e.Extra["status"]); err == nil && code >= 200 && code < 300 {
 				any2xx = true
 			}
 		}
@@ -200,7 +200,7 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 			sev, conf = model.SeverityLow, model.ConfidenceMedium
 		case webattack.AdminInterfaceProbe:
 			sev = model.SeverityLow
-		case webattack.WebShell:
+		case webattack.WebShell, webattack.PathTraversal, webattack.CommandInjection:
 			if any2xx {
 				sev = model.SeverityHigh
 			}

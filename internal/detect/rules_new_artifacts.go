@@ -2,6 +2,7 @@ package detect
 
 import (
 	"fmt"
+	"net/netip"
 	"regexp"
 	"sort"
 	"strings"
@@ -14,8 +15,11 @@ func newArtifactRules() []Rule {
 		psTranscriptSuspiciousCommand{},
 		linuxCronSuspiciousPersistence{},
 		linuxSystemdSuspiciousService{},
+		linuxRCLocalSuspiciousCommand{},
 		linuxSSHAuthorizedKeyRule{},
 		linuxAuditdSuspiciousExec{},
+		authBruteForceBurst{},
+		shellRawIPDownload{},
 	}
 }
 
@@ -248,6 +252,9 @@ var systemdInlineShellRe = regexp.MustCompile(`(?i)\b(?:ba|da|z|a|k)?sh\s+-c\b|\
 func (r linuxSystemdSuspiciousService) Evaluate(events []model.Event) []model.Finding {
 	var out []model.Finding
 	for _, e := range byType(events, model.EventLinuxSystemdUnit) {
+		if e.Extra["init_flavor"] == "rc_local" {
+			continue
+		}
 		var cmds []string
 		if s := strings.TrimSpace(e.Extra["exec_start"]); s != "" {
 			cmds = append(cmds, s)
@@ -500,6 +507,392 @@ func (r linuxAuditdSuspiciousExec) Evaluate(events []model.Event) []model.Findin
 	return out
 }
 
+// ---------- 6. Linux /etc/rc.local Suspicious Command ----------
+
+type linuxRCLocalSuspiciousCommand struct{}
+
+func (linuxRCLocalSuspiciousCommand) ID() string { return "linux-rclocal-suspicious-command" }
+
+func (linuxRCLocalSuspiciousCommand) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{model.EventLinuxSystemdUnit}}
+}
+
+var (
+	rcLocalDownloadRe    = regexp.MustCompile(`(?i)(?:^|[\s;&|"'(/])(?:wget|curl)\b`)
+	rcLocalFirewallRe    = regexp.MustCompile(`(?i)(?:^|[\s;&|"'(/])(?:ip6?tables|nft|ufw)\b`)
+	rcLocalNetcatRe      = regexp.MustCompile(`(?i)(?:^|[\s;&|"'(/])(?:nc|ncat|netcat)\s`)
+	rcLocalInterpreterRe = regexp.MustCompile(`(?i)(?:^|[\s;&|"'(/])(?:(?:ba|da|z|a|k)?sh\s+-c\b|(?:perl|python[23]?)\s)`)
+)
+
+func (r linuxRCLocalSuspiciousCommand) Evaluate(events []model.Event) []model.Finding {
+	var out []model.Finding
+	for _, e := range byType(events, model.EventLinuxSystemdUnit) {
+		if e.Extra["init_flavor"] != "rc_local" {
+			continue
+		}
+		cmd := strings.TrimSpace(e.CommandLine)
+		if cmd == "" {
+			continue
+		}
+
+		var reasons []string
+		techSet := map[string]bool{"T1037.004": true}
+		sev := model.SeverityMedium
+		conf := model.ConfidenceMedium
+
+		if !linuxCleanupCmdRe.MatchString(cmd) && (isEphemeralPath(e.ProcessPath) || matchesEphemeralPayloadExec(cmd)) {
+			reasons = append(reasons, "execution from temporary or shared-memory directory (/tmp, /dev/shm, /var/tmp)")
+			sev = model.SeverityHigh
+			conf = model.ConfidenceHigh
+		}
+		if linuxDownloadPipeShellRe.MatchString(cmd) || linuxDownloadChainExecRe.MatchString(cmd) {
+			reasons = append(reasons, "download cradle (wget/curl) piped or chained into shell execution")
+			techSet["T1105"] = true
+			techSet["T1059.004"] = true
+			sev = model.SeverityHigh
+			conf = model.ConfidenceHigh
+		} else if rcLocalDownloadRe.MatchString(cmd) {
+			reasons = append(reasons, "remote download utility (wget/curl) invoked at boot")
+			techSet["T1105"] = true
+		}
+		if linuxDevTCPRe.MatchString(cmd) || linuxNetcatShellRe.MatchString(cmd) || linuxInlineRevShellRe.MatchString(cmd) || rcLocalNetcatRe.MatchString(cmd) {
+			reasons = append(reasons, "network shell or netcat invocation (/dev/tcp or nc)")
+			techSet["T1059.004"] = true
+			sev = model.SeverityHigh
+			conf = model.ConfidenceHigh
+		}
+		if linuxBase64PipeShellRe.MatchString(cmd) {
+			reasons = append(reasons, "base64-decoded payload piped to shell")
+			techSet["T1027"] = true
+			techSet["T1059.004"] = true
+			sev = model.SeverityHigh
+			conf = model.ConfidenceHigh
+		}
+		if rcLocalFirewallRe.MatchString(cmd) {
+			reasons = append(reasons, "firewall rule modification (iptables/nft/ufw) at boot")
+			techSet["T1562.004"] = true
+		}
+		if rcLocalInterpreterRe.MatchString(cmd) {
+			reasons = append(reasons, "inline shell or script interpreter invocation (bash -c/perl/python)")
+			techSet["T1059.004"] = true
+		}
+
+		if len(reasons) == 0 {
+			continue
+		}
+		if len(reasons) >= 2 {
+			sev = model.SeverityHigh
+			conf = model.ConfidenceHigh
+		}
+
+		desc := fmt.Sprintf(
+			"Linux startup script %q (line %s, host %q) configures a boot command matching %s. Startup scripts are static configuration and do not prove execution; corroborate with syslog or auditd records.",
+			orUnknown(e.FilePath), orUnknown(e.Extra["line_number"]), orUnknown(e.Host), strings.Join(reasons, "; "))
+
+		out = append(out, newFinding(
+			e.CaseID, r.ID(),
+			"Suspicious command in Linux /etc/rc.local",
+			sev, conf, desc, sortedKeys(techSet), []model.Event{e},
+		))
+	}
+	sortFindingsDeterministic(out)
+	return out
+}
+
+// ---------- 7. High-Volume Failed Authentication Burst ----------
+
+const authBruteForceBurstMin = 20
+
+type authBruteForceBurst struct{}
+
+func (authBruteForceBurst) ID() string { return "auth-brute-force-burst" }
+
+func (authBruteForceBurst) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{model.EventLogonFailure, model.EventLogonSuccess}}
+}
+
+func (r authBruteForceBurst) Evaluate(events []model.Event) []model.Finding {
+	type authTuple struct{ host, user, src string }
+	succeeded := map[authTuple]bool{}
+	for _, e := range events {
+		if e.EventType != model.EventLogonSuccess {
+			continue
+		}
+		t := authTuple{
+			host: strings.ToLower(strings.TrimSpace(e.Host)),
+			user: strings.ToLower(strings.TrimSpace(e.User)),
+			src:  strings.TrimSpace(e.NetworkSource),
+		}
+		succeeded[t] = true
+	}
+
+	type groupKey struct{ host, kind, target string }
+	groups := map[groupKey][]model.Event{}
+	for _, e := range events {
+		if e.EventType != model.EventLogonFailure {
+			continue
+		}
+		h := strings.ToLower(strings.TrimSpace(e.Host))
+		u := strings.ToLower(strings.TrimSpace(e.User))
+		src := strings.TrimSpace(e.NetworkSource)
+		if succeeded[authTuple{host: h, user: u, src: src}] {
+			continue
+		}
+		var k groupKey
+		if src != "" {
+			k = groupKey{host: h, kind: "ip", target: src}
+		} else if u != "" {
+			k = groupKey{host: h, kind: "user", target: u}
+		} else {
+			continue
+		}
+		groups[k] = append(groups[k], e)
+	}
+
+	keys := make([]groupKey, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.host != b.host {
+			return a.host < b.host
+		}
+		if a.kind != b.kind {
+			return a.kind < b.kind
+		}
+		return a.target < b.target
+	})
+
+	var out []model.Finding
+	for _, k := range keys {
+		evs := groups[k]
+		if len(evs) < authBruteForceBurstMin {
+			continue
+		}
+		sort.SliceStable(evs, func(i, j int) bool {
+			if !evs[i].Timestamp.Equal(evs[j].Timestamp) {
+				return evs[i].Timestamp.Before(evs[j].Timestamp)
+			}
+			if evs[i].SourceFileID != evs[j].SourceFileID {
+				return evs[i].SourceFileID < evs[j].SourceFileID
+			}
+			if li, lj := lineOf(evs[i]), lineOf(evs[j]); li != lj {
+				return li < lj
+			}
+			return evs[i].ID < evs[j].ID
+		})
+		first, last := evs[0], evs[len(evs)-1]
+		hostDisp := orUnknown(first.Host)
+		when := formatEventSpan(first, last)
+
+		var title, desc string
+		if k.kind == "ip" {
+			userSet := map[string]bool{}
+			for _, e := range evs {
+				if u := strings.TrimSpace(e.User); u != "" {
+					userSet[u] = true
+				}
+			}
+			users := sortedKeys(userSet)
+			userSummary := "unknown accounts"
+			if len(users) > 5 {
+				userSummary = fmt.Sprintf("%s (+%d more)", strings.Join(users[:5], ", "), len(users)-5)
+			} else if len(users) > 0 {
+				userSummary = strings.Join(users, ", ")
+			}
+			title = fmt.Sprintf("High-volume failed authentication burst from %s (%d failures)", k.target, len(evs))
+			desc = fmt.Sprintf(
+				"Host %q recorded %d failed authentication attempts from source IP %s targeting %s%s with no corresponding successful logon for the failed (account, source) pairs. High-volume authentication failures are consistent with password guessing or credential stuffing, though misconfigured services can produce similar bursts.",
+				hostDisp, len(evs), k.target, userSummary, when)
+		} else {
+			title = fmt.Sprintf("High-volume failed authentication burst for %s (%d failures)", orUnknown(first.User), len(evs))
+			desc = fmt.Sprintf(
+				"Host %q recorded %d failed authentication attempts targeting account %q (source IP unrecorded)%s with no corresponding successful logon. High-volume authentication failures are consistent with password guessing, though misconfigured services can produce similar bursts.",
+				hostDisp, len(evs), orUnknown(first.User), when)
+		}
+
+		out = append(out, newFinding(
+			first.CaseID, r.ID(), title,
+			model.SeverityMedium, model.ConfidenceMedium,
+			desc, []string{"T1110.001"}, capEvents(evs),
+		))
+	}
+	return out
+}
+
+// ---------- 8. Shell Download From Raw Public IPv4 URL ----------
+
+type shellRawIPDownload struct{}
+
+func (shellRawIPDownload) ID() string { return "shell-raw-ip-download" }
+
+func (shellRawIPDownload) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{
+		model.EventBashHistoryCommand,
+		model.EventPowerShellHistoryCommand,
+		model.EventPowerShellTranscript,
+		model.EventProcessCreate,
+	}}
+}
+
+var (
+	shellDownloadToolRe = regexp.MustCompile(`(?i)(?:^|[\s;&|"'(/])(?:wget|curl)(?:\.exe)?(?:\s|$)`)
+	rawIPv4URLRe        = regexp.MustCompile(`(?i)\b(https?://)([0-9]{1,3}(?:\.[0-9]{1,3}){3})(:[0-9]{1,5})?(/[^\s'"` + "`" + `|;&<>)]+)`)
+	shellPipeExecRe     = regexp.MustCompile(`(?i)\|\s*(?:/(?:usr/)?bin/)?(?:ba|da|z|a|k)?sh\b|\|\s*(?:iex|invoke-expression)\b`)
+	rawIPExecExtRe      = regexp.MustCompile(`(?i)\.(?:sh|pl|py|elf|exe|ps1|bat|m|bin)$`)
+)
+
+func (r shellRawIPDownload) Evaluate(events []model.Event) []model.Finding {
+	type groupKey struct{ host, url string }
+	type groupData struct {
+		events   []model.Event
+		high     bool
+		pipeExec bool
+		execExt  bool
+	}
+	groups := map[groupKey]*groupData{}
+
+	for _, e := range events {
+		switch e.EventType {
+		case model.EventBashHistoryCommand, model.EventPowerShellHistoryCommand, model.EventPowerShellTranscript, model.EventProcessCreate:
+		default:
+			continue
+		}
+		cmd := strings.TrimSpace(e.CommandLine)
+		if cmd == "" || !shellDownloadToolRe.MatchString(cmd) {
+			continue
+		}
+		matches := rawIPv4URLRe.FindAllStringSubmatch(cmd, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		pipeExec := shellPipeExecRe.MatchString(cmd) || linuxDownloadChainExecRe.MatchString(cmd)
+		hostNorm := strings.ToLower(strings.TrimSpace(e.Host))
+		seenURL := map[string]bool{}
+		for _, m := range matches {
+			ip := m[2]
+			if !isPublicIPv4(ip) {
+				continue
+			}
+			rawPath := strings.TrimRight(m[4], ".,;:")
+			if rawPath == "" {
+				continue
+			}
+			normURL := strings.ToLower(m[1]) + ip + m[3] + rawPath
+			if seenURL[normURL] {
+				continue
+			}
+			seenURL[normURL] = true
+
+			pathOnly := rawPath
+			if q := strings.IndexAny(pathOnly, "?#"); q >= 0 {
+				pathOnly = pathOnly[:q]
+			}
+			execExt := rawIPExecExtRe.MatchString(pathOnly)
+			k := groupKey{host: hostNorm, url: normURL}
+			g := groups[k]
+			if g == nil {
+				g = &groupData{}
+				groups[k] = g
+			}
+			g.events = append(g.events, e)
+			if pipeExec {
+				g.pipeExec = true
+				g.high = true
+			}
+			if execExt {
+				g.execExt = true
+				g.high = true
+			}
+		}
+	}
+
+	keys := make([]groupKey, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].host != keys[j].host {
+			return keys[i].host < keys[j].host
+		}
+		return keys[i].url < keys[j].url
+	})
+
+	var out []model.Finding
+	for _, k := range keys {
+		g := groups[k]
+		sort.SliceStable(g.events, func(i, j int) bool {
+			if !g.events[i].Timestamp.Equal(g.events[j].Timestamp) {
+				return g.events[i].Timestamp.Before(g.events[j].Timestamp)
+			}
+			return g.events[i].ID < g.events[j].ID
+		})
+		first, last := g.events[0], g.events[len(g.events)-1]
+		sev := model.SeverityMedium
+		var qualifiers []string
+		if g.pipeExec {
+			sev = model.SeverityHigh
+			qualifiers = append(qualifiers, "piped or chained directly into shell execution")
+		}
+		if g.execExt {
+			sev = model.SeverityHigh
+			qualifiers = append(qualifiers, "target path has an executable or script extension")
+		}
+		qualClause := ""
+		if len(qualifiers) > 0 {
+			qualClause = " Escalated to high severity because " + strings.Join(qualifiers, " and ") + "."
+		}
+		title := fmt.Sprintf("Shell download from raw public IPv4 URL: %s", clipText(k.url, 120))
+		desc := fmt.Sprintf(
+			"Host %q (user %q) recorded %d wget/curl command(s) referencing raw public IPv4 URL %q%s.%s Legitimate package managers and software distribution typically use domain names; fetching payloads directly from a bare public IPv4 address is a common malware staging indicator.",
+			orUnknown(first.Host), orUnknown(first.User), len(g.events), k.url, formatEventSpan(first, last), qualClause)
+
+		out = append(out, newFinding(
+			first.CaseID, r.ID(), title,
+			sev, model.ConfidenceMedium,
+			desc, []string{"T1105"}, capEvents(g.events),
+		))
+	}
+	return out
+}
+
+func isPublicIPv4(s string) bool {
+	addr, err := netip.ParseAddr(s)
+	if err != nil || !addr.Is4() {
+		return false
+	}
+	if addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return false
+	}
+	b := addr.As4()
+	if b[0] == 0 || (b[0] == 100 && b[1] >= 64 && b[1] <= 127) || b[0] >= 240 {
+		return false
+	}
+	return true
+}
+
+func formatEventSpan(first, last model.Event) string {
+	if !first.Timestamp.IsZero() && !last.Timestamp.IsZero() {
+		if first.Timestamp.Equal(last.Timestamp) {
+			return " at " + fmtTime(first.Timestamp)
+		}
+		return fmt.Sprintf(" between %s and %s", fmtTime(first.Timestamp), fmtTime(last.Timestamp))
+	}
+	fp := strings.TrimSpace(first.Extra["timestamp_partial"])
+	lp := strings.TrimSpace(last.Extra["timestamp_partial"])
+	if fp != "" {
+		if lp != "" && lp != fp {
+			return fmt.Sprintf(" between %q and %q (no year in log)", fp, lp)
+		}
+		return fmt.Sprintf(" at %q (no year in log)", fp)
+	}
+	if lt := strings.TrimSpace(first.Extra["local_time_recorded"]); lt != "" {
+		return fmt.Sprintf(" at %s (local time, zone unrecorded)", lt)
+	}
+	return ""
+}
+
 // ---------- helpers ----------
 
 func isEphemeralPath(p string) bool {
@@ -616,5 +1009,37 @@ func init() {
 		Basis:          "High severity for credential file access, dynamic linker hijacking, SUID assignment, or reverse shells; confidence is medium for standalone chmod +s (which can occur during software installation) and high for credential theft, LD_PRELOAD, or reverse shells.",
 		Escalates:      []string{"Direct /etc/shadow access by non-standard process", "LD_PRELOAD or /etc/ld.so.preload reference", "Reverse shell execution (/dev/tcp, nc -e, python socket)", "Multiple indicators in one execution"},
 		Techniques:     []string{"T1003.008", "T1574.006", "T1548.001", "T1059.004"},
+	}
+	ruleDocs["linux-rclocal-suspicious-command"] = RuleDoc{
+		Title:          "Suspicious command in Linux /etc/rc.local",
+		Detects:        "Commands in /etc/rc.local or /etc/rc.d/rc.local launching binaries from /tmp or /dev/shm, invoking wget/curl, modifying iptables/firewall rules, opening reverse shells (/dev/tcp, nc), or running inline interpreters (bash -c, perl, python).",
+		BaseSeverity:   model.SeverityMedium,
+		MaxSeverity:    model.SeverityHigh,
+		BaseConfidence: model.ConfidenceMedium,
+		MaxConfidence:  model.ConfidenceHigh,
+		Basis:          "Medium severity/confidence for standalone remote downloads, firewall modifications, or inline interpreters in rc.local; escalates to high severity and high confidence for /tmp or /dev/shm execution, download-to-shell cradles, reverse shells, netcat, base64-to-shell, or multiple combined indicators.",
+		Escalates:      []string{"Execution from /tmp, /dev/shm, or /var/tmp", "Download cradle piped or chained into shell", "Reverse shell (/dev/tcp, nc) or base64-to-shell payload", "Multiple suspicious indicators in one command"},
+		Techniques:     []string{"T1037.004", "T1059.004", "T1105", "T1562.004", "T1027"},
+	}
+	ruleDocs["auth-brute-force-burst"] = RuleDoc{
+		Title:          "High-volume failed authentication burst",
+		Detects:        "Twenty or more failed authentication events from the same (host, source IP) or targeting the same (host, user) when no source IP is recorded, excluding (host, user, source IP) tuples that already recorded a successful logon.",
+		BaseSeverity:   model.SeverityMedium,
+		MaxSeverity:    model.SeverityMedium,
+		BaseConfidence: model.ConfidenceMedium,
+		MaxConfidence:  model.ConfidenceMedium,
+		Basis:          "Medium severity and medium confidence for unsuccessful high-volume authentication bursts. Pairs that achieved a subsequent successful logon are suppressed here because brute-force-then-success rules escalate those separately to high severity.",
+		Techniques:     []string{"T1110.001"},
+	}
+	ruleDocs["shell-raw-ip-download"] = RuleDoc{
+		Title:          "Shell download from raw public IPv4 URL",
+		Detects:        "wget or curl commands in shell histories, PowerShell transcripts, or process creation records fetching a resource directly from a public IPv4 URL (skipping private, loopback, link-local, and non-public IPv4 ranges).",
+		BaseSeverity:   model.SeverityMedium,
+		MaxSeverity:    model.SeverityHigh,
+		BaseConfidence: model.ConfidenceMedium,
+		MaxConfidence:  model.ConfidenceMedium,
+		Basis:          "Medium severity and medium confidence for fetching arbitrary content from a bare public IPv4 address; escalates to high severity when piped/chained into a shell interpreter or fetching an executable or script file extension.",
+		Escalates:      []string{"Download piped or chained into a shell interpreter (severity to high)", "URL path targets an executable or script extension (.sh, .pl, .py, .elf, .exe, .ps1, .bat, .m, .bin) (severity to high)"},
+		Techniques:     []string{"T1105"},
 	}
 }

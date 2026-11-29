@@ -181,3 +181,43 @@ func TestParseStreamCancellationAndSinkError(t *testing.T) {
 		t.Errorf("expected cancel with LimitReached, got err=%v cov=%+v", err, cov)
 	}
 }
+
+func TestParseSkipsNonExecSyscallsEvenWithProctitle(t *testing.T) {
+	logData := strings.Join([]string{
+		// Non-exec statx (syscall=332) with PATH + PROCTITLE must NOT emit process_create.
+		`type=SYSCALL msg=audit(1700000100.100:701): arch=c000003e syscall=332 success=yes exit=0 ppid=1000 pid=2001 auid=0 uid=0 comm="stat" exe="/usr/bin/stat"`,
+		`type=PATH msg=audit(1700000100.100:701): item=0 name="/etc/passwd" nametype=NORMAL`,
+		`type=PROCTITLE msg=audit(1700000100.100:701): proctitle=` + hexStr("stat\x00/etc/passwd"),
+		// Non-exec openat (syscall=257) with PROCTITLE must NOT emit process_create.
+		`type=SYSCALL msg=audit(1700000100.200:702): arch=c000003e syscall=257 success=yes exit=3 ppid=1000 pid=2002 auid=0 uid=0 comm="xargs" exe="/usr/bin/xargs"`,
+		`type=PROCTITLE msg=audit(1700000100.200:702): proctitle=` + hexStr("xargs\x00md5sum"),
+		// Enriched non-exec syscall with SYSCALL=statx must NOT emit process_create.
+		`type=SYSCALL msg=audit(1700000100.250:703): arch=c000003e syscall=332 success=yes exit=0 ppid=1000 pid=2003 comm="find" exe="/usr/bin/find"` + "\x1d" + `ARCH=x86_64 SYSCALL=statx UID="root"`,
+		`type=PROCTITLE msg=audit(1700000100.250:703): proctitle=` + hexStr("find\x00/var/log"),
+		// Real execve (syscall=59) + EXECVE MUST emit process_create.
+		`type=SYSCALL msg=audit(1700000100.300:704): arch=c000003e syscall=59 success=yes exit=0 ppid=1000 pid=2004 auid=1000 uid=0 comm="id" exe="/usr/bin/id"`,
+		`type=EXECVE msg=audit(1700000100.300:704): argc=2 a0="/usr/bin/id" a1="-a"`,
+		`type=PROCTITLE msg=audit(1700000100.300:704): proctitle=` + hexStr("/usr/bin/id\x00-a"),
+		// Real execveat (syscall=322) without EXECVE MUST still emit process_create.
+		`type=SYSCALL msg=audit(1700000100.400:705): arch=c000003e syscall=322 success=yes exit=0 ppid=1000 pid=2005 auid=1000 uid=0 comm="uname" exe="/usr/bin/uname"`,
+		`type=PROCTITLE msg=audit(1700000100.400:705): proctitle=` + hexStr("uname\x00-a"),
+	}, "\n") + "\n"
+
+	path := writeTemp(t, "audit.log", logData)
+	res, err := New().ParseWithContext(path, parsers.ParseContext{EvidencePath: "var/log/audit/audit.log"})
+	if err != nil {
+		t.Fatalf("ParseWithContext: %v", err)
+	}
+	if len(res.Events) != 2 {
+		t.Fatalf("got %d events, want 2 (only execve/execveat): %+v", len(res.Events), res.Events)
+	}
+	if res.Events[0].EventType != model.EventProcessCreate || res.Events[0].ProcessName != "id" || res.Events[0].CommandLine != "/usr/bin/id -a" {
+		t.Errorf("ev[0] = %+v, want execve id -a", res.Events[0])
+	}
+	if res.Events[1].EventType != model.EventProcessCreate || res.Events[1].ProcessName != "uname" || res.Events[1].CommandLine != "uname -a" {
+		t.Errorf("ev[1] = %+v, want execveat uname -a", res.Events[1])
+	}
+	if res.Coverage == nil || res.Coverage.Mapped != 2 || res.Coverage.Unmapped != 3 || res.Coverage.RecordsRead != 5 {
+		t.Errorf("Coverage = %+v, want read=5 mapped=2 unmapped=3", res.Coverage)
+	}
+}

@@ -182,6 +182,39 @@ func TestWebAttackIndicators(t *testing.T) {
 	}
 }
 
+func TestWebAttackIndicators_2xxElevatesPathTraversalAndCommandInjection(t *testing.T) {
+	line := func(ip, ts, req, status string) string {
+		return fmt.Sprintf("%s - - [%s +0000] \"%s\" %s 512 \"-\" \"Mozilla\"\n", ip, ts, req, status)
+	}
+	body := "" +
+		line("203.0.113.10", "19/Apr/2026:10:00:00", "GET /cgi-bin/.%2e/.%2e/.%2e/etc/passwd HTTP/1.1", "200") +
+		line("203.0.113.11", "19/Apr/2026:10:00:01", "GET /cgi-bin/.%2e/.%2e/.%2e/etc/passwd HTTP/1.1", "404") +
+		line("203.0.113.12", "19/Apr/2026:10:00:02", "GET /run.cgi?x=1;id HTTP/1.1", "200") +
+		line("203.0.113.13", "19/Apr/2026:10:00:03", "GET /run.cgi?x=1;id HTTP/1.1", "403")
+	ev := load(t, webaccess.New(), "w2", "access.log", body)
+	got := findingsFor("web-attack-indicators", ev)
+	bySrc := map[string]model.Finding{}
+	for _, f := range got {
+		for _, ip := range []string{"203.0.113.10", "203.0.113.11", "203.0.113.12", "203.0.113.13"} {
+			if strings.Contains(f.Title, ip) {
+				bySrc[ip] = f
+			}
+		}
+	}
+	if f := bySrc["203.0.113.10"]; f.Severity != model.SeverityHigh {
+		t.Errorf("200 OK path traversal severity = %q, want high", f.Severity)
+	}
+	if f := bySrc["203.0.113.11"]; f.Severity != model.SeverityMedium {
+		t.Errorf("404 path traversal severity = %q, want medium", f.Severity)
+	}
+	if f := bySrc["203.0.113.12"]; f.Severity != model.SeverityHigh {
+		t.Errorf("200 OK command injection severity = %q, want high", f.Severity)
+	}
+	if f := bySrc["203.0.113.13"]; f.Severity != model.SeverityMedium {
+		t.Errorf("403 command injection severity = %q, want medium", f.Severity)
+	}
+}
+
 func TestAccountChangeObserved(t *testing.T) {
 	body := "" +
 		"Mar 16 08:12:13 host01 useradd[1]: new user: name=alice, UID=1001, GID=1001, home=/home/alice, shell=/bin/bash\n" +

@@ -46,11 +46,17 @@ func TestDiscover_WinServerAndLinuxArtifactsNoCollisions(t *testing.T) {
 		{"inetpub/logs/LogFiles/W3SVC1/u_ex260315.log", []byte(iis), model.ArtifactIISLog, true},
 		{"Windows/System32/LogFiles/Firewall/pfirewall.log", []byte("not a firewall log\n"), "", false},
 
-		// Linux auditd vs syslog vs auth.log.
+		// Linux auditd vs syslog (including kern.log & messages) vs auth.log.
 		{"var/log/audit/audit.log", []byte(auditd), model.ArtifactLinuxAuditLog, true},
 		{"var/log/audit/audit.log.1", []byte(auditd), model.ArtifactLinuxAuditLog, true},
 		{"tmp/copied_audit.txt", []byte(auditd), model.ArtifactLinuxAuditLog, true},
 		{"var/log/syslog", []byte(syslog), model.ArtifactSyslog, true},
+		{"var/log/kern.log", []byte("Mar 21 16:25:01 srv01 kernel: [ 0.000000] Linux version 6.1\n"), model.ArtifactSyslog, true},
+		{"var/log/kern.log.1", []byte("2026-03-21T16:25:01+00:00 srv01 kernel: [ 0.000000] Linux version 6.1\n"), model.ArtifactSyslog, true},
+		{"var/log/messages", []byte(syslog), model.ArtifactSyslog, true},
+		{"var/log/messages.1", []byte(syslog), model.ArtifactSyslog, true},
+		{"var/log/kern.log.1.gz", []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00}, "", false},
+		{"var/log/messages", []byte("plain notes, not a syslog file\n"), "", false},
 		{"var/log/auth.log", []byte(authlog), model.ArtifactAuthLog, true},
 		{"var/log/audit/audit.log", []byte("not an auditd log\n"), "", false},
 
@@ -61,6 +67,9 @@ func TestDiscover_WinServerAndLinuxArtifactsNoCollisions(t *testing.T) {
 		{"etc/systemd/system/app.service", []byte("[Unit]\nDescription=App\n[Service]\nExecStart=/usr/bin/app\n"), model.ArtifactLinuxPersistence, true},
 		{"etc/systemd/system/app.timer", []byte("[Unit]\nDescription=Timer\n[Timer]\nOnCalendar=daily\n"), model.ArtifactLinuxPersistence, true},
 		{"root/.ssh/authorized_keys", []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKey ops@host\n"), model.ArtifactLinuxPersistence, true},
+		{"etc/rc.local", []byte("#!/bin/sh -e\n/tmp/dropper &\nexit 0\n"), model.ArtifactLinuxPersistence, true},
+		{"etc/rc.d/rc.local", []byte("#!/bin/sh\ntouch /var/lock/subsys/local\n"), model.ArtifactLinuxPersistence, true},
+		{"tmp/rc.local", []byte("#!/bin/sh\necho hi\n"), "", false},
 		{"etc/app/config.ini", []byte("[Unit]\nDescription=NotSystemd\n"), "", false},
 		{"opt/app/helper.service", []byte("[Unit]\nDescription=OutsideSystemdDir\n"), "", false},
 		{"etc/cron.d/binary_drop", []byte{0x7f, 'E', 'L', 'F', 0x00, 0x01, 0x02}, "", false},
