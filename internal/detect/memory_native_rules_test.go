@@ -222,6 +222,10 @@ func TestMemoryNativeDownloadCommand_DoesNotFlagOrdinaryCommands(t *testing.T) {
 		`cmd.exe /c dir C:\Windows\Temp`,
 		`certutil -hashfile C:\Windows\Temp\a.exe SHA256`,
 		`powershell.exe -nop -File maintenance.ps1`,
+		`(curl >= 7.44.0) CURLSSLOPT_NO_PARTIALCHAIN`,
+		`Added in cURL 7.21.3. value should be a stream resource`,
+		`) | cURL 7.46.0`,
+		`random token iwr in plain prose`,
 	} {
 		ev := memoryNativeEvent("plain", testEvtMemoryCommandFragment, memoryNativeScannerExtra())
 		ev.CommandLine = command
