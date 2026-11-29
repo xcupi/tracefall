@@ -618,6 +618,10 @@ func (s *Service) runNarrativeForPipeline(ctx context.Context, caseID string, on
 		b, _ := json.Marshal(draft.Reasons)
 		n.ReasonsJSON = string(b)
 	}
+	if draft.NoAdditionalInsight {
+		n.Status = model.NarrativeNoAdditionalInsight
+		return finish("finished", "no additional insight beyond deterministic findings", PipelineAINoAdditionalInsight, false)
+	}
 	if verr != nil || len(draft.Sentences) == 0 {
 		return finish("failed", "the model's answer had no sentence that passed validation", PipelineAINoAdditionalInsight, false)
 	}
