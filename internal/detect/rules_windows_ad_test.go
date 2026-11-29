@@ -731,11 +731,11 @@ func TestOffensiveToolExecution_ClearedEVTXArtifactsAndTools(t *testing.T) {
 			EventType: model.EventLogCleared, ArtifactType: model.ArtifactWindowsEventLog, EventID: 1102,
 			Extra: map[string]string{"cleared_channel": "Security", "outcome": "success"},
 		},
-		// SRUM execution evidence -> HIGH/HIGH
+		// UserAssist execution evidence -> HIGH/HIGH
 		{
-			ID: "srum-1", CaseID: "c1", Host: "DC01", Timestamp: base,
-			EventType: model.EventSRUMAppUsage, ArtifactType: model.ArtifactSRUM,
-			ProcessName: "PrintSpoofer64.exe", ProcessPath: `C:\Users\Public\PrintSpoofer64.exe`,
+			ID: "ua-1", CaseID: "c1", Host: "DC01", Timestamp: base,
+			EventType: model.EventUserAssistActivity, ArtifactType: model.ArtifactUserAssist,
+			ProcessName: "PrintSpoofer64.exe", FilePath: `C:\Users\Public\PrintSpoofer64.exe`,
 		},
 		// Windows LNK target -> HIGH/MEDIUM (reference evidence surfaced under cleared EVTX)
 		{
@@ -790,8 +790,8 @@ func TestOffensiveToolExecution_ClearedEVTXArtifactsAndTools(t *testing.T) {
 	for _, f := range got {
 		byFirst[f.SupportingEvents[0]] = f
 	}
-	if byFirst["srum-1"].Confidence != model.ConfidenceHigh {
-		t.Errorf("SRUM PrintSpoofer confidence = %s, want high", byFirst["srum-1"].Confidence)
+	if byFirst["ua-1"].Confidence != model.ConfidenceHigh {
+		t.Errorf("UserAssist PrintSpoofer confidence = %s, want high", byFirst["ua-1"].Confidence)
 	}
 	if byFirst["lnk-1"].Confidence != model.ConfidenceMedium {
 		t.Errorf("LNK SharpGPOAbuse confidence = %s, want medium", byFirst["lnk-1"].Confidence)

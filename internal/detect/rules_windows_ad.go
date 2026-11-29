@@ -47,10 +47,6 @@ func (offensiveToolExecutionRule) Inputs() model.EventFilter {
 		model.EventUserAssistActivity,
 		model.EventBAMActivity,
 		model.EventDAMActivity,
-		model.EventSRUMAppUsage,
-		model.EventSRUMNetworkUsage,
-		model.EventSRUMNetworkConnection,
-		model.EventSRUMPushNotification,
 		model.EventLnkTargetCreated,
 		model.EventLnkTargetModified,
 		model.EventLnkTargetAccessed,
@@ -126,8 +122,7 @@ var offensiveExecSuffixes = map[string]bool{
 func isExecutionArtifactEvent(eventType string) bool {
 	switch eventType {
 	case model.EventProcessCreate, model.EventPrefetchExecution,
-		model.EventUserAssistActivity, model.EventBAMActivity, model.EventDAMActivity,
-		model.EventSRUMAppUsage, model.EventSRUMNetworkUsage, model.EventSRUMNetworkConnection:
+		model.EventUserAssistActivity, model.EventBAMActivity, model.EventDAMActivity:
 		return true
 	default:
 		return false
@@ -325,10 +320,6 @@ func (r offensiveToolExecutionRule) Evaluate(events []model.Event) []model.Findi
 		model.EventUserAssistActivity:     true,
 		model.EventBAMActivity:            true,
 		model.EventDAMActivity:            true,
-		model.EventSRUMAppUsage:           true,
-		model.EventSRUMNetworkUsage:       true,
-		model.EventSRUMNetworkConnection:  true,
-		model.EventSRUMPushNotification:   true,
 		model.EventLnkTargetCreated:       true,
 		model.EventLnkTargetModified:      true,
 		model.EventLnkTargetAccessed:      true,
@@ -2737,13 +2728,13 @@ func (r suspiciousLNKExecutionRule) Evaluate(events []model.Event) []model.Findi
 func init() {
 	ruleDocs["offensive-tool-execution"] = RuleDoc{
 		Title:          "Known offensive security or credential-theft tool execution observed",
-		Detects:        "Execution or presence artifacts (ProcessCreate, Prefetch, Shimcache, Amcache, UserAssist, BAM/DAM, SRUM, Windows LNK shortcuts, and Jump Lists) whose executable basename matches well-known offensive or Active Directory attack utilities (such as Rubeus, Mimikatz, SharpHound, BloodHound, Certify, Certipy, SharpGPOAbuse, PrintSpoofer, GodPotato/SweetPotato/JuicyPotato/RoguePotato/EfsPotato, SeManageVolumeExploit, CredentialsFileView, SecretsDump, PyPyKatz, Seatbelt, SharpUp, ADExplorer, Whisker, Nanodump, LaZagne, PsExec/PsExeSvc, Chisel, Ligolo, Advanced_IP_Scanner, NetScan, Kerbrute, Inveigh, WinPEAS, PowerView, or ProcDump targeting LSASS) on clean token boundaries.",
+		Detects:        "Execution or presence artifacts (ProcessCreate, Prefetch, Shimcache, Amcache, UserAssist, BAM/DAM, Windows LNK shortcuts, and Jump Lists) whose executable basename matches well-known offensive or Active Directory attack utilities (such as Rubeus, Mimikatz, SharpHound, BloodHound, Certify, Certipy, SharpGPOAbuse, PrintSpoofer, GodPotato/SweetPotato/JuicyPotato/RoguePotato/EfsPotato, SeManageVolumeExploit, CredentialsFileView, SecretsDump, PyPyKatz, Seatbelt, SharpUp, ADExplorer, Whisker, Nanodump, LaZagne, PsExec/PsExeSvc, Chisel, Ligolo, Advanced_IP_Scanner, NetScan, Kerbrute, Inveigh, WinPEAS, PowerView, or ProcDump targeting LSASS) on clean token boundaries.",
 		BaseSeverity:   model.SeverityHigh,
 		MaxSeverity:    model.SeverityHigh,
 		BaseConfidence: model.ConfidenceMedium,
 		MaxConfidence:  model.ConfidenceHigh,
 		Escalates: []string{
-			"Tool observed in an execution artifact (ProcessCreate, Prefetch, BAM/DAM, SRUM, or UserAssist) rather than only presence/reference metadata (Shimcache, Amcache, LNK, or Jump List) (confidence to high)",
+			"Tool observed in an execution artifact (ProcessCreate, Prefetch, BAM/DAM, or UserAssist) rather than only presence/reference metadata (Shimcache, Amcache, LNK, or Jump List) (confidence to high)",
 		},
 		Basis:      "Known offensive credential-theft, privilege-escalation, and AD attack binaries rarely appear on production endpoints outside intrusion activity or authorized security testing; clean token-boundary matching, document-extension filtering, and LSASS command-line gating for dual-use ProcDump limit false positives even when EVTX logs have been cleared.",
 		Techniques: []string{"T1003", "T1558.003", "T1087.002"},
