@@ -217,6 +217,18 @@ func (p Parser) parse(ctx context.Context, absPath string, sink parsers.RecordSi
 			return parsers.ParseResult{Coverage: c}, evtx.ErrLimitExceeded
 		}
 		if stats.Partial() {
+			if stats.UnflushedTail != nil && stats.ChunksFailed == 0 && stats.RecordsFailed == 1 && stats.RecordsRead > 0 {
+				c.TruncatedTail = &model.TruncatedTail{
+					Records:     stats.RecordsRead,
+					StartOffset: stats.UnflushedTail.StartOffset,
+					BytesUnread: stats.UnflushedTail.BytesUnread,
+				}
+				c.Notes = append(c.Notes, fmt.Sprintf("live-acquired EVTX final active chunk has an unflushed zero-filled tail at offset %d (%d unread bytes); %d complete records retained.", stats.UnflushedTail.StartOffset, stats.UnflushedTail.BytesUnread, stats.RecordsRead))
+				if err := flush(); err != nil {
+					return parsers.ParseResult{Coverage: c}, err
+				}
+				return parsers.ParseResult{Coverage: c}, nil
+			}
 			return parsers.ParseResult{Coverage: c}, fmt.Errorf("%w: incomplete record/chunk coverage", evtx.ErrCorrupt)
 		}
 		if err := flush(); err != nil {

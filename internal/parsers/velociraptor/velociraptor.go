@@ -217,6 +217,9 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 				Raw:             rawStr,
 			})
 			cov.Mapped++
+			if ev.Timestamp.IsZero() {
+				cov.Undated++
+			}
 			batchBytes += len(rawStr) + len(ev.CommandLine) + 256
 			if len(batch.Events) >= batchEvents || batchBytes >= batchByteLimit {
 				if err := flush(); err != nil {
