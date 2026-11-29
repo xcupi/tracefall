@@ -231,6 +231,10 @@ type Service struct {
 	// memoryWatch runs the durable memory-image watches; see
 	// memory_watch.go. Shared by every request-scoped copy (a pointer).
 	memoryWatch *memoryWatchRuntime
+	// customRules holds optional operator-supplied declarative detection rules
+	// loaded at startup via --rules-dir / TRACEFALL_RULES_DIR. Set once before
+	// serving; see custom_rules.go.
+	customRules []detect.Rule
 }
 
 // DefaultHeavyOps is how many report builds or analyses may run at once. Each
@@ -2938,7 +2942,7 @@ func (s *Service) analyzeCase(caseID string) (AnalyzeResultSummary, error) {
 		return AnalyzeResultSummary{}, fmt.Errorf("counting events: %w", err)
 	}
 
-	findings, err := detect.RunFrom(caseID, src)
+	findings, err := detect.RunFromWithExtraRules(caseID, src, s.customRules)
 	if err != nil {
 		finishRun(model.AnalysisRunFailed, "loading events failed", 0, 0, 0)
 		s.audit(caseID, model.AuditAnalysisFailed, model.TargetCase, caseID, "Analysis failed: "+err.Error())
@@ -3077,7 +3081,7 @@ func (s *Service) Finding(caseID, findingID string) (FindingDetail, error) {
 		Finding:                f,
 		SupportingEventDetails: events,
 		TechniqueDetails:       attck.Resolve(f.Techniques),
-		Explanation:            explainFinding(f, events),
+		Explanation:            explainFindingWithDocs(f, events, s.ruleDocFor),
 	}, nil
 }
 

@@ -172,7 +172,10 @@ func Run(caseID string, events []model.Event) []model.Finding {
 // scans across 60+ rules while keeping single-use types (such as bulk NTFS
 // filesystem_created) scoped to the single rule that needs them.
 func RunFrom(caseID string, src model.EventSource) ([]model.Finding, error) {
-	rules := All()
+	return runFromRules(caseID, src, All())
+}
+
+func runFromRules(caseID string, src model.EventSource, rules []Rule) ([]model.Finding, error) {
 	filters := make([]model.EventFilter, len(rules))
 	anyAll := false
 	for i, rule := range rules {

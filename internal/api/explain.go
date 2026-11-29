@@ -71,13 +71,20 @@ var severityRank = map[string]int{
 // explainFinding builds the explanation for one finding from its own
 // supporting events.
 func explainFinding(f model.Finding, supporting []model.Event) SeverityExplanation {
+	return explainFindingWithDocs(f, supporting, detect.DocFor)
+}
+
+func explainFindingWithDocs(f model.Finding, supporting []model.Event, docLookup func(string) (detect.RuleDoc, bool)) SeverityExplanation {
 	out := SeverityExplanation{
 		Severity:   f.Severity,
 		Confidence: f.Confidence,
 		Factors:    []ExplanationFactor{},
 	}
+	if docLookup == nil {
+		docLookup = detect.DocFor
+	}
 
-	if doc, ok := detect.DocFor(f.RuleID); ok {
+	if doc, ok := docLookup(f.RuleID); ok {
 		out.Rule = &doc
 		out.Factors = append(out.Factors, ExplanationFactor{
 			Kind: FactorRule, Label: "Detection rule", Detail: doc.Detects,
@@ -324,6 +331,6 @@ func (s *Service) SeverityModelReport() SeverityModel {
 			{Value: model.ConfidenceMedium, Label: "Medium"},
 			{Value: model.ConfidenceLow, Label: "Low"},
 		},
-		Rules: detect.Catalog(),
+		Rules: s.ruleCatalog(),
 	}
 }
