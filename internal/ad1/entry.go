@@ -124,6 +124,36 @@ func validateEntryName(name string) error {
 	return nil
 }
 
+// normalizeCustomContentRootVolume converts a top-level FTK Imager Custom
+// Content root volume folder name such as `C:\:NONAME [NTFS]` or `C:\` into a
+// single safe ASCII drive-letter directory component (`C`). Only strictly
+// matched volume root labels without any nested path separators or NUL bytes
+// are accepted; all other names containing path separators fail closed in
+// validateEntryName.
+func normalizeCustomContentRootVolume(name string) (string, bool) {
+	if len(name) < 3 {
+		return "", false
+	}
+	drive := name[0]
+	if !((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) {
+		return "", false
+	}
+	if name[1] != ':' || name[2] != '\\' {
+		return "", false
+	}
+	rest := name[3:]
+	if rest == "" {
+		return strings.ToUpper(name[:1]), true
+	}
+	// FTK Imager Custom Content appends ":<VolumeLabel> [<FS>]" (for example
+	// `C:\:NONAME [NTFS]`) after `C:\`. Reject any additional path separators,
+	// traversal tokens, or NUL bytes.
+	if rest[0] != ':' || strings.ContainsAny(rest, "/\\\x00") {
+		return "", false
+	}
+	return strings.ToUpper(name[:1]), true
+}
+
 type rawMeta struct {
 	next     uint64
 	category uint32
@@ -290,6 +320,11 @@ func (c *Container) Walk(fn func(Entry) error) error {
 			fe, err := readRawFileEntry(sr, off, c.limits)
 			if err != nil {
 				return err
+			}
+			if item.pathPrefix == "" && fe.entryType == EntryTypeDirectory {
+				if vol, ok := normalizeCustomContentRootVolume(fe.name); ok {
+					fe.name = vol
+				}
 			}
 			if err := validateEntryName(fe.name); err != nil {
 				return err

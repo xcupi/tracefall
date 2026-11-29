@@ -535,6 +535,54 @@ func TestWalk_PathTraversalNameIsRejected(t *testing.T) {
 	}
 }
 
+func TestWalk_CustomContentRootVolumeNameIsNormalized(t *testing.T) {
+	dir := t.TempDir()
+	// Placeholder root directory name of exact length 17 matching `C:\:NONAME [NTFS]`.
+	const placeholder = "VOLROOT_17_BYTES_"
+	const volRoot = `C:\:NONAME [NTFS]`
+	if len(placeholder) != len(volRoot) {
+		t.Fatalf("test setup: len(%q)=%d != len(%q)=%d", placeholder, len(placeholder), volRoot, len(volRoot))
+	}
+	img, err := ad1gen.BuildVersion(3, "Custom Content Image([Multi])", []ad1gen.File{
+		{Path: placeholder + "/Users/alice/report.txt", Data: []byte("hello")},
+	}, 0)
+	if err != nil {
+		t.Fatalf("ad1gen.BuildVersion: %v", err)
+	}
+	patched := append([]byte(nil), img...)
+	idx := bytes.Index(patched, []byte(placeholder))
+	if idx < 0 {
+		t.Fatalf("test setup: placeholder %q not found in built image", placeholder)
+	}
+	copy(patched[idx:idx+len(placeholder)], volRoot)
+	p := writeTemp(t, dir, "custom_content_v3.ad1", patched)
+
+	c, err := ad1.Open([]string{p}, ad1.DefaultLimits)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+
+	var gotPaths []string
+	if err := c.Walk(func(e ad1.Entry) error {
+		gotPaths = append(gotPaths, e.Path)
+		return nil
+	}); err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	want := "C/Users/alice/report.txt"
+	found := false
+	for _, gp := range gotPaths {
+		if gp == want {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected normalized path %q in Walk output, got %v", want, gotPaths)
+	}
+}
+
 func TestOpen_NoSegmentsIsRejected(t *testing.T) {
 	_, err := ad1.Open(nil, ad1.DefaultLimits)
 	if err == nil {
