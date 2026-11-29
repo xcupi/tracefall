@@ -235,6 +235,7 @@ func runAnalyze(parentCtx context.Context, args []string, stdout, stderr io.Writ
 			getenv("TRACEFALL_LLM_BASE_URL"),
 			getenv("TRACEFALL_LLM_API_KEY"),
 			getenv("TRACEFALL_LLM_MODEL"),
+			getenv("TRACEFALL_LLM_REASONING_EFFORT"),
 		); err != nil {
 			logger.Warn("LLM integration could not be loaded; deterministic analysis remains available", "error", err)
 		}

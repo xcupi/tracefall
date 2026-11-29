@@ -17,13 +17,13 @@ import (
 func TestLLMIntegration_SaveUpdateRemoveAndRestartPersistence(t *testing.T) {
 	mux, svc := newTestRouterWithService(t)
 	dataDir := t.TempDir()
-	if err := svc.ConfigureLLMStorage(dataDir, "", "", "", ""); err != nil {
+	if err := svc.ConfigureLLMStorage(dataDir, "", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
 	var st llmIntegrationInfo
 	rec := doJSON(t, mux, "GET", "/api/admin/integrations/llm", nil, &st)
-	if rec.Code != 200 || st.Configured || st.Source != "none" || !st.Editable {
+	if rec.Code != 200 || st.Configured || st.Source != "none" || !st.Editable || st.ReasoningEffort != "auto" || st.EffectiveReasoningEffort != "" {
 		t.Fatalf("initial GET: %d %+v", rec.Code, st)
 	}
 	if rec.Header().Get("Cache-Control") != "no-store" {
@@ -76,7 +76,7 @@ func TestLLMIntegration_SaveUpdateRemoveAndRestartPersistence(t *testing.T) {
 
 	// Restart persistence: fresh service loads saved credentials.
 	mux2, svc2 := newTestRouterWithService(t)
-	if err := svc2.ConfigureLLMStorage(dataDir, "", "", "", ""); err != nil {
+	if err := svc2.ConfigureLLMStorage(dataDir, "", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	var st2 llmIntegrationInfo
@@ -99,7 +99,7 @@ func TestLLMIntegration_EnvPrecedenceAndRejectsOAuthProviders(t *testing.T) {
 	// Reject CLI and OAuth providers cleanly.
 	for _, badProvider := range []string{"codex" + "-cli", "device-oauth", "oauth", "openai-oauth"} {
 		_, svc := newTestRouterWithService(t)
-		err := svc.ConfigureLLMStorage(t.TempDir(), badProvider, "", "sk-test", "gpt-4o-mini")
+		err := svc.ConfigureLLMStorage(t.TempDir(), badProvider, "", "synthetic-test-key", "gpt-4o-mini", "")
 		if err == nil {
 			t.Errorf("provider %q should be rejected", badProvider)
 		}
@@ -110,7 +110,7 @@ func TestLLMIntegration_EnvPrecedenceAndRejectsOAuthProviders(t *testing.T) {
 
 	// TRACEFALL_LLM_PROVIDER=none disables LLM and makes UI read-only.
 	muxNone, svcNone := newTestRouterWithService(t)
-	if err := svcNone.ConfigureLLMStorage(t.TempDir(), "none", "https://api.deepseek.com", "sk-ignored", "deepseek-chat"); err != nil {
+	if err := svcNone.ConfigureLLMStorage(t.TempDir(), "none", "https://api.deepseek.com", "synthetic-ignored-key", "deepseek-chat", ""); err != nil {
 		t.Fatal(err)
 	}
 	var st llmIntegrationInfo
@@ -125,11 +125,11 @@ func TestLLMIntegration_EnvPrecedenceAndRejectsOAuthProviders(t *testing.T) {
 	// Env vars take precedence over saved UI config and make UI read-only.
 	dataDir := t.TempDir()
 	muxEnv, svcEnv := newTestRouterWithService(t)
-	if err := svcEnv.ConfigureLLMStorage(dataDir, "openai-compatible", "", "sk-env-key-secret", "deepseek-chat"); err != nil {
+	if err := svcEnv.ConfigureLLMStorage(dataDir, "openai-compatible", "", "synthetic-env-key-value", "deepseek-4.1-flash", ""); err != nil {
 		t.Fatal(err)
 	}
 	doJSON(t, muxEnv, "GET", "/api/admin/integrations/llm", nil, &st)
-	if !st.Configured || st.Source != "environment" || st.Editable || st.BaseURL != "https://api.deepseek.com" || st.Model != "deepseek-chat" {
+	if !st.Configured || st.Source != "environment" || st.Editable || st.BaseURL != "https://api.deepseek.com" || st.Model != "deepseek-4.1-flash" || st.ReasoningEffort != "auto" || st.EffectiveReasoningEffort != "max" {
 		t.Fatalf("env status: %+v", st)
 	}
 	for _, method := range []string{"PUT", "DELETE"} {
@@ -185,7 +185,7 @@ func TestLLMIntegration_TestEndpointRequiresAckAndSendsSyntheticOnly(t *testing.
 
 func TestLLMIntegration_ValidationSymlinkAndAdminGuards(t *testing.T) {
 	mux, svc := newTestRouterWithService(t)
-	if err := svc.ConfigureLLMStorage(t.TempDir(), "", "", "", ""); err != nil {
+	if err := svc.ConfigureLLMStorage(t.TempDir(), "", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []any{
@@ -194,6 +194,7 @@ func TestLLMIntegration_ValidationSymlinkAndAdminGuards(t *testing.T) {
 		map[string]any{"base_url": "https://api.example/v1?x=1", "model": "m", "api_key": "secret-val-123"},
 		map[string]any{"base_url": "https://api.example/v1", "model": "", "api_key": "secret-val-123"},
 		map[string]any{"base_url": "https://api.example/v1", "model": "m", "api_key": ""},
+		map[string]any{"base_url": "https://api.example/v1", "model": "m", "api_key": "secret-val-123", "reasoning_effort": "extreme"},
 		map[string]any{"base_url": "https://api.example/v1", "model": "m", "api_key": "secret-val-123", "unknown": "x"},
 		map[string]any{"base_url": "https://api.example/v1", "model": "m", "api_key": 12345},
 	} {
@@ -215,7 +216,7 @@ func TestLLMIntegration_ValidationSymlinkAndAdminGuards(t *testing.T) {
 	}
 	if err := os.Symlink(target, filepath.Join(intDir, "llm.json")); err == nil {
 		_, svcSym := newTestRouterWithService(t)
-		if err := svcSym.ConfigureLLMStorage(filepath.Join(d, "data"), "", "", "", ""); err == nil {
+		if err := svcSym.ConfigureLLMStorage(filepath.Join(d, "data"), "", "", "", "", ""); err == nil {
 			t.Fatal("symlinked llm.json was accepted")
 		}
 		b, _ := os.ReadFile(target)
@@ -236,6 +237,7 @@ func TestLLMIntegration_ValidationSymlinkAndAdminGuards(t *testing.T) {
 		{"PUT", "/api/admin/integrations/llm", map[string]any{"base_url": "https://api.deepseek.com", "model": "m", "api_key": "k"}},
 		{"DELETE", "/api/admin/integrations/llm", nil},
 		{"POST", "/api/admin/integrations/llm/test", map[string]any{"acknowledge": true}},
+		{"POST", "/api/admin/integrations/llm/models", map[string]any{}},
 	} {
 		if rec := analyst.do(route.method, route.path, route.body); rec.Code != 403 {
 			t.Fatalf("analyst allowed %s %s: %d", route.method, route.path, rec.Code)
@@ -415,5 +417,202 @@ func TestNarrativeAndReview_NoAdditionalInsightOmittedFromReport(t *testing.T) {
 	if rv.Run.State != "finished" || rv.Latest == nil || rv.Latest.Status != model.NarrativeNoAdditionalInsight || len(rv.Latest.Sentences) != 0 {
 		raw, _ := json.Marshal(rv)
 		t.Fatalf("expected review no_additional_insight: %s", raw)
+	}
+}
+
+func TestLLMIntegration_ReasoningEffortPersistenceAutoAndManualOverride(t *testing.T) {
+	var seenEffort string
+	var sawEffortKey bool
+	routerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", 400)
+			return
+		}
+		v, ok := req["reasoning_effort"]
+		sawEffortKey = ok
+		if s, _ := v.(string); ok {
+			seenEffort = s
+		} else {
+			seenEffort = ""
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"combo/deepseek-4.1-flash","choices":[{"message":{"role":"assistant","content":"TRACEFALL_TEST_OK"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n"))
+	}))
+	defer routerSrv.Close()
+
+	mux, svc := newTestRouterWithService(t)
+	dataDir := t.TempDir()
+	if err := svc.ConfigureLLMStorage(dataDir, "", "", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Save with auto effort on deepseek-4.1-flash -> effective "max".
+	var st llmIntegrationInfo
+	rec := doJSON(t, mux, "PUT", "/api/admin/integrations/llm", map[string]any{
+		"base_url":         routerSrv.URL,
+		"model":            "combo/deepseek-4.1-flash",
+		"api_key":          "synthetic-effort-key-1",
+		"reasoning_effort": "auto",
+	}, &st)
+	if rec.Code != 200 || st.ReasoningEffort != "auto" || st.EffectiveReasoningEffort != "max" {
+		t.Fatalf("PUT auto: %d %+v %s", rec.Code, st, rec.Body.String())
+	}
+	if rec := doJSON(t, mux, "POST", "/api/admin/integrations/llm/test", map[string]any{"acknowledge": true}, nil); rec.Code != 200 {
+		t.Fatalf("POST test auto: %d %s", rec.Code, rec.Body.String())
+	}
+	if !sawEffortKey || seenEffort != "max" {
+		t.Fatalf("auto effort sent key=%v val=%q, want max", sawEffortKey, seenEffort)
+	}
+
+	// 2. Override to "low" without re-sending api_key and verify restart persistence.
+	rec = doJSON(t, mux, "PUT", "/api/admin/integrations/llm", map[string]any{
+		"base_url":         routerSrv.URL,
+		"model":            "combo/deepseek-4.1-flash",
+		"reasoning_effort": "low",
+	}, &st)
+	if rec.Code != 200 || st.ReasoningEffort != "low" || st.EffectiveReasoningEffort != "low" {
+		t.Fatalf("PUT low: %d %+v", rec.Code, st)
+	}
+	mux2, svc2 := newTestRouterWithService(t)
+	if err := svc2.ConfigureLLMStorage(dataDir, "", "", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var st2 llmIntegrationInfo
+	rec = doJSON(t, mux2, "GET", "/api/admin/integrations/llm", nil, &st2)
+	if rec.Code != 200 || st2.ReasoningEffort != "low" || st2.EffectiveReasoningEffort != "low" {
+		t.Fatalf("restarted GET: %d %+v", rec.Code, st2)
+	}
+	if rec := doJSON(t, mux2, "POST", "/api/admin/integrations/llm/test", map[string]any{"acknowledge": true}, nil); rec.Code != 200 {
+		t.Fatalf("POST test low: %d %s", rec.Code, rec.Body.String())
+	}
+	if !sawEffortKey || seenEffort != "low" {
+		t.Fatalf("low effort sent key=%v val=%q, want low", sawEffortKey, seenEffort)
+	}
+
+	// 3. Explicit "none" omits reasoning_effort from request body.
+	rec = doJSON(t, mux, "PUT", "/api/admin/integrations/llm", map[string]any{
+		"base_url":         routerSrv.URL,
+		"model":            "combo/deepseek-4.1-flash",
+		"reasoning_effort": "none",
+	}, &st)
+	if rec.Code != 200 || st.ReasoningEffort != "none" || st.EffectiveReasoningEffort != "" {
+		t.Fatalf("PUT none: %d %+v", rec.Code, st)
+	}
+	if rec := doJSON(t, mux, "POST", "/api/admin/integrations/llm/test", map[string]any{"acknowledge": true}, nil); rec.Code != 200 {
+		t.Fatalf("POST test none: %d %s", rec.Code, rec.Body.String())
+	}
+	if sawEffortKey {
+		t.Fatalf("reasoning_effort should be omitted for none, got %q", seenEffort)
+	}
+
+	// 4. Env var TRACEFALL_LLM_REASONING_EFFORT validation and override.
+	_, svcBadEnv := newTestRouterWithService(t)
+	if err := svcBadEnv.ConfigureLLMStorage(t.TempDir(), "openai-compatible", routerSrv.URL, "synthetic-env-key", "gpt-6.1-terra", "turbo"); err == nil {
+		t.Fatal("invalid TRACEFALL_LLM_REASONING_EFFORT should fail")
+	}
+	muxEnv, svcEnv := newTestRouterWithService(t)
+	if err := svcEnv.ConfigureLLMStorage(t.TempDir(), "openai-compatible", routerSrv.URL, "synthetic-env-key", "gpt-6.1-terra", "medium"); err != nil {
+		t.Fatal(err)
+	}
+	var stEnv llmIntegrationInfo
+	doJSON(t, muxEnv, "GET", "/api/admin/integrations/llm", nil, &stEnv)
+	if stEnv.ReasoningEffort != "medium" || stEnv.EffectiveReasoningEffort != "medium" {
+		t.Fatalf("env effort status: %+v", stEnv)
+	}
+}
+
+func TestLLMIntegration_ModelsDiscoveryEndpointSavedEnvAndOverrides(t *testing.T) {
+	const expectedKey = "synthetic-models-key-never-echo"
+	modelsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/models" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+expectedKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid key ` + expectedKey + `"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"combo/deepseek-4.1-flash"},{"id":"gpt-6.1-terra"},{"id":"claude-sonnet-5.5"},{"id":"plain-model"}]}`))
+	}))
+	defer modelsSrv.Close()
+
+	mux, svc := newTestRouterWithService(t)
+	if err := svc.ConfigureLLMStorage(t.TempDir(), "", "", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing key before configuration -> 400.
+	if rec := doJSON(t, mux, "POST", "/api/admin/integrations/llm/models", map[string]any{"base_url": modelsSrv.URL}, nil); rec.Code != 400 {
+		t.Fatalf("missing key: got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Bad base_url -> 400, never echoes api_key.
+	if rec := doJSON(t, mux, "POST", "/api/admin/integrations/llm/models", map[string]any{"base_url": "ftp://bad.invalid", "api_key": expectedKey}, nil); rec.Code != 400 || strings.Contains(rec.Body.String(), expectedKey) {
+		t.Fatalf("bad base_url: got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Explicit override before saving -> 200 with defaults annotated and no key echo.
+	var resp struct {
+		Models []struct {
+			ID                     string `json:"id"`
+			DefaultReasoningEffort string `json:"default_reasoning_effort"`
+		} `json:"models"`
+	}
+	rec := doJSON(t, mux, "POST", "/api/admin/integrations/llm/models", map[string]any{
+		"base_url": modelsSrv.URL,
+		"api_key":  expectedKey,
+	}, &resp)
+	if rec.Code != 200 || len(resp.Models) != 4 {
+		t.Fatalf("POST /models override: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), expectedKey) {
+		t.Fatalf("API key leaked in /models response: %s", rec.Body.String())
+	}
+	if resp.Models[0].ID != "combo/deepseek-4.1-flash" || resp.Models[0].DefaultReasoningEffort != "max" ||
+		resp.Models[1].ID != "gpt-6.1-terra" || resp.Models[1].DefaultReasoningEffort != "high" ||
+		resp.Models[2].ID != "claude-sonnet-5.5" || resp.Models[2].DefaultReasoningEffort != "medium" ||
+		resp.Models[3].ID != "plain-model" || resp.Models[3].DefaultReasoningEffort != "" {
+		t.Fatalf("unexpected models payload: %+v", resp.Models)
+	}
+
+	// Bad API key -> 400 without echoing key.
+	rec = doJSON(t, mux, "POST", "/api/admin/integrations/llm/models", map[string]any{
+		"base_url": modelsSrv.URL,
+		"api_key":  "wrong-key-value",
+	}, nil)
+	if rec.Code != 400 || strings.Contains(rec.Body.String(), expectedKey) || strings.Contains(rec.Body.String(), "wrong-key-value") {
+		t.Fatalf("bad key: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// After saving, empty JSON body falls back to saved BaseURL and saved API key.
+	if rec := doJSON(t, mux, "PUT", "/api/admin/integrations/llm", map[string]any{
+		"base_url": modelsSrv.URL,
+		"model":    "gpt-6.1-terra",
+		"api_key":  expectedKey,
+	}, nil); rec.Code != 200 {
+		t.Fatalf("PUT save: %d %s", rec.Code, rec.Body.String())
+	}
+	resp.Models = nil
+	rec = doJSON(t, mux, "POST", "/api/admin/integrations/llm/models", map[string]any{}, &resp)
+	if rec.Code != 200 || len(resp.Models) != 4 {
+		t.Fatalf("POST /models saved fallback: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Works when managed by environment variables (empty body uses env BaseURL + env key).
+	muxEnv, svcEnv := newTestRouterWithService(t)
+	if err := svcEnv.ConfigureLLMStorage(t.TempDir(), "openai-compatible", modelsSrv.URL, expectedKey, "gpt-6.1-terra", "auto"); err != nil {
+		t.Fatal(err)
+	}
+	resp.Models = nil
+	rec = doJSON(t, muxEnv, "POST", "/api/admin/integrations/llm/models", nil, &resp)
+	if rec.Code != 200 || len(resp.Models) != 4 {
+		t.Fatalf("POST /models env fallback: %d %s", rec.Code, rec.Body.String())
+	}
+	// Refuses sending env API key to a different base_url without an explicit api_key.
+	if rec := doJSON(t, muxEnv, "POST", "/api/admin/integrations/llm/models", map[string]any{"base_url": "https://other.invalid/v1"}, nil); rec.Code != 400 {
+		t.Fatalf("env key redirect should be rejected: %d %s", rec.Code, rec.Body.String())
 	}
 }

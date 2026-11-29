@@ -171,3 +171,112 @@ console.log('PRESETS_OK');`
 		t.Fatalf("unexpected preset test output: %s", out)
 	}
 }
+
+func TestUI_LLMReasoningEffortControlsModelDefaultsAndLoadModelsButton(t *testing.T) {
+	src := appJS(t)
+	srcStr := string(src)
+	for _, want := range []string{
+		"defaultReasoningEffortForModel(",
+		`id="llm-reasoning-effort"`,
+		`id="llm-effort-hint"`,
+		`id="llm-load-models"`,
+		`id="llm-model-select"`,
+		`endpoint + "/models"`,
+		`reasoning_effort:`,
+	} {
+		if !strings.Contains(srcStr, want) {
+			t.Errorf("app.js missing LLM reasoning effort / model discovery piece: %s", want)
+		}
+	}
+
+	js := `const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+function defaultReasoningEffortForModel(` + functionBody(t, src, "function defaultReasoningEffortForModel(") + `
+function renderLLMIntegrationForm(` + functionBody(t, src, "function renderLLMIntegrationForm(") + `
+
+const cases = [
+  ['deepseek-4.1-flash', 'max'],
+  ['combo/deepseek-4.1-flash', 'max'],
+  ['gpt-6.1-terra', 'high'],
+  ['claude-sonnet-5.5', 'medium'],
+  ['claude-opus-5.5', 'medium'],
+  ['gemini-4-hydrogen', 'medium'],
+  ['gemini-4-neon', 'medium'],
+  ['gpt-6.2-sol', 'medium'],
+  ['deepseek-reasoner', 'medium'],
+  ['o1', 'medium'],
+  ['o1-mini', 'medium'],
+  ['o3', 'medium'],
+  ['o3-mini', 'medium'],
+  ['o4-mini', 'medium'],
+  ['o4-mini-high', 'medium'],
+  ['deepseek-chat', ''],
+  ['gpt-4o-mini', ''],
+  ['llama3.1', ''],
+  ['', ''],
+];
+for (const [m, want] of cases) {
+  const got = defaultReasoningEffortForModel(m);
+  if (got !== want) throw new Error('defaultReasoningEffortForModel(' + m + ')=' + got + ' want ' + want);
+}
+
+const autoMaxHTML = renderLLMIntegrationForm({
+  configured: true,
+  source: 'saved',
+  editable: true,
+  base_url: 'https://api.example.invalid/v1',
+  model: 'combo/deepseek-4.1-flash',
+  reasoning_effort: 'auto',
+  effective_reasoning_effort: 'max',
+});
+for (const want of [
+  'id="llm-reasoning-effort"',
+  'id="llm-effort-hint"',
+  'id="llm-load-models"',
+  'id="llm-model-select" hidden',
+  '<option value="auto" selected>Auto (model default)</option>',
+  '<option value="low">Low</option>',
+  '<option value="medium">Medium</option>',
+  '<option value="high">High</option>',
+  '<option value="max">Max</option>',
+  '<option value="none">Off</option>',
+  'Model default: max',
+]) {
+  if (!autoMaxHTML.includes(want)) throw new Error('missing in autoMaxHTML: ' + want);
+}
+
+const overrideHTML = renderLLMIntegrationForm({
+  configured: true,
+  source: 'saved',
+  editable: true,
+  base_url: 'https://api.example.invalid/v1',
+  model: 'gpt-6.1-terra',
+  reasoning_effort: 'low',
+  effective_reasoning_effort: 'low',
+});
+if (!overrideHTML.includes('<option value="low" selected>Low</option>') || !overrideHTML.includes('Override: low')) {
+  throw new Error('overrideHTML did not render selected low override');
+}
+
+const offHTML = renderLLMIntegrationForm({
+  configured: true,
+  source: 'saved',
+  editable: true,
+  base_url: 'https://api.example.invalid/v1',
+  model: 'claude-sonnet-5.5',
+  reasoning_effort: 'none',
+  effective_reasoning_effort: '',
+});
+if (!offHTML.includes('<option value="none" selected>Off</option>') || !offHTML.includes('Disabled (omitted from requests)')) {
+  throw new Error('offHTML did not render selected none/off state');
+}
+
+console.log('EFFORT_UI_OK');`
+
+	out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s: %v", out, err)
+	}
+	if !strings.Contains(string(out), "EFFORT_UI_OK") {
+		t.Fatalf("unexpected effort UI test output: %s", out)
+	}
+}
