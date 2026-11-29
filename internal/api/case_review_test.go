@@ -259,8 +259,8 @@ func TestCaseReview_CancelAndProviderLease(t *testing.T) {
 	if active != 1 {
 		t.Fatalf("lease %d", active)
 	}
-	if rec := doJSON(t, mux, "PUT", "/api/admin/integrations/chatgpt", map[string]string{"provider": "none"}, nil); rec.Code != 409 {
-		t.Fatalf("provider selection was not lease-guarded: %d %s", rec.Code, rec.Body.String())
+	if rec := doJSON(t, mux, "PUT", "/api/admin/integrations/llm", map[string]string{"base_url": "https://api.deepseek.com", "model": "deepseek-chat", "api_key": "synthetic-key"}, nil); rec.Code != 409 {
+		t.Fatalf("LLM configuration update was not lease-guarded: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := doJSON(t, mux, "POST", "/api/cases/"+id+"/enrich/case-review/cancel", map[string]any{}, nil); rec.Code != 204 {
 		t.Fatal(rec.Code)

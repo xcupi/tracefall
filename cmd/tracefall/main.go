@@ -29,7 +29,6 @@ import (
 	"tracefall/internal/api"
 	"tracefall/internal/casefiles"
 	"tracefall/internal/config"
-	"tracefall/internal/enrich/llm"
 	"tracefall/internal/memory"
 	"tracefall/internal/memscan"
 	"tracefall/internal/parsestaging"
@@ -263,23 +262,26 @@ func main() {
 		logger.Warn("VirusTotal credential storage could not be loaded; analysis remains available", "error", err)
 	}
 
-	// A language model drafts summaries. It is gated per case either way: a
-	// model on another machine is reached only at egress level
-	// "pseudonymized", with the analyst's acknowledgement. Credentials come
-	// from the environment (or, for the Codex CLI, from its own sign-in) and
-	// are not stored, logged or put in any report.
+	// An optional OpenAI-compatible language model (API key only; no OAuth or
+	// CLI login) drafts report narratives and supplementary forensic analysis
+	// when it adds insight beyond deterministic findings. Every case request is
+	// pseudonymized before leaving the server and gated per case: an external
+	// endpoint requires egress level "pseudonymized" and explicit analyst
+	// acknowledgement. Environment variables take precedence over saved UI
+	// settings and make the UI read-only.
 	//
-	//	TRACEFALL_LLM_PROVIDER   "openai-compatible" (default) or "codex-cli"
-	//	  openai-compatible: TRACEFALL_LLM_API_KEY, TRACEFALL_LLM_MODEL,
-	//                       TRACEFALL_LLM_BASE_URL (default DeepSeek)
-	//	  codex-cli:         the Codex CLI signed in with a ChatGPT account;
-	//                       TRACEFALL_CODEX_BIN and TRACEFALL_LLM_MODEL optional
-	// Authorization is always isolated from the operator's Codex/Hermes home.
-	// No login or model request is made at startup. Explicit env selection wins;
-	// otherwise the UI's non-secret preference (API by default) is loaded.
-	apiClient := llm.New(os.Getenv("TRACEFALL_LLM_BASE_URL"), os.Getenv("TRACEFALL_LLM_API_KEY"), os.Getenv("TRACEFALL_LLM_MODEL"))
-	if err := svc.ConfigureChatGPT(cfg.DataDir, os.Getenv("TRACEFALL_CODEX_BIN"), os.Getenv("TRACEFALL_LLM_MODEL"), os.Getenv("TRACEFALL_LLM_PROVIDER"), apiClient); err != nil {
-		logger.Warn("ChatGPT integration storage unavailable; deterministic analysis remains available", "error", err)
+	//	TRACEFALL_LLM_PROVIDER   "" | "openai-compatible" | "none"
+	//	TRACEFALL_LLM_BASE_URL   OpenAI-compatible endpoint (default https://api.deepseek.com)
+	//	TRACEFALL_LLM_API_KEY    API key (never stored, logged, or echoed)
+	//	TRACEFALL_LLM_MODEL      Model identifier
+	if err := svc.ConfigureLLMStorage(
+		cfg.DataDir,
+		os.Getenv("TRACEFALL_LLM_PROVIDER"),
+		os.Getenv("TRACEFALL_LLM_BASE_URL"),
+		os.Getenv("TRACEFALL_LLM_API_KEY"),
+		os.Getenv("TRACEFALL_LLM_MODEL"),
+	); err != nil {
+		logger.Warn("LLM integration could not be loaded; deterministic analysis remains available", "error", err)
 	}
 
 	// Server-side pipeline: work a previous process left running is put

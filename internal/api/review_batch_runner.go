@@ -288,6 +288,10 @@ func (s *Service) runReviewBatches(ctx context.Context, p ReviewBatchPlan, packe
 			packet.Reasons = draft.Reasons
 			if err != nil {
 				packet.Error = "no commentary sentence passed validation"
+			} else if draft.NoAdditionalInsight {
+				packet.Sentences = nil
+				packet.State = "succeeded"
+				packet.Error = "no additional insight beyond deterministic findings"
 			} else {
 				validatedBytes, _ := json.Marshal(draft.Sentences)
 				if output+len(validatedBytes) > p.Budget.OutputBytes {

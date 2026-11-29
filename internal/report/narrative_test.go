@@ -128,3 +128,26 @@ func TestAppendixE_NoRepeatedBlankDraftWhenThereAreNoSentences(t *testing.T) {
 		t.Errorf("an empty list")
 	}
 }
+
+func TestAppendixE_OmittedWhenNoAdditionalInsight(t *testing.T) {
+	n := Narrative{
+		Requested:           true,
+		Usable:              false,
+		NoAdditionalInsight: true,
+		RequestedAt:         "2026-03-14T10:00:00Z",
+		Destination:         "api.deepseek.com",
+		Model:               "deepseek-chat",
+		Error:               "AI analysis had no additional insight beyond deterministic findings",
+		PayloadSHA256:       strings.Repeat("cd", 32),
+	}
+	html := renderNarr(t, n)
+	if strings.Contains(html, "<h3>Appendix E") {
+		t.Errorf("Appendix E must be omitted when LLM added no additional insight")
+	}
+	if !strings.Contains(html, "added no additional insight beyond deterministic findings, so no AI narrative prose is included in this report") {
+		t.Errorf("General limitations missing disclosure for no_additional_insight")
+	}
+	if strings.Contains(html, "No artificial intelligence or large language model was used") {
+		t.Errorf("must not claim no model was queried when a request was sent")
+	}
+}

@@ -26,6 +26,11 @@ func (s *Service) reportNarrative(caseID string, findings []report.Finding, curr
 	v := viewOf(n, current)
 	out := report.Narrative{Requested: true, RequestedAt: n.CreatedAt.UTC().Format(time.RFC3339), Destination: n.Destination, Local: n.Local, Model: n.Model,
 		Rejected: n.Rejected, PayloadSHA256: n.PayloadSHA256, PromptTokens: n.PromptTokens, CompletionTokens: n.CompletionTokens, Stale: v.Stale}
+	if n.Status == model.NarrativeNoAdditionalInsight {
+		out.NoAdditionalInsight = true
+		out.Error = oneLine(n.Error)
+		return out, nil
+	}
 	if n.Status != model.NarrativeOK {
 		out.Error = oneLine(n.Error)
 	}

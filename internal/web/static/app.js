@@ -3815,102 +3815,143 @@ function renderVTIntegrationForm(st) {
   </section>`;
 }
 
-async function renderChatGPTIntegration(root) {
-  const content = root.querySelector("#chatgpt-settings-content");
-  let st, busy = false, timer;
-  const endpoint = "/admin/integrations/chatgpt";
-  const pending = () => ["authorizing", "waiting"].includes(st?.state);
-  const refresh = async (force = false) => {
+function renderLLMIntegrationForm(st) {
+  const managed = st.source === "environment";
+  const destNote = st.configured && st.destination
+    ? ` · ${esc(st.destination)} (${st.local ? "local" : "external"})`
+    : "";
+  return `<section class="panel integration-settings" aria-labelledby="llm-integration-title">
+    <h2 id="llm-integration-title">LLM API Integration</h2>
+    <p id="llm-state" role="status"><strong>${st.configured ? "Configured" : "Not configured"}</strong> · ${managed ? "Managed by server environment" : st.configured ? "Saved on this server" : "No API key saved"}${destNote}</p>
+    <p class="small muted">API-key-only OpenAI-compatible provider (OpenAI, DeepSeek, Gemini OpenAI-compatible endpoint, OpenRouter, or local Ollama/llama.cpp). Used strictly for optional report narrative and supplementary forensic analysis when it adds insight beyond deterministic findings.</p>
+    <p class="small" id="llm-privacy-note"><strong>Mandatory pseudonymization:</strong> All case data (hostnames, usernames, domains, emails, IPs, SIDs, hashes, and paths) is pseudonymized before sending and secrets are removed. Each external case request still requires case egress level <code>pseudonymized</code> and explicit analyst acknowledgement.</p>
+    ${managed ? `<p class="external-notice">Active LLM settings are managed by server environment variables (<code>TRACEFALL_LLM_API_KEY</code>, <code>TRACEFALL_LLM_MODEL</code>, <code>TRACEFALL_LLM_BASE_URL</code>, <code>TRACEFALL_LLM_PROVIDER</code>). Change or remove them in the server environment and restart to edit here.</p>` : ""}
+    <form id="llm-settings-form" autocomplete="off">
+      <div class="row">
+        <div style="flex:1;min-width:220px">
+          <label for="llm-base-url">Base URL</label>
+          <input type="url" id="llm-base-url" spellcheck="false" autocapitalize="off" placeholder="https://api.deepseek.com" value="${esc(st.base_url || "")}" ${st.editable ? "" : "disabled"} />
+        </div>
+        <div style="flex:1;min-width:180px">
+          <label for="llm-model">Model</label>
+          <input type="text" id="llm-model" spellcheck="false" autocapitalize="off" placeholder="e.g. deepseek-chat, gpt-4o-mini, llama3.1" value="${esc(st.model || "")}" required ${st.editable ? "" : "disabled"} />
+        </div>
+      </div>
+      <label for="llm-api-key">${st.configured && !managed ? "API key (leave blank to keep saved key)" : "API key"}</label>
+      <div class="row integration-key-row">
+        <input type="password" id="llm-api-key" autocomplete="new-password" spellcheck="false" autocapitalize="off" placeholder="${st.configured && !managed ? "Leave blank to keep saved API key" : "Paste your provider API key"}" ${st.configured && !managed ? "" : "required"} ${st.editable ? "" : "disabled"} aria-describedby="llm-key-storage" />
+        <button class="btn-primary" id="llm-save" type="submit" ${st.editable ? "" : "disabled"}>Save</button>
+        <button class="danger" id="llm-remove" type="button" ${st.editable && st.configured ? "" : "disabled"}>Remove</button>
+      </div>
+    </form>
+    <p class="small muted" id="llm-key-storage">Saved credentials are never returned to this page, stored in the case database, or included in reports. Storage is an owner-only server file (0600 in a 0700 directory under <code>.integrations/</code>), <strong>not encrypted</strong>: the server's OS account and administrators can read it. Protect server backups too. Remove does not erase backups or old filesystem snapshots.</p>
+    ${!st.editable && !managed ? `<p class="field-error-box">Credential storage is unavailable. Check the server configuration.</p>` : ""}
+    <hr>
+    <h3>Test connection</h3>
+    <p class="small">Sends one fixed synthetic test prompt to the configured LLM endpoint. <strong>No case data</strong> is included. May consume provider quota.</p>
+    <p class="small"><label><input id="llm-test-ack" type="checkbox" ${st.configured ? "" : "disabled"}> I authorize sending one fixed synthetic test prompt (no case data).</label></p>
+    <button id="llm-test" type="button" class="secondary" disabled>Test connection</button>
+    <p id="llm-settings-msg" class="small" role="status" aria-live="polite"></p>
+  </section>`;
+}
+
+async function renderLLMIntegration(root) {
+  const content = root.querySelector("#llm-settings-content");
+  const endpoint = "/admin/integrations/llm";
+  try {
+    let st = await api(endpoint);
     if (!root.isConnected) return;
-    try {
-      const next = await api(endpoint);
-      if (!root.isConnected) return;
-      const changed = JSON.stringify(next) !== JSON.stringify(st);
-      st = next;
-      if (force || changed) mount();
-      if (pending()) timer = setTimeout(refresh, 1500);
-    } catch (e) {
-      if (root.isConnected) content.textContent = "Could not load ChatGPT settings: " + e.message;
-    }
-  };
-  const act = async (method, suffix, body) => {
-    if (busy) return;
-    busy = true; clearTimeout(timer); sync();
-    const msg = content.querySelector("#chatgpt-message");
-    msg.textContent = suffix === "/verify" ? "Sending the fixed synthetic request… this may use account quota." : "Updating isolated server integration…";
-    try {
-      await api(endpoint + suffix, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
-      if (!root.isConnected) return;
-      busy = false; await refresh(true);
-    } catch (e) {
-      if (!root.isConnected) return;
-      busy = false;
-      await refresh(true);
-      const next = content.querySelector("#chatgpt-message");
-      if (next) { next.textContent = e.message || "Operation failed."; next.className = "field-error-box"; }
-    } finally { busy = false; if (root.isConnected) sync(); }
-  };
-  const sync = () => {
-    if (!st || !content.querySelector("#chatgpt-authorize")) return;
-    const blocked = busy || st.busy;
-    content.querySelector("#chatgpt-authorize").disabled = blocked || !st.available;
-    content.querySelector("#chatgpt-cancel").disabled = busy || !pending();
-    content.querySelector("#chatgpt-disconnect").disabled = blocked || !st.available || st.state === "not_connected";
-    content.querySelector("#chatgpt-provider").disabled = blocked || st.environment_managed;
-    content.querySelector("#chatgpt-provider-save").disabled = blocked || st.environment_managed;
-    const ack = content.querySelector("#chatgpt-verify-ack");
-    ack.disabled = blocked || st.state !== "signed_in";
-    content.querySelector("#chatgpt-verify").disabled = blocked || st.state !== "signed_in" || !ack.checked;
-  };
-  const mount = () => {
-    const labels = {not_connected:"Not connected", authorizing:"Preparing official authorization…", waiting:"Waiting for authorization", signed_in:"Signed in", cancelled:"Authorization cancelled", failed:"Authorization/status failed", expired:"Authorization expired"};
-    const code = st.state === "waiting" && st.authorization_url === "https://auth.openai.com/codex/device" && /^[A-Z0-9]{4}-[A-Z0-9]{4,6}$/.test(st.user_code || "");
-    content.innerHTML = `<section class="panel integration-settings" aria-labelledby="chatgpt-title">
-      <h2 id="chatgpt-title">ChatGPT / Codex</h2>
-      <p id="chatgpt-state" role="status"><strong>${labels[st.state] || "Status unavailable"}</strong>${st.request_verified ? " · Request verified" : " · Request not verified"}</p>
-      <p class="small">Uses the official Codex CLI device authorization. Sign in only on OpenAI's page. Tracefall has no password or token form. The server uses a dedicated Codex home; your personal Codex and Hermes sessions are not used or disconnected.</p>
-      ${code ? `<div class="external-notice"><p><a id="chatgpt-official-link" href="https://auth.openai.com/codex/device" target="_blank" rel="noopener noreferrer">Open official OpenAI authorization page</a></p><p>Enter this one-time code: <strong id="chatgpt-user-code">${esc(st.user_code)}</strong></p><p class="small">Expires by ${esc(st.expires_at)}. Continue only if you started this authorization here. Cancel if someone else gave you the code.</p></div>` : ""}
-      ${["failed", "expired", "cancelled"].includes(st.state) ? `<p class="field-error-box">${st.state === "expired" ? "The authorization deadline passed. Start again for a fresh code." : st.state === "cancelled" ? "The authorization process stopped. No code is retained." : "The CLI could not confirm authorization. Check the official CLI installation and network access, then retry. Raw CLI output is never shown."}</p>` : ""}
-      <div class="row"><button id="chatgpt-authorize" type="button">${st.state === "signed_in" ? "Authorize again" : "Authorize ChatGPT"}</button><button id="chatgpt-cancel" class="secondary" type="button">Cancel authorization</button><button id="chatgpt-disconnect" class="danger" type="button">Disconnect</button></div>
-      ${!st.available ? `<p class="field-error-box">Official Codex CLI or isolated integration storage is unavailable on this server. Ask the server administrator to install/configure it.</p>` : ""}
-      <p class="small muted">Signed in means only that <code>codex login status</code> reports a ChatGPT session. It does not prove token freshness, plan/model access, or a successful request. Authorize never sends case data or a model request.</p>
-      <h3>AI summary provider</h3>
-      <p class="small">Active selection: <strong id="chatgpt-effective-provider">${esc(st.effective_provider)}</strong>. Authorization alone does not select Codex. Each case still requires its egress policy and a fresh per-request acknowledgement.</p>
-      ${st.environment_managed ? `<p class="external-notice"><code>TRACEFALL_LLM_PROVIDER</code> overrides saved preferences. Change it in the server environment and restart to enable UI selection. Account authorization is separate from this override.</p>` : ""}
-      <label for="chatgpt-provider">Use for AI summaries</label>
-      <div class="row"><select id="chatgpt-provider">${[["none","Disabled"],["openai-compatible","API provider (server environment)"],["codex-cli","ChatGPT via Codex CLI"]].map(([v,label]) => `<option value="${v}" ${(st.preference || st.effective_provider) === v ? "selected" : ""}>${label}</option>`).join("")}</select><button id="chatgpt-provider-save" class="secondary" type="button">Save provider</button></div>
-      <p class="small muted">API credentials and model remain configured on the server. Selection sends no request and grants no case egress permission.</p>
-      <h3>Verify one synthetic request</h3>
-      <p class="small">Sends one fixed synthetic prompt to OpenAI through this isolated Codex session. <strong>No case data</strong> is sent. May consume account quota and is subject to account limits. A successful response marks only this request as verified; it does not verify future summaries or privacy/data-control settings.</p>
-      <p class="small"><label><input id="chatgpt-verify-ack" type="checkbox"> I authorize this external synthetic request and its quota usage.</label></p>
-      <button id="chatgpt-verify" class="secondary" type="button" disabled>Verify request</button>
-      <details><summary>Credential storage and provider privacy</summary><p class="small">The official CLI owns its credentials under the server data directory's <code>.integrations/codex</code>, outside cases, reports and database exports. Owner-only storage is <strong>not encryption</strong>. Administrators and server backups may retain credentials. Disconnect does not erase backups or snapshots. Verification is reset on authorization, disconnect, and server restart.</p><p class="small">${esc("This request goes to OpenAI through your ChatGPT account. This program cannot inspect your data-control settings. Check the provider's current terms and settings before authorizing case requests.")}</p></details>
-      <p id="chatgpt-message" class="small" role="status" aria-live="polite"></p>
-    </section>`;
-    content.querySelector("#chatgpt-authorize").onclick = () => act("POST", "/authorize");
-    content.querySelector("#chatgpt-cancel").onclick = () => act("POST", "/cancel");
-    content.querySelector("#chatgpt-disconnect").onclick = () => {
-      if (window.confirm("Disconnect the Tracefall ChatGPT session? This removes only its isolated CLI sign-in. Personal Codex/Hermes sessions and stored case drafts are unchanged. Backups are not erased.")) act("DELETE", "");
+    const mount = () => {
+      content.innerHTML = renderLLMIntegrationForm(st);
+      const form = content.querySelector("#llm-settings-form");
+      const baseInput = content.querySelector("#llm-base-url");
+      const modelInput = content.querySelector("#llm-model");
+      const keyInput = content.querySelector("#llm-api-key");
+      const save = content.querySelector("#llm-save");
+      const remove = content.querySelector("#llm-remove");
+      const ack = content.querySelector("#llm-test-ack");
+      const test = content.querySelector("#llm-test");
+      const msg = content.querySelector("#llm-settings-msg");
+      let busy = false;
+      const sync = () => {
+        baseInput.disabled = busy || !st.editable;
+        modelInput.disabled = busy || !st.editable;
+        keyInput.disabled = busy || !st.editable;
+        save.disabled = busy || !st.editable;
+        remove.disabled = busy || !st.editable || !st.configured;
+        ack.disabled = busy || !st.configured;
+        test.disabled = busy || !st.configured || !ack.checked || keyInput.value.length > 0;
+      };
+      ack.addEventListener("change", sync);
+      keyInput.addEventListener("input", sync);
+      const act = async (method, suffix, body) => {
+        if (busy) return;
+        busy = true; sync();
+        msg.textContent = suffix ? "Sending synthetic test prompt…" : "Updating server LLM configuration…";
+        msg.className = "small";
+        try {
+          const result = await api(endpoint + suffix, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+          const next = await api(endpoint);
+          if (!root.isConnected) return;
+          st = next;
+          mount();
+          const m = content.querySelector("#llm-settings-msg");
+          if (m) {
+            m.textContent = suffix
+              ? (result.message || "Connection test succeeded. No case data was sent.")
+              : method === "DELETE"
+                ? "LLM credentials removed. Stored case drafts are unchanged."
+                : "LLM API settings saved and active. No provider request was sent.";
+          }
+        } catch (e) {
+          if (!root.isConnected) return;
+          msg.textContent = e.message || "The operation failed.";
+          msg.className = "small field-error-box";
+        } finally {
+          busy = false;
+          if (form.isConnected) sync();
+        }
+      };
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (busy || !form.reportValidity()) return;
+        const payload = {
+          base_url: baseInput.value.trim(),
+          model: modelInput.value.trim(),
+          api_key: keyInput.value.trim(),
+        };
+        keyInput.value = "";
+        act("PUT", "", payload);
+      });
+      remove.addEventListener("click", () => {
+        if (!window.confirm("Remove the saved LLM API credentials? Future AI requests will be disabled. Stored case drafts are kept.")) return;
+        keyInput.value = "";
+        act("DELETE", "");
+      });
+      test.addEventListener("click", () => {
+        if (busy || !ack.checked || keyInput.value.length > 0) return;
+        act("POST", "/test", { acknowledge: true });
+      });
+      sync();
     };
-    content.querySelector("#chatgpt-provider-save").onclick = () => act("PUT", "", {provider:content.querySelector("#chatgpt-provider").value});
-    content.querySelector("#chatgpt-verify-ack").onchange = sync;
-    content.querySelector("#chatgpt-verify").onclick = () => { if (content.querySelector("#chatgpt-verify-ack").checked) act("POST", "/verify", {acknowledge:true}); };
-    sync();
-  };
-  await refresh();
+    mount();
+  } catch (e) {
+    if (root.isConnected) content.textContent = "Could not load LLM API settings: " + e.message;
+  }
 }
 
 async function renderIntegrationSettings() {
   const app = document.getElementById("app");
-  app.innerHTML = `<div id="integration-settings-root"><p><a href="#/">All Cases</a> / Settings / Integrations</p><h1>Integrations</h1><div id="chatgpt-settings-content"></div><div id="vt-settings-content">Loading configuration…</div></div>`;
+  app.innerHTML = `<div id="integration-settings-root"><p><a href="#/">All Cases</a> / Settings / Integrations</p><h1>Integrations</h1><div id="llm-settings-content">Loading configuration…</div><div id="vt-settings-content">Loading configuration…</div></div>`;
   const root = document.getElementById("integration-settings-root");
   const content = root.querySelector("#vt-settings-content");
   if (authState.enabled && authState.role !== "admin") {
+    root.querySelector("#llm-settings-content").textContent = "";
     content.textContent = "Only an administrator can manage server integrations.";
     return;
   }
   try {
-    renderChatGPTIntegration(root);
+    renderLLMIntegration(root);
     let st = await api("/admin/integrations/virustotal");
     if (!root.isConnected) return;
     const mount = () => {
@@ -6533,7 +6574,7 @@ function renderCaseReviewSection(rv) {
       <p class="small">Privacy preparation at this attempt: ${l.privacy ? `${esc(l.privacy.status)} · ${esc(l.privacy.contract)} · ${esc(l.privacy.payload_bytes)} payload bytes. A local check, not proof of anonymity.` : "not recorded (older result)."}</p>
       ${coverage(l.coverage)}${renderReviewPrivacyOmissions(l.coverage)}${renderStoredVTCoverage(l.coverage)}
       <p class="small">${esc(l.created_at)} · ${esc(l.destination)} · ${esc(l.model)}${l.prompt_tokens || l.completion_tokens ? ` · ${l.prompt_tokens} tokens in, ${l.completion_tokens} out` : ""}</p>
-      ${l.status === "ok" ? renderReviewClaimGroups(l.sentences,(kind,id)=>externalCitation(kind,id,{reviewID:l.id})) : `<p>No usable commentary: ${esc(l.error || "request failed or interrupted")}. The request payload is recorded separately.</p>`}
+      ${l.status === "ok" ? renderReviewClaimGroups(l.sentences,(kind,id)=>externalCitation(kind,id,{reviewID:l.id})) : l.status === "no_additional_insight" ? `<p><strong>No additional insight:</strong> ${esc(l.error || "AI analysis had no additional insight beyond deterministic findings.")} The request payload is recorded separately.</p>` : `<p>No usable commentary: ${esc(l.error || "request failed or interrupted")}. The request payload is recorded separately.</p>`}
       <p class="small">${l.rejected || 0} line(s) rejected. Anchoring validation does not prove truth. Read every claim against its references.</p>
       <button type="button" class="secondary" id="rv-payload">Show exactly what was sent</button>
       <pre id="rv-payload-box" data-hash="${esc(l.payload_sha256)}" hidden tabindex="0" aria-label="Exact bounded review payload" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:24em;overflow:auto"></pre></div>` : `<p class="empty">No bounded case review has been requested.</p>`}`;
@@ -6596,7 +6637,7 @@ function renderNarrativeSection(nv) {
   const run = nv.run;
   const running = run && run.state === "running";
   let why = "";
-  if (!nv.configured) why = "No language model is configured. Open Settings → Integrations to authorize ChatGPT/Codex and select a provider, or configure the server API provider.";
+  if (!nv.configured) why = "No language model is configured. Open Settings → Integrations to configure an LLM API key and model, or set server environment variables.";
   else if (!nv.allowed) why = "This case's level does not allow facts to be sent to another machine. Choose \"pseudonymized\" above.";
   else if (nv.findings === 0) why = "The case has no findings yet: run the analysis first.";
   else if (running) why = "A summary is being drafted.";
@@ -6627,7 +6668,9 @@ function renderNarrativeSection(nv) {
                 <strong>whether it is true was not</strong>. Read it against the cited findings and events.</p>
                <ol>${items}</ol>
                ${l.rejected ? `<p class="small muted">${l.rejected} line(s) of the answer were dropped by validation: ${reasons}.</p>` : ""}`
-            : `<p>The request produced no usable draft${l.error ? ` (${esc(l.error)})` : ""}. Case facts were still sent; see exactly what below.</p>`
+            : l.status === "no_additional_insight"
+              ? `<p><strong>No additional insight:</strong> ${esc(l.error || "AI analysis had no additional insight beyond deterministic findings.")} No AI narrative prose will be included in the forensic report.</p>`
+              : `<p>The request produced no usable draft${l.error ? ` (${esc(l.error)})` : ""}. Case facts were still sent; see exactly what below.</p>`
         }
         <p class="small mono muted" style="word-break:break-all">SHA-256 of what was sent: ${esc(l.payload_sha256)}</p>
         <p><button type="button" class="btn-secondary" id="nv-payload">Show exactly what was sent</button></p>
@@ -6639,8 +6682,8 @@ function renderNarrativeSection(nv) {
     <p class="small muted">Optional. A model drafts a short summary of the findings; the findings themselves never come from it.
       Where it goes: ${where}.</p>
     ${!nv.configured ? `<details id="nv-setup" class="external-details"><summary>Set up a language model</summary>
-      <p><strong>API provider:</strong> set <code>TRACEFALL_LLM_API_KEY</code> and <code>TRACEFALL_LLM_MODEL</code> on the server; optionally set <code>TRACEFALL_LLM_BASE_URL</code>.</p>
-      <p><strong>ChatGPT account:</strong> <a href="#/settings/integrations">Open Settings → Integrations</a> to authorize the official Codex CLI in isolated server storage and select <code>codex-cli</code>. Explicit <code>TRACEFALL_LLM_PROVIDER</code> overrides UI provider preferences. Authorizing sends no model request; case summaries still require their egress policy and per-request acknowledgement.</p>
+      <p><strong>Settings UI:</strong> <a href="#/settings/integrations">Open Settings → Integrations</a> to configure an OpenAI-compatible LLM API endpoint (Base URL, Model, and API Key).</p>
+      <p><strong>Server environment:</strong> set <code>TRACEFALL_LLM_API_KEY</code> and <code>TRACEFALL_LLM_MODEL</code> (optionally <code>TRACEFALL_LLM_BASE_URL</code> and <code>TRACEFALL_LLM_PROVIDER</code>). Environment settings take precedence over saved UI settings. All case data is pseudonymized before sending, and external requests still require case egress level <code>pseudonymized</code> and per-request acknowledgement.</p>
       </details>` : ""}
     <details id="nv-privacy" class="external-details"><summary>What leaves this server?</summary>
     <p class="small"><strong>What is sent:</strong> finding titles, rules, severities, ATT&amp;CK ids, times, and for the events they cite:

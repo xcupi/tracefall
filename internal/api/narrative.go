@@ -31,7 +31,7 @@ import (
 
 var (
 	// ErrNarrativeNotConfigured: no model is configured.
-	ErrNarrativeNotConfigured = errors.New("no language model is configured: open Settings → Integrations to authorize ChatGPT and select a provider, or configure TRACEFALL_LLM_API_KEY and TRACEFALL_LLM_MODEL")
+	ErrNarrativeNotConfigured = errors.New("no language model is configured: open Settings → Integrations to configure an LLM API key and model, or set TRACEFALL_LLM_API_KEY and TRACEFALL_LLM_MODEL")
 	// ErrNarrativeEgress: the case's egress level does not allow this.
 	ErrNarrativeEgress = errors.New("the case's egress level does not allow sending this to another machine; raise it to \"pseudonymized\" first")
 	// ErrNarrativeNeedsAck: a request to another machine needs the analyst's acknowledgement.
@@ -52,11 +52,20 @@ func (s *Service) SetLLM(c llm.Chatter) {
 	}
 	s.llm.mu.Lock()
 	defer s.llm.mu.Unlock()
-	if s.llm.active > 0 {
+	if s.llm.active > 0 || s.llm.testing {
 		return
 	}
 	s.llm.revision++
 	s.llm.api = c
+	if cl, ok := c.(*llm.Client); ok && cl != nil {
+		s.llm.baseURL = cl.BaseURL
+		s.llm.model = cl.Model
+		s.llm.savedKey = cl.Key
+	} else {
+		s.llm.baseURL = ""
+		s.llm.model = c.ModelName()
+		s.llm.savedKey = ""
+	}
 }
 
 // NarrativeRun is the state of a request.
@@ -398,6 +407,13 @@ func (s *Service) runNarrative(ctx context.Context, caseID string, pr *narrative
 	}
 	if verr != nil {
 		finish("failed", "the model's answer had no sentence that passed validation")
+		return
+	}
+	if draft.NoAdditionalInsight {
+		n.SentencesJSON = "[]"
+		n.Status = model.NarrativeNoAdditionalInsight
+		n.Error = "AI analysis had no additional insight beyond deterministic findings"
+		finish("finished", "no additional insight beyond deterministic findings")
 		return
 	}
 	b, _ := json.Marshal(draft.Sentences)

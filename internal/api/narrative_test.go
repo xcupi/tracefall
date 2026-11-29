@@ -539,21 +539,21 @@ func (c *chatterStub) Chat(_ context.Context, m []llm.Message) (llm.Result, erro
 }
 func (c *chatterStub) Configured() bool { return true }
 func (c *chatterStub) Destination() (string, bool) {
-	return "chatgpt.com (through the Codex CLI)", false
+	return "api.provider.example", false
 }
-func (c *chatterStub) ModelName() string { return "the Codex CLI's default model" }
+func (c *chatterStub) ModelName() string { return "provider-default-model" }
 func (c *chatterStub) Notice() string    { return c.notice }
 
 func TestNarrative_AnyProviderWorksAndTheModelThatAnsweredIsRecorded(t *testing.T) {
 	mux, svc := newTestRouterWithService(t)
-	cs := &chatterStub{answered: "gpt-actual-1", notice: "Improve the model for everyone is something this program cannot check."}
+	cs := &chatterStub{answered: "model-actual-1", notice: "Check this provider's data-retention terms before sending pseudonymized facts."}
 	svc.SetLLM(cs)
 	id := caseWithFindings(t, svc, mux, nil)
 	setLevel(t, mux, id, "pseudonymized")
 
 	var st NarrativeStatus
 	doJSON(t, mux, "GET", "/api/cases/"+id+"/enrich/narrative", nil, &st)
-	if !st.Configured || st.Destination != "chatgpt.com (through the Codex CLI)" || st.Model != "the Codex CLI's default model" || st.Notice != cs.notice || !st.NeedsAcknowledgement {
+	if !st.Configured || st.Destination != "api.provider.example" || st.Model != "provider-default-model" || st.Notice != cs.notice || !st.NeedsAcknowledgement {
 		t.Errorf("status = %+v", st)
 	}
 	if rec := startNarr(t, mux, id, false); rec.Code != http.StatusForbidden {
@@ -563,7 +563,7 @@ func TestNarrative_AnyProviderWorksAndTheModelThatAnsweredIsRecorded(t *testing.
 		t.Fatalf("start: %d %s", rec.Code, rec.Body.String())
 	}
 	st = waitNarr(t, svc, id)
-	if st.Latest == nil || st.Latest.Status != "ok" || st.Latest.Model != "gpt-actual-1" {
+	if st.Latest == nil || st.Latest.Status != "ok" || st.Latest.Model != "model-actual-1" {
 		t.Errorf("the model that answered must replace the description of the default: %+v", st.Latest)
 	}
 	if len(cs.seen) != 1 || strings.Contains(strings.ToLower(cs.seen[0]), "alice") {
@@ -579,7 +579,7 @@ func TestNarrative_AnyProviderWorksAndTheModelThatAnsweredIsRecorded(t *testing.
 	}
 	b, _ := svc.buildReport(id, time.Date(2026, 3, 14, 12, 0, 0, 0, time.UTC))
 	h := appendixEOf(t, string(b.HTML))
-	if strings.Contains(h, "Tokens used") || !strings.Contains(h, "gpt-actual-1") || !strings.Contains(h, "chatgpt.com (through the Codex CLI)") {
+	if strings.Contains(h, "Tokens used") || !strings.Contains(h, "model-actual-1") || !strings.Contains(h, "api.provider.example") {
 		t.Errorf("appendix:\n%s", h)
 	}
 }

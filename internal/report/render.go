@@ -392,6 +392,7 @@ const reportHTML = `{{define "observation"}}
   <li>A timestamp is meaningful only with its recorded clock basis. Local readings with an unknown zone and partial dates are preserved without an invented UTC instant. Recorded host time zones and capture-clock estimates are stated separately; original timestamps are not silently corrected.</li>
   <li>Findings are indications produced by fixed rules. A finding may be a false positive, and the absence of a finding is not proof of absence.</li>
   {{if .Narrative.Usable}}<li>A language model drafted the summary in Appendix E, which is labelled as a draft and is not evidence. No other part of this report was produced with one. Every other statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>
+  {{else if .Narrative.NoAdditionalInsight}}<li>A language model was queried for supplementary analysis but added no additional insight beyond deterministic findings, so no AI narrative prose is included in this report. Every statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>
   {{else if .Narrative.Requested}}<li>A language model was asked for a summary (Appendix E) and returned nothing usable, so no part of this report was produced with one. Every statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>
   {{else}}<li>No artificial intelligence or large language model was used to produce any part of this report. Every statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>{{end}}
 </ul>
@@ -447,6 +448,7 @@ const reportHTML = `{{define "observation"}}
 {{end}}
 {{end}}
 
+{{if not .Narrative.NoAdditionalInsight}}
 <h3>Appendix E &mdash; Summary drafted by a language model (not evidence)</h3>
 {{with .Narrative}}
 {{if .Requested}}
@@ -465,6 +467,7 @@ const reportHTML = `{{define "observation"}}
 {{end}}
 {{else}}
 <p>No language-model summary was requested for this case.</p>
+{{end}}
 {{end}}
 {{end}}
 

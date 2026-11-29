@@ -50,9 +50,9 @@ type RateLimitError struct{ RetryAfter time.Duration }
 
 func (e *RateLimitError) Error() string { return "llm: rate limit hit" }
 
-// Chatter is anything that can turn messages into a model's answer: a chat
-// completions endpoint (Client), or the Codex CLI signed in with a ChatGPT
-// account (CodexCLI). The rest of the program depends on this, not on either.
+// Chatter is anything that can turn messages into a model's answer, typically
+// an OpenAI-compatible chat completions endpoint (Client) or None when disabled.
+// The rest of the program depends on this interface.
 type Chatter interface {
 	// Chat sends the messages and returns the answer.
 	Chat(ctx context.Context, msgs []Message) (Result, error)

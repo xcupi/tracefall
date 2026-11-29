@@ -91,7 +91,7 @@ func TestUI_ExternalCardsAndRefreshKeepReadingState(t *testing.T) {
 	}
 }
 
-func TestUI_SummarySetupMentionsBothProviders(t *testing.T) {
+func TestUI_SummarySetupMentionsLLMConfiguration(t *testing.T) {
 	node := requireNode(t)
 	s := appJS(t)
 	js := "const esc=s=>String(s); const fmtTime=s=>s;\nfunction renderNarrativeSection(" + functionBody(t, s, "function renderNarrativeSection(") + "\nconsole.log(renderNarrativeSection({configured:false,findings:0}));"
@@ -99,9 +99,14 @@ func TestUI_SummarySetupMentionsBothProviders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s: %v", out, err)
 	}
-	for _, want := range []string{"codex-cli", "TRACEFALL_LLM_PROVIDER", "API", "ChatGPT"} {
+	for _, want := range []string{"Settings → Integrations", "TRACEFALL_LLM_API_KEY", "TRACEFALL_LLM_MODEL", "TRACEFALL_LLM_BASE_URL", "pseudonymized"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("missing setup guidance %s", want)
+		}
+	}
+	for _, forbidden := range []string{"device-auth", "auth.openai.com", "oauth"} {
+		if strings.Contains(strings.ToLower(string(out)), forbidden) {
+			t.Errorf("removed OAuth/CLI reference still present: %s", forbidden)
 		}
 	}
 }

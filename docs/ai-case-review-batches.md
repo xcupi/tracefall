@@ -64,7 +64,7 @@ reject unknown JSON members. Request-source/CSRF checks are still mandatory.
 No dollar/token estimates are invented. Provider token usage is retained only
 when reported; zero/unknown fields are omitted. These are local admission,
 retention and deadline ceilings, **not** uniform provider-side computation or
-charge limits. The existing hardened API/Codex transports have their own output
+charge limits. The existing hardened OpenAI-compatible API transport has its own output
 bounds; a response exceeding this run's remaining local allowance is failed and
 locally truncated or its validated commentary is withheld. It does not earn
 reviewed-event coverage.
@@ -282,7 +282,7 @@ kept even when a later packet fails or synthesis cannot run.
 
 1. On a disposable configured fake-provider server create a synthetic case and
    upload/import a ZIP with 181 distinct undated shell-history lines. No real
-   evidence, live provider, personal Codex home or VT credential is needed.
+   evidence, live provider, LLM API key or VT credential is needed.
 2. `POST B/plan {}`. Assert fake request count is zero. Show eligible/planned,
    total/enabled batches, claims omitted, whole-catalog source gaps, budgets and
    separate privacy receipts. Inspect ready packet payloads via `/payload`.

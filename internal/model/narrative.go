@@ -46,6 +46,7 @@ type Narrative struct {
 }
 
 const (
-	NarrativeOK    = "ok"
-	NarrativeError = "error"
+	NarrativeOK                  = "ok"
+	NarrativeError               = "error"
+	NarrativeNoAdditionalInsight = "no_additional_insight"
 )
