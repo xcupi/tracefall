@@ -312,8 +312,8 @@ type memoryDownloadUtility struct {
 var memoryDownloadUtilities = []memoryDownloadUtility{
 	{"certutil -urlcache", regexp.MustCompile(`(?i)\bcertutil(?:\.exe)?\b[^\r\n]*?\s-urlcache\b`), model.SeverityMedium},
 	{"bitsadmin /transfer", regexp.MustCompile(`(?i)\bbitsadmin(?:\.exe)?\b[^\r\n]*?/transfer\b`), model.SeverityMedium},
-	{"curl", regexp.MustCompile(`(?i)(?:^|[\s"';(])curl(?:\.exe)?\s`), model.SeverityLow},
-	{"iwr", regexp.MustCompile(`(?i)(?:^|[\s"';(])iwr(?:\.exe)?\b`), model.SeverityMedium},
+	{"curl", regexp.MustCompile(`(?i)(?:^|[\s"';(&|])curl(?:\.exe)?\s+(?:-[a-zA-Z]|--[a-zA-Z]|["']?(?:https?|ftp|sftp|tftp)://)`), model.SeverityLow},
+	{"iwr", regexp.MustCompile(`(?i)(?:^|[\s"';(&|])iwr(?:\.exe)?\s+(?:-[a-zA-Z]|["']?https?://)`), model.SeverityMedium},
 	{"Invoke-WebRequest", regexp.MustCompile(`(?i)\bInvoke-WebRequest\b`), model.SeverityMedium},
 	{"DownloadString", regexp.MustCompile(`(?i)\bDownloadString\b`), model.SeverityMedium},
 }
