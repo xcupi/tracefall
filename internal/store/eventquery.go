@@ -224,6 +224,10 @@ var freeTextColumns = []string{
 //	application    the application a Jump List belongs to
 //	executable_name the executable a Prefetch record names
 //	content_type   a cached response's MIME type
+//	content_preview bounded UTF-8 text preview from an unsaved editor backup (Notepad++)
+//	payload_text   extracted XML text from a Windows Push Notification (wpndatabase.db)
+//	primary_id     notification handler application ID (wpndatabase.db)
+//	search_term    recorded editor find/replace query (Notepad++ config.xml)
 var freeTextJSONKeys = []string{
 	"url",
 	"page_title",
@@ -234,6 +238,10 @@ var freeTextJSONKeys = []string{
 	"application",
 	"executable_name",
 	"content_type",
+	"content_preview",
+	"payload_text",
+	"primary_id",
+	"search_term",
 }
 
 // fieldTerm binds one field-scoped search term to the columns and JSON

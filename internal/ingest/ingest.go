@@ -59,6 +59,7 @@ import (
 	"tracefall/internal/parsers/mssql"
 	"tracefall/internal/parsers/mssqlxe"
 	"tracefall/internal/parsers/netcapture"
+	"tracefall/internal/parsers/notepadpp"
 	"tracefall/internal/parsers/packagelog"
 	"tracefall/internal/parsers/pecmd"
 	"tracefall/internal/parsers/pfirewall"
@@ -78,6 +79,7 @@ import (
 	"tracefall/internal/parsers/webaccess"
 	"tracefall/internal/parsers/webcache"
 	"tracefall/internal/parsers/wmirepository"
+	"tracefall/internal/parsers/wpndb"
 	"tracefall/internal/parsers/wtmp"
 	"tracefall/internal/regf"
 	"tracefall/internal/wmirepo"
@@ -168,6 +170,10 @@ func Registry() []parsers.ArtifactParser {
 		// is the schema, which Parse performs -- a SQLite file that is
 		// not a Timeline database is reported as not-this-artifact.
 		activitiescache.New(),
+		// Windows Push Notifications (wpndatabase.db) and Notepad++ session/backup.
+		// Both are strictly name/path-scoped so they never pre-empt unrelated files.
+		wpndb.New(),
+		notepadpp.New(),
 		// Phase 15: NTFS $MFT. Ordered last among the native parsers
 		// because its content detector is the broadest -- it must not
 		// pre-empt a more specific match on a file that merely happens

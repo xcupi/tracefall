@@ -561,6 +561,16 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Records MongoDB startup and build lifecycle, authentication successes and failures, and high-volume per-IP connection bursts with RFC 3339 timestamps.",
 		note: "High-volume per-IP connection activity (>= 25 accepted connections) is summarized into bounded connection-burst events to stay fast during exploit or scan floods.",
 	},
+	model.ArtifactWindowsNotification: {
+		label: "Windows Push Notifications (wpndatabase.db)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Records toast and push notifications delivered to Windows apps (messages, security alerts, downloads, and email previews) with arrival timestamps and XML payload text.",
+		note: "Shows notifications delivered to the Windows Push Notification database, not that the user read or acted on them. ArrivalTime is stored as a UTC Windows FILETIME.",
+	},
+	model.ArtifactNotepadPP: {
+		label: "Notepad++ Session & Backup", family: FamilyFileSystem, priority: PriorityHigh,
+		why:  "Preserves open editor tabs, recent file history, search history, and unsaved backup buffer contents (often capturing scripts, credentials, or notes never saved to disk).",
+		note: "session.xml and config.xml reflect editor state at last save; backup files capture unsaved buffer snapshots with local wall-clock backup timestamps encoded in the filename.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",

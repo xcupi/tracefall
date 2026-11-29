@@ -163,6 +163,11 @@ var registry = map[string]Technique{
 		Tactic: "Credential Access",
 		URL:    "https://attack.mitre.org/techniques/T1558/003/",
 	},
+	"T1558.004": {
+		ID: "T1558.004", Name: "Steal or Forge Kerberos Tickets: AS-REP Roasting",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1558/004/",
+	},
 	"T1003.006": {
 		ID: "T1003.006", Name: "OS Credential Dumping: DCSync",
 		Tactic: "Credential Access",
@@ -309,6 +314,11 @@ var registry = map[string]Technique{
 		ID: "T1087.002", Name: "Account Discovery: Domain Account",
 		Tactic: "Discovery",
 		URL:    "https://attack.mitre.org/techniques/T1087/002/",
+	},
+	"T1497.001": {
+		ID: "T1497.001", Name: "Virtualization/Sandbox Evasion: System Checks",
+		Tactic: "Defense Evasion, Discovery",
+		URL:    "https://attack.mitre.org/techniques/T1497/001/",
 	},
 }
 

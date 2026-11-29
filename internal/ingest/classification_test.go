@@ -175,7 +175,6 @@ func TestClassify_OnlyRealHistoryDatabasesAreBrowserHistory(t *testing.T) {
 	// And the OS databases that were swept up by the same over-broad
 	// SQLite match, from outside any browser profile.
 	for _, p := range []string{
-		"Users/jdoe/AppData/Local/Microsoft/Windows/Notifications/wpndatabase.db",
 		"ProgramData/Microsoft/Windows/queue.sqlite3",
 		"Users/jdoe/AppData/Local/SomeApp/database.sqlite",
 	} {
@@ -186,6 +185,11 @@ func TestClassify_OnlyRealHistoryDatabasesAreBrowserHistory(t *testing.T) {
 		if supported {
 			t.Errorf("%s is claimed by a parser", p)
 		}
+	}
+	// wpndatabase.db now has its own dedicated Windows Push Notifications parser
+	// and must classify as windows_notification rather than browser_history.
+	if at, supported := classify(t, "Users/jdoe/AppData/Local/Microsoft/Windows/Notifications/wpndatabase.db", otherBrowserDB(t)); at != model.ArtifactWindowsNotification || !supported {
+		t.Errorf("wpndatabase.db: artifact=%q supported=%v, want %q/true", at, supported, model.ArtifactWindowsNotification)
 	}
 }
 

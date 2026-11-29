@@ -43,6 +43,7 @@ func TestSearchSemantics_FreeTextSearchesExactlyTheDocumentedExtraKeys(t *testin
 		"url": true, "page_title": true, "original_path": true, "original_name": true,
 		"target_path": true, "file_name": true, "application": true,
 		"executable_name": true, "content_type": true,
+		"content_preview": true, "payload_text": true, "primary_id": true, "search_term": true,
 	}
 	got := map[string]bool{}
 	for _, k := range freeTextJSONKeys {

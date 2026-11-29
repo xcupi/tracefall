@@ -657,6 +657,15 @@ const (
 	// ArtifactMongoDBLog is a MongoDB structured JSON log file (mongod.log,
 	// mongodb.log, and plain rotations) carrying RFC 3339 timestamps.
 	ArtifactMongoDBLog = "mongodb_log"
+
+	// ArtifactWindowsNotification is the Windows Push Notification database
+	// (wpndatabase.db, SQLite), recording delivered toast/tile/badge
+	// notifications with UTC Windows FILETIME arrival times and XML payloads.
+	ArtifactWindowsNotification = "windows_notification"
+
+	// ArtifactNotepadPP is Notepad++ editor state (session.xml, config.xml) and
+	// unsaved backup buffers under Notepad++\backup\.
+	ArtifactNotepadPP = "notepadpp_session"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1130,6 +1139,14 @@ const (
 	// file, with its decoded SHA-256 fingerprint, comment, and optional forced
 	// command or source restrictions.
 	EventSSHAuthorizedKey = "ssh_authorized_key"
+
+	// EventWindowsNotification is one delivered Windows Push Notification row
+	// from wpndatabase.db, with its handler app identity and extracted XML text.
+	EventWindowsNotification = "windows_notification"
+
+	// EventEditorSession is one editor session tab, recent file, search history
+	// entry, or unsaved backup buffer snapshot recovered from Notepad++.
+	EventEditorSession = "editor_session"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

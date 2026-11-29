@@ -2,6 +2,7 @@ package detect
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,9 @@ func windowsADRules() []Rule {
 		offensiveToolExecutionRule{},
 		firewallSuspiciousRule{},
 		ntdsVSSCredentialDumpRule{},
+		asrepRoastingRC4TGTRule{},
+		powershellSandboxVMEvasionRule{},
+		suspiciousRunMRUCommandRule{},
 	}
 }
 
@@ -669,16 +673,21 @@ type credFileGroup struct {
 }
 
 type vssHostGroup struct {
-	caseID         string
-	host           string
-	shadowMounts   []model.Event
-	vssStarts      []model.Event
-	vssGroupEnums  []model.Event
-	shadowDevices  map[string]bool
-	volumeGUIDs    map[string]bool
-	vssPIDs        map[string]bool
-	vssStartTimes  []string
-	hasShadowMount bool
+	caseID               string
+	host                 string
+	shadowMounts         []model.Event
+	vssStarts            []model.Event
+	vssGroupEnums        []model.Event
+	esentEvents          []model.Event
+	shadowDevices        map[string]bool
+	volumeGUIDs          map[string]bool
+	vssPIDs              map[string]bool
+	esentPaths           map[string]bool
+	suspiciousESENTPaths map[string]bool
+	esentTimes           []string
+	vssStartTimes        []string
+	hasShadowMount       bool
+	hasSuspiciousESENT   bool
 }
 
 func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Finding {
@@ -693,11 +702,13 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 		g := vssByHost[key]
 		if g == nil {
 			g = &vssHostGroup{
-				caseID:        caseID,
-				host:          strings.TrimSpace(host),
-				shadowDevices: map[string]bool{},
-				volumeGUIDs:   map[string]bool{},
-				vssPIDs:       map[string]bool{},
+				caseID:               caseID,
+				host:                 strings.TrimSpace(host),
+				shadowDevices:        map[string]bool{},
+				volumeGUIDs:          map[string]bool{},
+				vssPIDs:              map[string]bool{},
+				esentPaths:           map[string]bool{},
+				suspiciousESENTPaths: map[string]bool{},
 			}
 			vssByHost[key] = g
 		}
@@ -735,6 +746,25 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 			}
 
 		case model.EventServiceMessage:
+			if e.Extra["category"] == "esent_ntds_activity" {
+				g := getVSS(e.CaseID, e.Host)
+				g.esentEvents = append(g.esentEvents, e)
+				normPath := normalizeWinPath(e.FilePath)
+				if normPath != "" {
+					g.esentPaths[normPath] = true
+					if isSuspiciousNTDSCopyPath(normPath) {
+						g.hasSuspiciousESENT = true
+						g.suspiciousESENTPaths[normPath] = true
+						if dir := winDirOf(normPath); dir != "" {
+							ntdsDirs[e.CaseID+"\x00"+dir] = true
+						}
+					}
+				}
+				if !e.Timestamp.IsZero() {
+					g.esentTimes = append(g.esentTimes, fmtTime(e.Timestamp))
+				}
+				continue
+			}
 			dev := strings.TrimSpace(e.Extra["device_name"])
 			isShadow := e.Extra["is_shadow_copy"] == "true" ||
 				e.Extra["category"] == "ntfs_shadow_copy_mount" ||
@@ -868,7 +898,9 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 		out = append(out, newFinding(g.caseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1003.002", "T1003.003"}, capEvents(g.events)))
 	}
 
-	// Emit VSS / shadow copy mount findings, escalating to HIGH when credential copies exist.
+	// Emit VSS / shadow copy mount and ESENT ntdsutil findings, escalating to HIGH
+	// when credential copies, non-standard ESENT ntds.dit paths, or ESENT+VSS
+	// combinations exist.
 	vssKeys := make([]string, 0, len(vssByHost))
 	for k := range vssByHost {
 		vssKeys = append(vssKeys, k)
@@ -876,19 +908,22 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 	sort.Strings(vssKeys)
 	for _, k := range vssKeys {
 		g := vssByHost[k]
-		if !g.hasShadowMount && !(len(g.vssGroupEnums) > 0 && len(g.vssStarts) > 0) {
+		hasVSSSignal := g.hasShadowMount || len(g.vssStarts) > 0 || len(g.vssGroupEnums) > 0
+		hasESENTWithVSS := len(g.esentEvents) > 0 && hasVSSSignal
+		if !g.hasShadowMount && !(len(g.vssGroupEnums) > 0 && len(g.vssStarts) > 0) && !g.hasSuspiciousESENT && !hasESENTWithVSS {
 			continue
 		}
 		var combined []model.Event
 		combined = append(combined, g.shadowMounts...)
 		combined = append(combined, g.vssStarts...)
 		combined = append(combined, g.vssGroupEnums...)
+		combined = append(combined, g.esentEvents...)
 		sortEventsChrono(combined)
 
 		hasNTDS, hasHive := hasCredCopy(g.caseID, g.host)
 		sev, conf := model.SeverityMedium, model.ConfidenceMedium
 		techs := []string{"T1003.003"}
-		if hasNTDS || hasHive {
+		if hasNTDS || hasHive || g.hasSuspiciousESENT || hasESENTWithVSS {
 			sev, conf = model.SeverityHigh, model.ConfidenceHigh
 			if hasHive {
 				techs = []string{"T1003.003", "T1003.002"}
@@ -896,6 +931,23 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 		}
 
 		var details []string
+		if spaths := sortedKeys(g.suspiciousESENTPaths); len(spaths) > 0 {
+			safe := make([]string, 0, len(spaths))
+			for _, p := range spaths {
+				safe = append(safe, truncate(cmdsem.Redact(p), 220))
+			}
+			details = append(details, "ESENT/ntdsutil staged database path(s): "+strings.Join(safe, ", "))
+		} else if epaths := sortedKeys(g.esentPaths); len(epaths) > 0 {
+			safe := make([]string, 0, len(epaths))
+			for _, p := range epaths {
+				safe = append(safe, truncate(cmdsem.Redact(p), 220))
+			}
+			details = append(details, "ESENT NTDS database path(s): "+strings.Join(safe, ", "))
+		}
+		if len(g.esentTimes) > 0 {
+			sort.Strings(g.esentTimes)
+			details = append(details, "ESENT activity at: "+strings.Join(g.esentTimes, ", "))
+		}
 		if devs := sortedKeys(g.shadowDevices); len(devs) > 0 {
 			details = append(details, "shadow volume(s): "+strings.Join(devs, ", "))
 		}
@@ -914,13 +966,32 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 			detailText = strings.Join(details, "; ")
 		}
 
-		title := fmt.Sprintf("Volume Shadow Copy activity and shadow volume mount observed on %s", orDash(g.host))
-		desc := fmt.Sprintf(
-			"Volume Shadow Copy activity was recorded on host %s between %s and %s (%s). "+
-				"Volume Shadow Copies are legitimately used by backup software, but attackers frequently mount shadow volumes to extract locked Active Directory (ntds.dit) and registry hive (SYSTEM/SAM/SECURITY) files.",
-			orDash(g.host), fmtTime(combined[0].Timestamp), fmtTime(combined[len(combined)-1].Timestamp), detailText)
-		if hasNTDS || hasHive {
-			desc += " Escalated to high because suspicious ntds.dit or registry hive copies were also observed in this case."
+		var title, desc string
+		switch {
+		case g.hasSuspiciousESENT:
+			firstPath := truncate(cmdsem.Redact(sortedKeys(g.suspiciousESENTPaths)[0]), 180)
+			title = fmt.Sprintf("ESENT/ntdsutil IFM NTDS.dit database activity outside OS directory (%s) on %s", firstPath, orDash(g.host))
+			desc = fmt.Sprintf(
+				"Application/ESENT telemetry (Event 325/326/327) on host %s recorded NTDS database creation, attachment, or detachment outside \\Windows\\NTDS\\ between %s and %s (%s). "+
+					"Staging an NTDS.dit database in a non-standard directory is a high-signal indicator of ntdsutil IFM (\"ac i ntds\" / \"ifm\") offline Active Directory credential extraction.",
+				orDash(g.host), fmtTime(combined[0].Timestamp), fmtTime(combined[len(combined)-1].Timestamp), detailText)
+		case hasESENTWithVSS && !g.hasShadowMount:
+			title = fmt.Sprintf("ESENT NTDS database activity correlated with Volume Shadow Copy on %s", orDash(g.host))
+			desc = fmt.Sprintf(
+				"Application/ESENT NTDS database lifecycle events (Event 325/326/327) combined with Volume Shadow Copy activity were recorded on host %s between %s and %s (%s). "+
+					"ESENT NTDS database attach/detach alongside VSS activation or VSSVC.exe group enumeration is consistent with ntdsutil IFM or shadow-copy Active Directory database extraction; corroborate with backup schedules and process creation.",
+				orDash(g.host), fmtTime(combined[0].Timestamp), fmtTime(combined[len(combined)-1].Timestamp), detailText)
+		default:
+			title = fmt.Sprintf("Volume Shadow Copy activity and shadow volume mount observed on %s", orDash(g.host))
+			desc = fmt.Sprintf(
+				"Volume Shadow Copy activity was recorded on host %s between %s and %s (%s). "+
+					"Volume Shadow Copies are legitimately used by backup software, but attackers frequently mount shadow volumes to extract locked Active Directory (ntds.dit) and registry hive (SYSTEM/SAM/SECURITY) files.",
+				orDash(g.host), fmtTime(combined[0].Timestamp), fmtTime(combined[len(combined)-1].Timestamp), detailText)
+			if hasNTDS || hasHive {
+				desc += " Escalated to high because suspicious ntds.dit or registry hive copies were also observed in this case."
+			} else if hasESENTWithVSS {
+				desc += " Escalated to high because ESENT NTDS database activity (Event 325/326/327) was also observed on this host."
+			}
 		}
 
 		out = append(out, newFinding(g.caseID, r.ID(), title, sev, conf, desc, techs, capEvents(combined)))
@@ -943,6 +1014,369 @@ func sortEventsChrono(evs []model.Event) {
 		}
 		return evs[i].ID < evs[j].ID
 	})
+}
+
+// ---------- Rule 4: asrep-roasting-rc4-tgt ----------
+
+type asrepRoastingRC4TGTRule struct{}
+
+func (asrepRoastingRC4TGTRule) ID() string { return "asrep-roasting-rc4-tgt" }
+
+func (asrepRoastingRC4TGTRule) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{model.EventKerberosTGTRequest}}
+}
+
+func isPreAuthDisabled(raw string) bool {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	return s == "0" || s == "0x0"
+}
+
+func (r asrepRoastingRC4TGTRule) Evaluate(events []model.Event) []model.Finding {
+	type groupKey struct{ caseID, host, user, srcIP string }
+	groups := map[groupKey][]model.Event{}
+
+	for _, e := range byType(events, model.EventKerberosTGTRequest) {
+		if e.EventID != 0 && e.EventID != 4768 {
+			continue
+		}
+		if e.ArtifactType != "" && e.ArtifactType != model.ArtifactWindowsEventLog {
+			continue
+		}
+		if !isPreAuthDisabled(e.Extra["pre_auth_type"]) {
+			continue
+		}
+		if !isRC4EncType(e.Extra["ticket_encryption_type"]) {
+			continue
+		}
+		if !isZeroStatus(e.Extra["status"]) {
+			continue
+		}
+		user := strings.TrimSpace(e.User)
+		if user == "" || strings.HasSuffix(user, "$") {
+			continue
+		}
+		k := groupKey{
+			caseID: e.CaseID,
+			host:   strings.ToUpper(strings.TrimSpace(e.Host)),
+			user:   strings.ToLower(user),
+			srcIP:  strings.ToLower(strings.TrimSpace(e.NetworkSource)),
+		}
+		groups[k] = append(groups[k], e)
+	}
+
+	keys := make([]groupKey, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].caseID != keys[j].caseID {
+			return keys[i].caseID < keys[j].caseID
+		}
+		if keys[i].host != keys[j].host {
+			return keys[i].host < keys[j].host
+		}
+		if keys[i].user != keys[j].user {
+			return keys[i].user < keys[j].user
+		}
+		return keys[i].srcIP < keys[j].srcIP
+	})
+
+	var out []model.Finding
+	for _, k := range keys {
+		evs := groups[k]
+		sortEventsChrono(evs)
+		first, last := evs[0], evs[len(evs)-1]
+		title := fmt.Sprintf("AS-REP Roasting suspected: RC4 TGT without Kerberos pre-authentication for %s on %s", orDash(first.User), orDash(first.Host))
+		desc := fmt.Sprintf(
+			"Security Event 4768 on host %s recorded %d successful RC4-encrypted (0x17) Kerberos TGT request(s) with PreAuthType=0 (Kerberos pre-authentication disabled) for non-machine account %q from %s (first seen %s, last seen %s). "+
+				"Requesting an RC4-encrypted AS-REP for an account with DONT_REQ_PREAUTH enabled exposes the ticket material to offline credential guessing (AS-REP Roasting). "+
+				"Verify whether this account intentionally requires pre-authentication to be disabled and investigate the source host for credential-theft activity.",
+			orDash(first.Host), len(evs), strings.TrimSpace(first.User), orDash(first.NetworkSource),
+			fmtTime(first.Timestamp), fmtTime(last.Timestamp))
+		out = append(out, newFinding(first.CaseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1558.004"}, capEvents(evs)))
+	}
+	sortExtFindings(out)
+	return out
+}
+
+// ---------- Rule 5: powershell-sandbox-vm-evasion ----------
+
+type powershellSandboxVMEvasionRule struct{}
+
+func (powershellSandboxVMEvasionRule) ID() string { return "powershell-sandbox-vm-evasion" }
+
+func (powershellSandboxVMEvasionRule) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{
+		model.EventPowerShellScript,
+		model.EventPowerShellHistoryCommand,
+		model.EventPowerShellTranscript,
+	}}
+}
+
+var (
+	psAntiVMExplicitFuncRe = regexp.MustCompile(`(?i)\b(check-vm|test-vm|detect-vm|get-vmcheck)\b`)
+	psAntiVMHWQueryRe      = regexp.MustCompile(`(?i)(win32_computersystem|win32_bios|win32_baseboard|win32_diskdrive|hardware\\{1,2}description\\{1,2}system|systembiosversion|videobiosversion)`)
+	psAntiVMVendorRe       = regexp.MustCompile(`(?i)\b(vmware|virtualbox|vbox|qemu|hyper-v|xen|bochs|parallels|sandboxie|virtual)\b`)
+)
+
+type psAntiVMHostGroup struct {
+	caseID        string
+	host          string
+	events        []model.Event
+	explicitFuncs map[string]bool
+	hwQueries     map[string]bool
+	vendors       map[string]bool
+}
+
+func (r powershellSandboxVMEvasionRule) Evaluate(events []model.Event) []model.Finding {
+	allowed := map[string]bool{
+		model.EventPowerShellScript:         true,
+		model.EventPowerShellHistoryCommand: true,
+		model.EventPowerShellTranscript:     true,
+	}
+
+	// Pre-scan multi-part 4104 ScriptBlocks so a WMI query in part 1 and vendor
+	// checks in part 2 of the same script_block_id are correlated cleanly.
+	type sbKey struct{ caseID, host, id string }
+	sbHW := map[sbKey][]string{}
+	sbVendors := map[sbKey][]string{}
+	for _, e := range events {
+		if !allowed[e.EventType] || strings.TrimSpace(e.CommandLine) == "" {
+			continue
+		}
+		if sbid := strings.TrimSpace(e.Extra["script_block_id"]); sbid != "" {
+			k := sbKey{e.CaseID, strings.ToUpper(strings.TrimSpace(e.Host)), sbid}
+			if hw := psAntiVMHWQueryRe.FindAllString(e.CommandLine, -1); len(hw) > 0 {
+				sbHW[k] = append(sbHW[k], hw...)
+			}
+			if v := psAntiVMVendorRe.FindAllString(e.CommandLine, -1); len(v) > 0 {
+				sbVendors[k] = append(sbVendors[k], v...)
+			}
+		}
+	}
+
+	groups := map[string]*psAntiVMHostGroup{}
+	var order []string
+	getGroup := func(e model.Event) *psAntiVMHostGroup {
+		normHost := strings.ToUpper(strings.TrimSpace(e.Host))
+		key := e.CaseID + "\x00" + normHost
+		g := groups[key]
+		if g == nil {
+			g = &psAntiVMHostGroup{
+				caseID:        e.CaseID,
+				host:          strings.TrimSpace(e.Host),
+				explicitFuncs: map[string]bool{},
+				hwQueries:     map[string]bool{},
+				vendors:       map[string]bool{},
+			}
+			groups[key] = g
+			order = append(order, key)
+		}
+		if g.host == "" && strings.TrimSpace(e.Host) != "" {
+			g.host = strings.TrimSpace(e.Host)
+		}
+		return g
+	}
+
+	for _, e := range events {
+		if !allowed[e.EventType] {
+			continue
+		}
+		cmd := e.CommandLine
+		if strings.TrimSpace(cmd) == "" {
+			continue
+		}
+		funcs := psAntiVMExplicitFuncRe.FindAllString(cmd, -1)
+		hw := psAntiVMHWQueryRe.FindAllString(cmd, -1)
+		vendors := psAntiVMVendorRe.FindAllString(cmd, -1)
+
+		matched := len(funcs) > 0 || (len(hw) > 0 && len(vendors) > 0)
+		if !matched {
+			if sbid := strings.TrimSpace(e.Extra["script_block_id"]); sbid != "" {
+				k := sbKey{e.CaseID, strings.ToUpper(strings.TrimSpace(e.Host)), sbid}
+				if len(sbHW[k]) > 0 && len(sbVendors[k]) > 0 && (len(hw) > 0 || len(vendors) > 0) {
+					matched = true
+				}
+			}
+		}
+		if !matched {
+			continue
+		}
+
+		g := getGroup(e)
+		g.events = append(g.events, e)
+		for _, fn := range funcs {
+			g.explicitFuncs[strings.ToLower(fn)] = true
+		}
+		for _, q := range hw {
+			g.hwQueries[strings.ToLower(strings.ReplaceAll(q, `\\`, `\`))] = true
+		}
+		for _, v := range vendors {
+			g.vendors[strings.ToLower(v)] = true
+		}
+	}
+
+	sort.Strings(order)
+	var out []model.Finding
+	for _, key := range order {
+		g := groups[key]
+		sortEventsChrono(g.events)
+
+		funcs := sortedKeys(g.explicitFuncs)
+		hw := sortedKeys(g.hwQueries)
+		vendors := sortedKeys(g.vendors)
+
+		sev, conf := model.SeverityMedium, model.ConfidenceMedium
+		if len(funcs) > 0 || len(vendors) >= 2 {
+			sev, conf = model.SeverityHigh, model.ConfidenceHigh
+		}
+
+		var signals []string
+		if len(funcs) > 0 {
+			signals = append(signals, "anti-VM function(s): "+strings.Join(funcs, ", "))
+		}
+		if len(hw) > 0 {
+			signals = append(signals, "hardware/BIOS query: "+strings.Join(hw, ", "))
+		}
+		if len(vendors) > 0 {
+			signals = append(signals, "hypervisor vendor check(s): "+strings.Join(vendors, ", "))
+		}
+
+		title := fmt.Sprintf("PowerShell anti-VM / sandbox evasion checks observed on %s", orDash(g.host))
+		desc := fmt.Sprintf(
+			"PowerShell telemetry on host %s recorded %d script/command event(s) performing virtualization or sandbox fingerprinting (%s to %s): %s. "+
+				"Malicious loaders and red-team implants routinely inspect BIOS, baseboard, disk, and computer-system metadata for hypervisor vendors to evade analysis sandboxes; "+
+				"corroborate with surrounding PowerShell script blocks and process execution.",
+			orDash(g.host), len(g.events), fmtTime(g.events[0].Timestamp), fmtTime(g.events[len(g.events)-1].Timestamp),
+			strings.Join(signals, "; "))
+
+		out = append(out, newFinding(g.caseID, r.ID(), title, sev, conf, desc, []string{"T1497.001"}, capEvents(g.events)))
+	}
+	sortExtFindings(out)
+	return out
+}
+
+// ---------- Rule 6: suspicious-runmru-command ----------
+
+type suspiciousRunMRUCommandRule struct{}
+
+func (suspiciousRunMRUCommandRule) ID() string { return "suspicious-runmru-command" }
+
+func (suspiciousRunMRUCommandRule) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{model.EventRunMRUCommand}}
+}
+
+var (
+	runMRUHighBinRe = regexp.MustCompile(`(?i)(?:^|[\s"'\\/;,&|])(mshta|curl|certutil|bitsadmin)(?:\.exe)?(?:$|[\s"'/;,&|])`)
+	runMRUPSBinRe   = regexp.MustCompile(`(?i)(?:^|[\s"'\\/;,&|])(powershell|pwsh)(?:\.exe)?(?:$|[\s"'/;,&|])`)
+	runMRUURLRe     = regexp.MustCompile(`(?i)https?://`)
+)
+
+func (r suspiciousRunMRUCommandRule) Evaluate(events []model.Event) []model.Finding {
+	type groupKey struct{ caseID, host, user, cmd string }
+	type group struct {
+		events     []model.Event
+		indicators map[string]bool
+		sev, conf  string
+	}
+	sevRank := map[string]int{model.SeverityLow: 1, model.SeverityMedium: 2, model.SeverityHigh: 3}
+	confRank := map[string]int{model.ConfidenceLow: 1, model.ConfidenceMedium: 2, model.ConfidenceHigh: 3}
+
+	groups := map[groupKey]*group{}
+	for _, e := range byType(events, model.EventRunMRUCommand) {
+		cmd := strings.TrimSpace(firstNonEmptyStr(e.CommandLine, e.Extra["value"]))
+		if cmd == "" {
+			continue
+		}
+		var inds []string
+		hasURL := runMRUURLRe.MatchString(cmd)
+		if hasURL {
+			inds = append(inds, "URL (http/https)")
+		}
+		highBins := runMRUHighBinRe.FindAllStringSubmatch(cmd, -1)
+		for _, m := range highBins {
+			inds = append(inds, strings.ToLower(m[1]))
+		}
+		psBins := runMRUPSBinRe.FindAllStringSubmatch(cmd, -1)
+		for _, m := range psBins {
+			inds = append(inds, strings.ToLower(m[1]))
+		}
+		if len(inds) == 0 {
+			continue
+		}
+
+		// Bare "powershell" / "powershell.exe" / "pwsh" without any arguments
+		// is often a routine administrator Win+R launch; keep it at medium/low.
+		// Any mshta/curl/certutil/bitsadmin, any URL, or powershell/pwsh with
+		// arguments matches ClickFix / Fake CAPTCHA execution lures (HIGH).
+		sev, conf := model.SeverityMedium, model.ConfidenceLow
+		lowerTrim := strings.ToLower(strings.Trim(cmd, `"'`))
+		isBarePS := lowerTrim == "powershell" || lowerTrim == "powershell.exe" || lowerTrim == "pwsh" || lowerTrim == "pwsh.exe"
+		if hasURL || len(highBins) > 0 || !isBarePS {
+			sev = model.SeverityHigh
+			conf = model.ConfidenceMedium
+			if hasURL || len(highBins) > 0 || len(indicatorsIn(cmd)) > 0 {
+				conf = model.ConfidenceHigh
+			}
+		}
+
+		k := groupKey{
+			caseID: e.CaseID,
+			host:   strings.ToUpper(strings.TrimSpace(e.Host)),
+			user:   strings.ToLower(strings.TrimSpace(e.User)),
+			cmd:    strings.ToLower(cmd),
+		}
+		g := groups[k]
+		if g == nil {
+			g = &group{indicators: map[string]bool{}}
+			groups[k] = g
+		}
+		g.events = append(g.events, e)
+		for _, ind := range inds {
+			g.indicators[ind] = true
+		}
+		if sevRank[sev] > sevRank[g.sev] {
+			g.sev = sev
+		}
+		if confRank[conf] > confRank[g.conf] {
+			g.conf = conf
+		}
+	}
+
+	keys := make([]groupKey, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].caseID != keys[j].caseID {
+			return keys[i].caseID < keys[j].caseID
+		}
+		if keys[i].host != keys[j].host {
+			return keys[i].host < keys[j].host
+		}
+		if keys[i].user != keys[j].user {
+			return keys[i].user < keys[j].user
+		}
+		return keys[i].cmd < keys[j].cmd
+	})
+
+	var out []model.Finding
+	for _, k := range keys {
+		g := groups[k]
+		sortEventsChrono(g.events)
+		first := g.events[0]
+		inds := sortedKeys(g.indicators)
+		redactedCmd := truncate(cmdsem.Redact(firstNonEmptyStr(first.CommandLine, first.Extra["value"])), 240)
+		title := fmt.Sprintf("Suspicious Windows Run dialog (RunMRU) command by %s on %s", orDash(first.User), orDash(first.Host))
+		desc := fmt.Sprintf(
+			"Explorer RunMRU on host %s (user %s) recorded a suspicious Win+R command matching %s: %q. "+
+				"Executing downloaders, mshta, URLs, or scripted PowerShell commands via the Windows Run dialog is the primary signature of ClickFix / Fake CAPTCHA social-engineering compromises. "+
+				"Note: RunMRU proves the text was entered and accepted in the Run dialog, not confirmed process execution; corroborate with EVTX 4688, Sysmon, Prefetch, and network logs.",
+			orDash(first.Host), orDash(first.User), strings.Join(inds, ", "), redactedCmd)
+		out = append(out, newFinding(first.CaseID, r.ID(), title, g.sev, g.conf, desc, []string{"T1204.002", "T1059"}, capEvents(g.events)))
+	}
+	sortExtFindings(out)
+	return out
 }
 
 func init() {
@@ -976,17 +1410,57 @@ func init() {
 	}
 
 	ruleDocs["ntds-vss-credential-dump"] = RuleDoc{
-		Title:          "NTDS.dit / registry hive extraction or Volume Shadow Copy credential-dump activity",
-		Detects:        "Filesystem creation/modification of ntds.dit outside legitimate Windows NTDS/WinSxS/System32 template locations, SYSTEM/SAM/SECURITY hive copies in user-writable staging directories, or Volume Shadow Copy mount and VSSVC.exe privileged group-enumeration telemetry.",
+		Title:          "NTDS.dit / registry hive extraction, ESENT ntdsutil IFM, or Volume Shadow Copy credential-dump activity",
+		Detects:        "Filesystem creation/modification of ntds.dit outside legitimate Windows NTDS/WinSxS/System32 template locations, SYSTEM/SAM/SECURITY hive copies in user-writable staging directories, Application/ESENT 325/326/327 NTDS database activity outside \\Windows\\NTDS\\ or paired with VSS telemetry, or Volume Shadow Copy mount and VSSVC.exe privileged group-enumeration telemetry.",
 		BaseSeverity:   model.SeverityMedium,
 		MaxSeverity:    model.SeverityHigh,
 		BaseConfidence: model.ConfidenceMedium,
 		MaxConfidence:  model.ConfidenceHigh,
 		Escalates: []string{
 			"Suspicious ntds.dit copy outside OS directories or SYSTEM/SAM/SECURITY hive copy in a user/staging directory observed (severity and confidence to high)",
+			"Application/ESENT 325/326/327 references an ntds.dit database outside \\Windows\\NTDS\\ (ntdsutil IFM staging) or combines with VSS service start / VSSVC.exe group enumeration (severity and confidence to high)",
 			"Volume Shadow Copy mount or VSS service/VSSVC.exe telemetry corroborated by suspicious ntds.dit or hive copies in the same case (severity and confidence to high)",
 		},
-		Basis:      "Volume Shadow Copy mounts alone can reflect legitimate backup software and start at medium; staging copies of ntds.dit or SYSTEM/SAM/SECURITY hives outside OS directories strongly indicate offline Active Directory or local credential dumping and escalate to high.",
+		Basis:      "Volume Shadow Copy mounts alone can reflect legitimate backup software and start at medium; staging copies of ntds.dit or SYSTEM/SAM/SECURITY hives outside OS directories, or ESENT 325/326/327 ntdsutil IFM activity, strongly indicate offline Active Directory or local credential dumping and escalate to high.",
 		Techniques: []string{"T1003.003", "T1003.002"},
+	}
+
+	ruleDocs["asrep-roasting-rc4-tgt"] = RuleDoc{
+		Title:          "Kerberos AS-REP Roasting (RC4 TGT without pre-authentication)",
+		Detects:        "Security Event 4768 recording a successful RC4-encrypted (0x17) Kerberos TGT request with PreAuthType=0 (Kerberos pre-authentication disabled) for a non-machine account.",
+		BaseSeverity:   model.SeverityHigh,
+		MaxSeverity:    model.SeverityHigh,
+		BaseConfidence: model.ConfidenceHigh,
+		MaxConfidence:  model.ConfidenceHigh,
+		Basis:          "Successful RC4 TGT issuance with pre-authentication disabled for a user account is the direct Active Directory audit signature of AS-REP Roasting (offline credential cracking).",
+		Techniques:     []string{"T1558.004"},
+	}
+
+	ruleDocs["powershell-sandbox-vm-evasion"] = RuleDoc{
+		Title:          "PowerShell anti-VM / sandbox evasion checks observed",
+		Detects:        "PowerShell script blocks (4104/4103), ConsoleHost history, or transcripts containing explicit anti-VM functions (Check-VM, Test-VM, Detect-VM, Get-VMCheck) or hardware/BIOS/registry fingerprinting (Win32_ComputerSystem, Win32_BIOS, Win32_BaseBoard, Win32_DiskDrive, HARDWARE\\DESCRIPTION\\System, SystemBiosVersion, VideoBiosVersion) combined with hypervisor vendor checks.",
+		BaseSeverity:   model.SeverityMedium,
+		MaxSeverity:    model.SeverityHigh,
+		BaseConfidence: model.ConfidenceMedium,
+		MaxConfidence:  model.ConfidenceHigh,
+		Escalates: []string{
+			"Explicit anti-VM helper function or multiple distinct hypervisor vendor checks (>= 2) observed (severity and confidence to high)",
+		},
+		Basis:      "Single hardware-plus-vendor checks can occasionally appear in IT inventory scripts and start at medium; explicit anti-VM functions or multi-hypervisor vendor checks are high-signal sandbox evasion.",
+		Techniques: []string{"T1497.001"},
+	}
+
+	ruleDocs["suspicious-runmru-command"] = RuleDoc{
+		Title:          "Suspicious Windows Run dialog (RunMRU) command (ClickFix / LOLBin execution lure)",
+		Detects:        "Explorer RunMRU entries invoking mshta, powershell/pwsh, curl, certutil, bitsadmin, or HTTP/HTTPS URLs.",
+		BaseSeverity:   model.SeverityMedium,
+		MaxSeverity:    model.SeverityHigh,
+		BaseConfidence: model.ConfidenceLow,
+		MaxConfidence:  model.ConfidenceHigh,
+		Escalates: []string{
+			"Command invokes mshta, curl, certutil, bitsadmin, an HTTP/HTTPS URL, or PowerShell/pwsh with arguments (severity to high; confidence to medium or high)",
+		},
+		Basis:      "Bare PowerShell launches from Win+R can be routine administrative work and stay medium/low; URLs, downloaders, mshta, or scripted PowerShell commands typed into the Run dialog strongly indicate ClickFix / Fake CAPTCHA social-engineering compromise.",
+		Techniques: []string{"T1204.002", "T1059"},
 	}
 }

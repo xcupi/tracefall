@@ -2,6 +2,7 @@ package winevent
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 
 	"tracefall/internal/model"
@@ -15,11 +16,14 @@ const (
 	dnsServerProvider      = "Microsoft-Windows-DNSServer"
 	ntfsOperationalChannel = "Microsoft-Windows-Ntfs/Operational"
 	ntfsProvider           = "Microsoft-Windows-Ntfs"
+	applicationChannel     = "Application"
+	esentProvider          = "ESENT"
 )
 
 var (
 	adcsTemplateAttrRe = regexp.MustCompile(`(?im)(?:^|[;\r\n])\s*CertificateTemplate\s*:\s*([^\r\n;]+)`)
 	adcsSANAttrRe      = regexp.MustCompile(`(?im)(?:^|[;\r\n])\s*san\s*:\s*([^\r\n;]+)`)
+	esentNTDSPathRe    = regexp.MustCompile(`(?i)(?:[a-z]:\\|\\\\[^\\\s"'<>|]+\\[^\\\s"'<>|]+\\|\\)[^"'\r\n<>|*?,;()]+?ntds\.dit`)
 )
 
 // normalizeWinServerEnterpriseEvent maps Windows Server 2016-2025 enterprise
@@ -43,6 +47,8 @@ func normalizeWinServerEnterpriseEvent(ev *model.Event, in Input) (handled, mapp
 		return normalizeDNSServerAuditEvent(ev, in)
 	case strings.EqualFold(in.Channel, ntfsOperationalChannel):
 		return normalizeNTFSOperationalEvent(ev, in)
+	case strings.EqualFold(in.Channel, applicationChannel) && (in.EventID == 325 || in.EventID == 326 || in.EventID == 327):
+		return normalizeESENTNTDSEvent(ev, in)
 	case in.EventID == 4799 && strings.EqualFold(in.Channel, "Security"):
 		return normalizeLocalGroupEnumEvent(ev, in)
 	case in.EventID == 4886 || in.EventID == 4887 || in.EventID == 4888:
@@ -356,4 +362,92 @@ func normalizeLocalGroupEnumEvent(ev *model.Event, in Input) (handled, mapped bo
 	ev.Extra["evidence_meaning"] = "Security auditing recorded enumeration of a security-enabled local group's membership by the caller process shown."
 	ev.Extra["limitations"] = "Group-membership enumeration is routinely performed by system services and administrative tools (such as lsass.exe, svchost.exe, and vssvc.exe); it is not an account modification and does not by itself establish malicious reconnaissance or credential access."
 	return true, true
+}
+
+func normalizeESENTNTDSEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	if !strings.EqualFold(in.Provider, esentProvider) {
+		return true, false
+	}
+
+	keys := make([]string, 0, len(in.Data))
+	for k := range in.Data {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var parts []string
+	for _, k := range keys {
+		if v := dashToEmpty(strings.TrimSpace(in.Data[k])); v != "" {
+			parts = append(parts, v)
+		}
+	}
+	desc := strings.TrimSpace(in.Description)
+	if desc != "" {
+		parts = append(parts, desc)
+	}
+	if len(parts) == 0 {
+		return true, false
+	}
+
+	combined := strings.Join(parts, " | ")
+	lower := strings.ToLower(combined)
+	if !strings.Contains(lower, "ntds.dit") && !strings.Contains(lower, `\ntds\`) && !strings.Contains(lower, "/ntds/") {
+		return true, false
+	}
+
+	dbPath := extractESENTNTDSPath(parts, combined)
+	ev.EventType = model.EventServiceMessage
+	ev.User = ""
+	if dbPath != "" {
+		ev.FilePath = dbPath
+	}
+	ev.Extra["category"] = "esent_ntds_activity"
+	ev.Extra["outcome"] = "observed"
+
+	msgRaw := desc
+	if msgRaw == "" {
+		msgRaw = combined
+	}
+	msg, cut := boundedRedacted(msgRaw, winServerURLBytes)
+	setExtra(ev, "message", msg)
+	if cut {
+		ev.Extra["message_truncated"] = "true"
+	}
+
+	switch in.EventID {
+	case 325:
+		ev.Extra["action"] = "esent_ntds_database_created"
+		ev.Extra["evidence_meaning"] = "ESENT recorded creation of a new Active Directory (NTDS) ESE database file."
+	case 326:
+		ev.Extra["action"] = "esent_ntds_database_attached"
+		ev.Extra["evidence_meaning"] = "ESENT recorded attachment of an Active Directory (NTDS) ESE database file."
+	case 327:
+		ev.Extra["action"] = "esent_ntds_database_detached"
+		ev.Extra["evidence_meaning"] = "ESENT recorded detachment of an Active Directory (NTDS) ESE database file."
+	}
+	ev.Extra["limitations"] = "ESENT database lifecycle record only; normal Domain Controller startup, shutdown, maintenance, and backups also attach and detach \\Windows\\NTDS\\ntds.dit. Corroborate the database path and surrounding VSS/ntdsutil activity."
+	return true, true
+}
+
+func extractESENTNTDSPath(parts []string, combined string) string {
+	// First check individual data fields: ESENT positional Data fields often
+	// carry the exact path (potentially containing spaces, e.g. Active Directory\ntds.dit).
+	for _, p := range parts {
+		cand := strings.TrimSpace(p)
+		cand = strings.Trim(cand, `"',;.()`)
+		low := strings.ToLower(cand)
+		if strings.HasSuffix(low, "ntds.dit") && (strings.Contains(cand, `\`) || strings.Contains(cand, "/")) {
+			if !strings.ContainsAny(cand, "\r\n|") {
+				// Avoid capturing a full prose sentence ending in "ntds.dit".
+				if m := esentNTDSPathRe.FindString(cand); m != "" {
+					return strings.TrimSpace(m)
+				}
+				return cand
+			}
+		}
+	}
+	if m := esentNTDSPathRe.FindString(combined); m != "" {
+		return strings.TrimSpace(m)
+	}
+	return ""
 }

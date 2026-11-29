@@ -940,6 +940,8 @@ const ARTIFACT_TYPE_LABELS = {
   linux_systemd_unit: "Linux systemd unit",
   linux_ssh_authorized_keys: "Linux SSH authorized_keys",
   mongodb_log: "MongoDB JSON log (mongod.log)",
+  windows_notification: "Windows Push Notifications (wpndatabase.db)",
+  notepadpp_session: "Notepad++ Session & Backup",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1245,6 +1247,8 @@ const EVENT_CATEGORIES = {
   linux_cron_entry: "persistence",
   linux_systemd_unit: "persistence",
   ssh_authorized_key: "persistence",
+  windows_notification: "user_activity",
+  editor_session: "user_activity",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
