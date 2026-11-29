@@ -1630,6 +1630,34 @@ func matchUACBypassRegistryPath(paths ...string) (string, string, bool) {
 	return "", "", false
 }
 
+func isStockUACBypassRegistryEntry(e model.Event, label string) bool {
+	valName := strings.ToLower(strings.TrimSpace(firstNonEmptyStr(e.Extra["registry_value_name"], e.Extra["value_name"])))
+	valData := strings.TrimSpace(firstNonEmptyStr(e.Extra["registry_value_data"], e.Extra["value_data"], e.FilePath))
+	valLower := strings.ToLower(valData)
+	regLower := strings.ToLower(strings.TrimSpace(firstNonEmptyStr(e.RegistryPath, e.Extra["registry_key"])))
+
+	// Stock Windows 10/11 UsrClass.dat creates the wsreset AppX launcher key
+	// with DelegateExecute set to Microsoft's built-in COM CLSID
+	// ({4ED3A719-CEA8-4BD9-910D-E252F997AFC2}). A genuine wsreset UAC bypass
+	// clears DelegateExecute (empty string) and/or sets a custom (Default)
+	// command. Suppress non-empty CLSID DelegateExecute entries on wsreset.
+	if strings.Contains(strings.ToLower(label), "wsreset") || strings.Contains(regLower, "appx82a6gwre4fdg3bt635tn5ctqjf8msdd2") {
+		if valName == "delegateexecute" || strings.HasSuffix(regLower, `\delegateexecute`) {
+			if strings.HasPrefix(valData, "{") && strings.HasSuffix(valData, "}") && len(valData) >= 36 {
+				return true
+			}
+		}
+	}
+
+	// Stock OS machine-wide defaults if a SOFTWARE hive path was recorded
+	// without an explicit HKLM\ prefix.
+	switch valLower {
+	case `"%1" %*`, `%systemroot%\explorer.exe`, `%systemroot%\system32\mmc.exe "%1" %*`:
+		return true
+	}
+	return false
+}
+
 func (r uacBypassRegistryRule) Evaluate(events []model.Event) []model.Finding {
 	type groupKey struct{ caseID, host, label string }
 	type group struct {
@@ -1662,6 +1690,9 @@ func (r uacBypassRegistryRule) Evaluate(events []model.Event) []model.Finding {
 		if label == "" {
 			label = "per-user Software\\Classes hijack"
 			matchedPath = firstNonEmptyStr(e.RegistryPath, e.Extra["registry_key"])
+		}
+		if isStockUACBypassRegistryEntry(e, label) {
+			continue
 		}
 
 		k := groupKey{
@@ -2016,10 +2047,37 @@ func isServiceOrSystemPrincipal(user string) bool {
 	}
 }
 
+const zerologonCorroborationWindow = 10 * time.Minute
+
+func withinTimeWindow(a, b time.Time, w time.Duration) bool {
+	if a.IsZero() || b.IsZero() {
+		return true
+	}
+	d := a.Sub(b)
+	if d < 0 {
+		d = -d
+	}
+	return d <= w
+}
+
+func isRemoteIPAddr(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "-" || s == "127.0.0.1" || s == "::1" || strings.HasPrefix(strings.ToLower(s), "fe80:") {
+		return false
+	}
+	ip := net.ParseIP(s)
+	if ip == nil {
+		return false
+	}
+	return !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified()
+}
+
 func (r dcsyncReplicationAbuseRule) Evaluate(events []model.Event) []model.Finding {
-	// Pass 1: track hosts with Security 4742 computer-account modifications by
-	// ANONYMOUS LOGON (Zerologon), which makes subsequent machine-account ($)
-	// replication requests highly suspicious.
+	// Pass 1: collect Security 4742 computer-account modifications by
+	// ANONYMOUS LOGON so machine-account ($) DS-Replication-Get-Changes-All
+	// requests occurring within +/-10 minutes of a matching 4742 can be flagged
+	// as a Zerologon-to-DCSync chain without false-positiving on routine
+	// 30-day AD password rotations or routine DC-to-DC Get-Changes replication.
 	type hostKey struct{ caseID, host string }
 	anon4742ByHost := map[hostKey][]model.Event{}
 	for _, e := range events {
@@ -2068,10 +2126,28 @@ func (r dcsyncReplicationAbuseRule) Evaluate(events []model.Event) []model.Findi
 		}
 		strippedUser := stripAccountDomain(rawUser)
 		hk := hostKey{e.CaseID, strings.ToUpper(strings.TrimSpace(e.Host))}
-		zerologonEvs := anon4742ByHost[hk]
 		isMachine := strings.HasSuffix(strippedUser, "$")
-		if isMachine && len(zerologonEvs) == 0 {
-			continue
+		var matchedAnon4742 []model.Event
+		if isMachine {
+			// Routine DC-to-DC directory sync uses Get-Changes (1131f6aa).
+			// Only flag a machine account when it invokes Get-Changes-All
+			// (1131f6ad) within +/-10 minutes of an ANONYMOUS LOGON 4742 on
+			// that same account/host.
+			if !hasGetChangesAll {
+				continue
+			}
+			for _, a := range anon4742ByHost[hk] {
+				target := strings.ToLower(stripAccountDomain(firstNonEmptyStr(a.Extra["object_name"], a.Extra["target_user_name"])))
+				if target != "" && target != strings.ToLower(strippedUser) {
+					continue
+				}
+				if withinTimeWindow(e.Timestamp, a.Timestamp, zerologonCorroborationWindow) {
+					matchedAnon4742 = append(matchedAnon4742, a)
+				}
+			}
+			if len(matchedAnon4742) == 0 {
+				continue
+			}
 		}
 
 		gk := groupKey{
@@ -2097,9 +2173,9 @@ func (r dcsyncReplicationAbuseRule) Evaluate(events []model.Event) []model.Findi
 			g.rights["DS-Replication-Get-Changes-All (1131f6ad-9c07-11d1-f79f-00c04fc2dcd2)"] = true
 			g.hasGetAll = true
 		}
-		if isMachine && len(zerologonEvs) > 0 {
+		if isMachine && len(matchedAnon4742) > 0 {
 			g.zerologonLinked = true
-			g.anon4742 = zerologonEvs
+			g.anon4742 = append(g.anon4742, matchedAnon4742...)
 		}
 	}
 
@@ -2152,6 +2228,8 @@ func (zerologonNetlogonAbuseRule) Inputs() model.EventFilter {
 	return model.EventFilter{Types: []string{
 		model.EventAccountChange,
 		model.EventServiceMessage,
+		model.EventLogonSuccess,
+		model.EventDirectoryServiceAccess,
 	}}
 }
 
@@ -2188,24 +2266,37 @@ func (r zerologonNetlogonAbuseRule) Evaluate(events []model.Event) []model.Findi
 	fail5805Groups := map[fail5805Key][]model.Event{}
 	var fail5805Order []fail5805Key
 
+	// Collect corroboration signals for Security 4742 by ANONYMOUS LOGON:
+	// routine AD 30-day machine password rotations, dcpromo, and Linux SSSD
+	// domain joins emit 4742 events by ANONYMOUS LOGON on every Domain
+	// Controller. Require hard exploitation corroboration within +/-10 minutes
+	// on the same host: remote NTLM 4624 logon as the modified machine account,
+	// Netlogon 5805/5827-5829, or DCSync 4662 DS-Replication-Get-Changes-All.
+	var anon4742Events []model.Event
+	netlogonByHost := map[hostKey][]model.Event{}
+	dcsyncAllByHost := map[hostKey][]model.Event{}
+	remoteNTLMLogonByHost := map[hostKey][]model.Event{}
+
 	for _, e := range events {
+		hk := hostKey{e.CaseID, strings.ToUpper(strings.TrimSpace(e.Host))}
 		switch e.EventType {
 		case model.EventAccountChange:
-			if e.EventID != 4742 && e.Extra["action"] != "computer_modified" {
-				continue
+			if (e.EventID == 4742 || e.Extra["action"] == "computer_modified") && isAnonymousLogonUser(e.User) {
+				anon4742Events = append(anon4742Events, e)
 			}
-			if !isAnonymousLogonUser(e.User) {
-				continue
+
+		case model.EventLogonSuccess:
+			if e.EventID == 4624 && strings.EqualFold(strings.TrimSpace(e.Extra["auth_package"]), "NTLM") && isRemoteIPAddr(e.NetworkSource) {
+				u := stripAccountDomain(e.User)
+				if strings.HasSuffix(u, "$") {
+					remoteNTLMLogonByHost[hk] = append(remoteNTLMLogonByHost[hk], e)
+				}
 			}
-			hk := hostKey{e.CaseID, strings.ToUpper(strings.TrimSpace(e.Host))}
-			has4742Anon[hk] = true
-			target := orDash(firstNonEmptyStr(e.Extra["object_name"], e.Extra["target_user_name"]))
-			title := fmt.Sprintf("Zerologon (CVE-2020-1472) indicator: ANONYMOUS LOGON modified computer account %s on %s", target, orDash(e.Host))
-			desc := fmt.Sprintf(
-				"Security Event 4742 on host %s at %s recorded computer account %q being modified by ANONYMOUS LOGON (PasswordLastSet: %s). "+
-					"A Domain Controller computer account modified by ANONYMOUS LOGON is the canonical audit signature of Zerologon (CVE-2020-1472) machine password zeroing; corroborate immediately with DCSync (Event 4662) and Netlogon 5805/5827-5829 events.",
-				orDash(e.Host), fmtTime(e.Timestamp), target, orDash(e.Extra["password_last_set"]))
-			out = append(out, newFinding(e.CaseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1068", "T1210"}, []model.Event{e}))
+
+		case model.EventDirectoryServiceAccess:
+			if e.EventID == 4662 && strings.Contains(strings.ToLower(e.Extra["properties"]), "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2") {
+				dcsyncAllByHost[hk] = append(dcsyncAllByHost[hk], e)
+			}
 
 		case model.EventServiceMessage:
 			if !isNetlogonSecureChannelEvent(e) {
@@ -2214,9 +2305,10 @@ func (r zerologonNetlogonAbuseRule) Evaluate(events []model.Event) []model.Findi
 			acct := strings.TrimSpace(firstNonEmptyStr(e.Extra["machine_account"], e.Extra["computer_name"], e.User))
 			switch e.EventID {
 			case 5827, 5828, 5829:
+				netlogonByHost[hk] = append(netlogonByHost[hk], e)
 				vk := vulnKey{
 					caseID:  e.CaseID,
-					host:    strings.ToUpper(strings.TrimSpace(e.Host)),
+					host:    hk.host,
 					acct:    strings.ToLower(acct),
 					eventID: e.EventID,
 				}
@@ -2225,9 +2317,10 @@ func (r zerologonNetlogonAbuseRule) Evaluate(events []model.Event) []model.Findi
 				}
 				vulnGroups[vk] = append(vulnGroups[vk], e)
 			case 5805:
+				netlogonByHost[hk] = append(netlogonByHost[hk], e)
 				fk := fail5805Key{
 					caseID: e.CaseID,
-					host:   strings.ToUpper(strings.TrimSpace(e.Host)),
+					host:   hk.host,
 					acct:   strings.ToLower(acct),
 				}
 				if _, exists := fail5805Groups[fk]; !exists {
@@ -2236,6 +2329,51 @@ func (r zerologonNetlogonAbuseRule) Evaluate(events []model.Event) []model.Findi
 				fail5805Groups[fk] = append(fail5805Groups[fk], e)
 			}
 		}
+	}
+
+	for _, e := range anon4742Events {
+		hk := hostKey{e.CaseID, strings.ToUpper(strings.TrimSpace(e.Host))}
+		rawTarget := firstNonEmptyStr(e.Extra["object_name"], e.Extra["target_user_name"])
+		targetLower := strings.ToLower(stripAccountDomain(rawTarget))
+
+		var corrob []string
+		supporting := []model.Event{e}
+		for _, nl := range netlogonByHost[hk] {
+			if withinTimeWindow(e.Timestamp, nl.Timestamp, zerologonCorroborationWindow) {
+				corrob = append(corrob, fmt.Sprintf("Netlogon Event %d", nl.EventID))
+				supporting = append(supporting, nl)
+				break
+			}
+		}
+		for _, lg := range remoteNTLMLogonByHost[hk] {
+			if targetLower != "" && strings.ToLower(stripAccountDomain(lg.User)) != targetLower {
+				continue
+			}
+			if withinTimeWindow(e.Timestamp, lg.Timestamp, zerologonCorroborationWindow) {
+				corrob = append(corrob, fmt.Sprintf("remote NTLM 4624 logon as %s from %s", lg.User, lg.NetworkSource))
+				supporting = append(supporting, lg)
+				break
+			}
+		}
+		for _, dc := range dcsyncAllByHost[hk] {
+			if withinTimeWindow(e.Timestamp, dc.Timestamp, zerologonCorroborationWindow) {
+				corrob = append(corrob, "DCSync 4662 DS-Replication-Get-Changes-All")
+				supporting = append(supporting, dc)
+				break
+			}
+		}
+		if len(corrob) == 0 {
+			continue
+		}
+		has4742Anon[hk] = true
+		sortEventsChrono(supporting)
+		target := orDash(rawTarget)
+		title := fmt.Sprintf("Zerologon (CVE-2020-1472) indicator: ANONYMOUS LOGON modified computer account %s on %s", target, orDash(e.Host))
+		desc := fmt.Sprintf(
+			"Security Event 4742 on host %s at %s recorded computer account %q being modified by ANONYMOUS LOGON (PasswordLastSet: %s), corroborated within 10 minutes by: %s. "+
+				"A Domain Controller computer account modified by ANONYMOUS LOGON paired with remote NTLM machine-account logon, DCSync replication, or Netlogon 5805/5827-5829 is a high-confidence signature of Zerologon (CVE-2020-1472).",
+			orDash(e.Host), fmtTime(e.Timestamp), target, orDash(e.Extra["password_last_set"]), strings.Join(corrob, "; "))
+		out = append(out, newFinding(e.CaseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1068", "T1210"}, capEvents(supporting)))
 	}
 
 	sort.Slice(vulnOrder, func(i, j int) bool {
@@ -2339,6 +2477,14 @@ var bitsBenignDomains = []string{
 	"windowsupdate.com",
 	"microsoft.com",
 	"msedge.net",
+	"sfx.ms",
+	"live.com",
+	"msecnd.net",
+	"msocdn.com",
+	"office.net",
+	"office.com",
+	"visualstudio.com",
+	"windows.net",
 	"gvt1.com",
 	"google.com",
 	"mozilla.org",
