@@ -33,23 +33,32 @@ func prepareDir(path string, create bool) error {
 	return nil
 }
 
-func checkFile(path string) error {
+func checkFile(path string, maxBytes int64) error {
 	st, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return nil
 	}
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 256 {
+	if err != nil || !st.Mode().IsRegular() || st.Size() > maxBytes {
 		return errStorage
 	}
 	return nil
 }
 
-// Read returns a saved credential, or an empty string if none is saved.
+// Read returns a saved credential (up to 256 bytes), or an empty string if none is saved.
 func Read(path string) (string, error) {
+	return ReadBounded(path, 256)
+}
+
+// ReadBounded returns a saved credential/config up to maxBytes, or an empty
+// string if none is saved. Refuses symlinks and enforces mode 0600.
+func ReadBounded(path string, maxBytes int64) (string, error) {
+	if maxBytes <= 0 {
+		return "", errStorage
+	}
 	if err := prepareDir(path, false); err != nil {
 		return "", err
 	}
-	if err := checkFile(path); err != nil {
+	if err := checkFile(path, maxBytes); err != nil {
 		return "", err
 	}
 	f, err := os.Open(path)
@@ -63,8 +72,8 @@ func Read(path string) (string, error) {
 	if err = f.Chmod(0600); err != nil {
 		return "", errStorage
 	}
-	b, err := io.ReadAll(io.LimitReader(f, 257))
-	if err != nil || len(b) > 256 {
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(b)) > maxBytes {
 		return "", errStorage
 	}
 	key := strings.TrimSpace(string(b))
@@ -74,16 +83,23 @@ func Read(path string) (string, error) {
 	return key, nil
 }
 
-// Write atomically replaces the saved credential with mode 0600. The caller
-// validates the provider's key format; errors never contain a key or its path.
+// Write atomically replaces the saved credential (up to 256 bytes) with mode
+// 0600. The caller validates the provider's key format; errors never contain a
+// key or its path.
 func Write(path, key string) error {
-	if key == "" || len(key) > 256 {
+	return WriteBounded(path, key, 256)
+}
+
+// WriteBounded atomically replaces the saved credential/config up to maxBytes
+// with mode 0600. Refuses symlinks; errors never contain the secret or path.
+func WriteBounded(path, key string, maxBytes int) error {
+	if key == "" || maxBytes <= 0 || len(key) > maxBytes {
 		return errStorage
 	}
 	if err := prepareDir(path, true); err != nil {
 		return err
 	}
-	if err := checkFile(path); err != nil {
+	if err := checkFile(path, int64(maxBytes)); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".credential-*")
@@ -114,10 +130,18 @@ func Write(path, key string) error {
 // Remove deletes the saved credential; it does not erase filesystem snapshots,
 // backups, swap or process memory. Removing an absent key is idempotent.
 func Remove(path string) error {
+	return RemoveBounded(path, 256)
+}
+
+// RemoveBounded deletes a saved credential/config file up to maxBytes.
+func RemoveBounded(path string, maxBytes int64) error {
+	if maxBytes <= 0 {
+		return errStorage
+	}
 	if err := prepareDir(path, false); err != nil {
 		return err
 	}
-	if err := checkFile(path); err != nil {
+	if err := checkFile(path, maxBytes); err != nil {
 		return err
 	}
 	err := os.Remove(path)

@@ -48,7 +48,9 @@ func checkNarrativeCompletion(t *testing.T, outcome string) {
 	t.Cleanup(func() { db.Close() })
 	svc := newPermissiveService(db, casefiles.NewStore(t.TempDir()))
 	mux := routerFor(svc)
-	setupChatGPT(t, svc, "")
+	if err := svc.ConfigureLLMStorage(t.TempDir(), "", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
 	stub := newLLMStub(t, svc, true)
 	request, respond := make(chan struct{}), make(chan struct{})
 	var respondOnce sync.Once
@@ -111,10 +113,17 @@ func checkNarrativeCompletion(t *testing.T, outcome string) {
 	if st.State != "running" || st.FinishedAt != "" {
 		t.Errorf("terminal state published before final audit commit: %+v", st)
 	}
-	for _, route := range []struct{ method, path string }{{"PUT", ""}, {"DELETE", ""}, {"POST", "/authorize"}} {
-		r := doJSON(t, mux, route.method, "/api/admin/integrations/chatgpt"+route.path, map[string]any{"provider": "none"}, nil)
+	for _, route := range []struct {
+		method, path string
+		body         any
+	}{
+		{"PUT", "", map[string]any{"base_url": "https://api.deepseek.com", "model": "deepseek-chat", "api_key": "synthetic-key"}},
+		{"DELETE", "", nil},
+		{"POST", "/test", map[string]any{"acknowledge": true}},
+	} {
+		r := doJSON(t, mux, route.method, "/api/admin/integrations/llm"+route.path, route.body, nil)
 		if r.Code != 409 {
-			t.Errorf("provider must stay pinned through final audit: %s %d", route.method, r.Code)
+			t.Errorf("provider must stay pinned through final audit: %s %s %d", route.method, route.path, r.Code)
 		}
 	}
 	unblock()
@@ -135,7 +144,7 @@ func checkNarrativeCompletion(t *testing.T, outcome string) {
 	if found != 1 {
 		t.Errorf("finished run must have one committed completion audit, got %d", found)
 	}
-	if r := doJSON(t, mux, "PUT", "/api/admin/integrations/chatgpt", map[string]any{"provider": "none"}, nil); r.Code != 200 {
+	if r := doJSON(t, mux, "DELETE", "/api/admin/integrations/llm", nil, nil); r.Code != 200 {
 		t.Errorf("completed worker still pins provider: %d %s", r.Code, r.Body.String())
 	}
 	if stub.count() != 1 {

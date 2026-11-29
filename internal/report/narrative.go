@@ -7,10 +7,13 @@ package report
 // checked about it. When none was requested the appendix says so.
 type Narrative struct {
 	// Requested: a request was made for this case. Usable: it produced
-	// sentences that passed validation. A request that produced nothing usable
-	// is still stated, because case data was sent.
-	Requested bool
-	Usable    bool
+	// sentences that passed validation and added insight beyond deterministic
+	// findings. NoAdditionalInsight: the model returned NO_ADDITIONAL_INSIGHT
+	// or only redundant restatements, so AI narrative prose is omitted from
+	// the report.
+	Requested           bool
+	Usable              bool
+	NoAdditionalInsight bool
 
 	RequestedAt string
 	// Destination is the host the request went to; Local is true when that is

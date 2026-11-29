@@ -327,6 +327,11 @@ func (s *Service) runCaseReview(ctx context.Context, caseID string, pr *narrativ
 		n.ReasonsJSON = string(b)
 		if verr != nil {
 			state, reason = "failed", "no commentary sentence passed validation"
+		} else if d.NoAdditionalInsight {
+			n.SentencesJSON = "[]"
+			n.Status = model.NarrativeNoAdditionalInsight
+			n.Error = "AI analysis had no additional insight beyond deterministic findings"
+			state, reason = "finished", "no additional insight beyond deterministic findings"
 		} else {
 			b, _ = json.Marshal(d.Sentences)
 			n.SentencesJSON = string(b)

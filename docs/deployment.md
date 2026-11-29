@@ -92,19 +92,24 @@ Configuring a key does not grant case egress permission. Each case still default
 to `none`; explicitly select `hashes` (or a higher permitted level) in Outside
 services before starting case lookups. Deterministic analysis works without VT.
 
-## ChatGPT / Codex authorization and AI summary provider
+## LLM API integration (API-key only)
 
-Open **Settings → Integrations → ChatGPT / Codex** to authorize the official
-Codex CLI in isolated server storage, explicitly select a summary provider, or
-acknowledge one fixed synthetic request for verification. Sign-in alone sends
-no model request, grants no case egress, and is not proof of model access.
-Personal Codex/Hermes credentials are not reused. Explicit
-`TRACEFALL_LLM_PROVIDER` overrides saved UI provider selection.
+Open **Settings → Integrations → LLM API Integration** (or configure
+`TRACEFALL_LLM_API_KEY`, `TRACEFALL_LLM_MODEL`, and optionally
+`TRACEFALL_LLM_BASE_URL` / `TRACEFALL_LLM_PROVIDER` in the server environment)
+to connect an OpenAI-compatible chat completions endpoint. OAuth and CLI login
+providers are not supported.
 
-See [ChatGPT integration](chatgpt-integration.md) for security/storage limits,
-status semantics, administrative API, provider precedence, and the synthetic-only
-browser/restart recipe. Deterministic analysis and the existing API-provider
-route remain available independently of ChatGPT authorization.
+Saving credentials sends no provider request and grants no case egress
+permission. All case data is pseudonymized before sending, and each external
+case request still requires case egress level `pseudonymized` and explicit
+per-request acknowledgement. Environment variables take precedence over saved
+UI configuration and make the UI read-only.
+
+See [LLM API integration](llm-integration.md) for storage security limits,
+administrative API routes, mandatory pseudonymization, and the value-add
+insight gate. Deterministic analysis remains fully functional without any LLM
+configured.
 
 ## Single-operator mode (default)
 

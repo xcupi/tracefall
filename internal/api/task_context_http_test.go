@@ -18,7 +18,6 @@ import (
 
 	"tracefall/internal/casefiles"
 	"tracefall/internal/correlate"
-	"tracefall/internal/enrich/llm"
 	"tracefall/internal/model"
 	"tracefall/internal/parsers/winevent"
 	"tracefall/internal/store"
@@ -100,7 +99,7 @@ func TestTaskContextHTTPRestartSynthetic(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := NewService(db, casefiles.NewStore(filepath.Join(root, "data")))
-	if err := svc.ConfigureChatGPT(filepath.Join(root, "data"), filepath.Join(root, "no-provider-binary"), "", "", llm.None{}); err != nil {
+	if err := svc.ConfigureLLMStorage(filepath.Join(root, "data"), "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(routerFor(svc))
@@ -140,7 +139,7 @@ func TestTaskContextHTTPRestartSynthetic(t *testing.T) {
 	var c model.Case
 	request("POST", "/api/cases", map[string]string{"name": "Synthetic task context proof"}, &c)
 	prefix := "/api/cases/" + c.ID
-	request("PUT", "/api/admin/integrations/chatgpt", map[string]string{"provider": "none"}, nil)
+	request("DELETE", "/api/admin/integrations/llm", nil, nil)
 	request("PUT", prefix+"/egress", map[string]string{"level": "none"}, nil)
 	var egress map[string]any
 	request("GET", prefix+"/egress", nil, &egress)
@@ -148,8 +147,8 @@ func TestTaskContextHTTPRestartSynthetic(t *testing.T) {
 		t.Fatalf("egress: %+v", egress)
 	}
 	var provider map[string]any
-	request("GET", "/api/admin/integrations/chatgpt", nil, &provider)
-	if provider["effective_provider"] != "none" {
+	request("GET", "/api/admin/integrations/llm", nil, &provider)
+	if provider["configured"] != false {
 		t.Fatalf("provider not disabled: %+v", provider)
 	}
 	col := model.Collection{ID: "11111111-2222-4333-8444-555555555555", CaseID: c.ID, SourceType: model.SourceTypeDiskImage, IngestionStatus: model.CollectionStatusPending}
@@ -284,7 +283,7 @@ func TestTaskContextHTTPRestartSynthetic(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc = NewService(db, casefiles.NewStore(filepath.Join(root, "data")))
-	if err := svc.ConfigureChatGPT(filepath.Join(root, "data"), filepath.Join(root, "no-provider-binary"), "", "", llm.None{}); err != nil {
+	if err := svc.ConfigureLLMStorage(filepath.Join(root, "data"), "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	server = httptest.NewServer(routerFor(svc))
@@ -302,8 +301,8 @@ func TestTaskContextHTTPRestartSynthetic(t *testing.T) {
 	if egress["level"] != "none" {
 		t.Fatal("egress changed")
 	}
-	request("GET", "/api/admin/integrations/chatgpt", nil, &provider)
-	if provider["effective_provider"] != "none" {
+	request("GET", "/api/admin/integrations/llm", nil, &provider)
+	if provider["configured"] != false {
 		t.Fatal("provider changed")
 	}
 	if os.Getenv("TRACEFALL_TASK_SYNTHETIC_PROOF_DIR") != "" {
