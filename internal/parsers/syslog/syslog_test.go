@@ -295,3 +295,87 @@ func TestParse_AMessageFromAnotherProgramIsNotClaimed(t *testing.T) {
 		t.Fatalf("got %d events from the wrong program", len(res.Events))
 	}
 }
+
+func TestConfirmContent_BusyBoxFacilityLevel(t *testing.T) {
+	p := New()
+	for _, good := range [][]byte{
+		[]byte("Nov  6 11:27:05 host-01 auth.info sshd-session[4852]: Failed password for svcuser from 192.0.2.10 port 61351 ssh2\n"),
+		[]byte("Nov  6 11:27:05 host-01 daemon.info mysqld[7275]: ready for connections.\n"),
+		[]byte("2025-12-29T05:10:00+00:00 host-01 kern.warn kernel: [UFW BLOCK] IN=eth0 SRC=198.51.100.5 DST=10.0.0.2 PROTO=TCP DPT=22\n"),
+		[]byte("Nov  6 11:27:05 host-01 syslog.info syslogd started: BusyBox v1.36.1\n"),
+	} {
+		if !p.ConfirmContent(good) {
+			t.Errorf("ConfirmContent(%q) = false, want true", string(good))
+		}
+	}
+}
+
+func TestParse_MessagesEmbeddedAuthAndAccountEvents(t *testing.T) {
+	body := "" +
+		"Nov  6 11:27:05 host-01 auth.info sshd-session[4852]: Failed password for svcuser from 192.0.2.10 port 61351 ssh2\n" +
+		"Nov  6 11:27:06 host-01 auth.info sshd-session[4853]: Failed password for invalid user admin from 192.0.2.10 port 61352 ssh2\n" +
+		"Nov  6 11:27:10 host-01 auth.info sshd-session[4854]: Accepted password for svcuser from 192.0.2.10 port 61353 ssh2\n" +
+		"Nov  6 11:28:00 host-01 auth.notice passwd[4900]: password for 'svcuser' changed by 'root'\n" +
+		"Nov  6 11:28:15 host-01 auth.notice sudo:  svcuser : TTY=pts/0 ; PWD=/var/tmp ; USER=root ; COMMAND=/bin/sh\n" +
+		"Nov  6 11:28:20 host-01 auth.info su[4910]: Successful su for root by svcuser\n" +
+		"Nov  6 11:28:25 host-01 auth.warn su[4911]: FAILED su for root by www-data\n"
+	res := parseText(t, "messages", body)
+	if len(res.Events) != 7 {
+		t.Fatalf("got %d events, want 7", len(res.Events))
+	}
+
+	if e := res.Events[0]; e.EventType != model.EventLogonFailure || e.User != "svcuser" || e.NetworkSource != "192.0.2.10" || e.ProcessName != "sshd-session" || e.Extra["outcome"] != "failure" || e.Extra["invalid_user"] != "false" || e.Extra["source_port"] != "61351" {
+		t.Errorf("event 0 = %+v", e)
+	}
+	if e := res.Events[1]; e.EventType != model.EventLogonFailure || e.User != "admin" || e.Extra["invalid_user"] != "true" {
+		t.Errorf("event 1 = %+v", e)
+	}
+	if e := res.Events[2]; e.EventType != model.EventLogonSuccess || e.User != "svcuser" || e.NetworkSource != "192.0.2.10" || e.ProcessName != "sshd-session" || e.Extra["outcome"] != "success" || e.Extra["auth_method"] != "password" {
+		t.Errorf("event 2 = %+v", e)
+	}
+	if e := res.Events[3]; e.EventType != model.EventAccountChange || e.User != "root" || e.ProcessName != "passwd" || e.Extra["action"] != "password_changed" || e.Extra["object_type"] != "user" || e.Extra["object_name"] != "svcuser" {
+		t.Errorf("event 3 = %+v", e)
+	}
+	if e := res.Events[4]; e.EventType != model.EventSudoCommand || e.User != "svcuser" || e.ProcessName != "sudo" || e.CommandLine != "/bin/sh" || e.Extra["target_user"] != "root" {
+		t.Errorf("event 4 = %+v", e)
+	}
+	if e := res.Events[5]; e.EventType != model.EventPrivilegeSwitch || e.User != "svcuser" || e.Extra["target_user"] != "root" || e.Extra["outcome"] != "success" {
+		t.Errorf("event 5 = %+v", e)
+	}
+	if e := res.Events[6]; e.EventType != model.EventPrivilegeSwitch || e.User != "www-data" || e.Extra["target_user"] != "root" || e.Extra["outcome"] != "failed" {
+		t.Errorf("event 6 = %+v", e)
+	}
+}
+
+func TestParse_KernelSecurityAllowListPreservesChatterExclusion(t *testing.T) {
+	body := "" +
+		"2025-12-29T05:10:00+00:00 host-01 kernel: [ 12.345] [UFW BLOCK] IN=eth0 OUT= SRC=198.51.100.20 DST=10.0.0.5 LEN=60 PROTO=TCP SPT=55555 DPT=27017 WINDOW=64240 SYN\n" +
+		"Nov  6 11:30:00 host-01 kern.warn kernel: iptables DROP IN=eth0 OUT= SRC=203.0.113.9 DST=10.0.0.5 PROTO=UDP SPT=40000 DPT=53\n" +
+		"Nov  6 11:30:05 host-01 kern.info kernel: device eth0 entered promiscuous mode\n" +
+		"Nov  6 11:30:10 host-01 kern.warn kernel: rkmod: loading out-of-tree module taints kernel.\n" +
+		"Nov  6 11:30:15 host-01 kern.err kernel: Out of memory: Killed process 4242 (java) total-vm:2048000kB\n" +
+		"Nov  6 11:30:20 host-01 kern.info kernel: usb 1-1: new high-speed USB device number 2\n" +
+		"Nov  6 11:30:21 host-01 kern.info kernel: [ 0.000000] Linux version 6.6.0\n"
+	res := parseText(t, "kern.log", body)
+	if len(res.Events) != 5 {
+		t.Fatalf("got %d events, want 5 (USB and boot chatter must remain excluded)", len(res.Events))
+	}
+
+	e0 := res.Events[0]
+	if e0.EventType != model.EventServiceMessage || e0.Extra["category"] != "kernel_firewall_block" || e0.NetworkSource != "198.51.100.20" || e0.NetworkDest != "10.0.0.5" || e0.NetworkDestPort != 27017 || e0.Extra["protocol"] != "TCP" || e0.Timestamp.IsZero() {
+		t.Errorf("UFW block event = %+v", e0)
+	}
+	e1 := res.Events[1]
+	if e1.Extra["category"] != "kernel_firewall_block" || e1.NetworkSource != "203.0.113.9" || e1.NetworkDest != "10.0.0.5" || e1.NetworkDestPort != 53 || e1.Extra["protocol"] != "UDP" {
+		t.Errorf("iptables drop event = %+v", e1)
+	}
+	if res.Events[2].Extra["category"] != "kernel_promiscuous_mode" {
+		t.Errorf("promiscuous event = %+v", res.Events[2])
+	}
+	if res.Events[3].Extra["category"] != "kernel_module_taint" {
+		t.Errorf("module taint event = %+v", res.Events[3])
+	}
+	if res.Events[4].Extra["category"] != "kernel_oom_kill" {
+		t.Errorf("oom kill event = %+v", res.Events[4])
+	}
+}

@@ -60,6 +60,18 @@ func TestDiscover_WinServerAndLinuxArtifactsNoCollisions(t *testing.T) {
 		{"var/log/auth.log", []byte(authlog), model.ArtifactAuthLog, true},
 		{"var/log/audit/audit.log", []byte("not an auditd log\n"), "", false},
 
+		// MongoDB JSON logs vs non-JSON / compressed files.
+		{"var/log/mongodb/mongod.log", []byte(`{"t":{"$date":"2025-12-29T05:10:00.000+00:00"},"s":"I","c":"CONTROL","id":23403,"msg":"Build Info"}` + "\n"), model.ArtifactMongoDBLog, true},
+		{"var/log/mongodb/mongodb.log.1", []byte(`{"t":{"$date":"2025-12-29T05:10:00.000+00:00"},"s":"I","c":"NETWORK","id":22943,"msg":"Connection accepted"}` + "\n"), model.ArtifactMongoDBLog, true},
+		{"var/log/mongodb/mongod.log-20251229", []byte(`{"t":{"$date":"2025-12-29T05:10:00.000+00:00"},"s":"I","c":"CONTROL","id":20722,"msg":"MongoDB starting"}` + "\n"), model.ArtifactMongoDBLog, true},
+		{"var/log/mongodb/mongod.log", []byte("not a mongodb json log\n"), "", false},
+		{"var/log/mongodb/mongod.log.1.gz", []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00}, "", false},
+
+		// POSIX shell history variants.
+		{"root/.ash_history", []byte("id\nwhoami\n"), model.ArtifactBashHistory, true},
+		{"root/.zsh_history", []byte(": 1735450800:0;id\n"), model.ArtifactBashHistory, true},
+		{"root/.sh_history", []byte("uname -a\n"), model.ArtifactBashHistory, true},
+
 		// Linux persistence vs generic .ini / .service / binary files.
 		{"etc/crontab", []byte("* * * * * root /bin/true\n"), model.ArtifactLinuxPersistence, true},
 		{"etc/cron.d/backup", []byte("0 3 * * * root /usr/local/bin/backup.sh\n"), model.ArtifactLinuxPersistence, true},

@@ -276,3 +276,61 @@ func TestParse_LeapCalendarComesFromTheWholeFile(t *testing.T) {
 		}
 	}
 }
+
+func TestParse_ISO8601SSHDSessionFacilityLevelAndUseraddFrom(t *testing.T) {
+	body := "" +
+		"2025-12-29T05:04:11.115806+00:00 host-01 useradd[571]: new user: name=appuser, UID=1000, GID=1000, home=/srv/appuser, shell=/bin/bash, from=none\n" +
+		"2025-12-29T05:40:03.123456+02:00 host-01 sshd-session[1234]: Accepted password for dbadmin from 198.51.100.10 port 51234 ssh2\n" +
+		"2025-12-29T05:41:00Z host-01 auth.info sshd-session[1235]: Failed password for invalid user svcuser from 192.0.2.10 port 61351 ssh2\n" +
+		"Nov  6 11:27:05 host-01 auth.info sshd-session[4852]: Failed password for svcuser from 192.0.2.10 port 61352 ssh2\n"
+	res := parseBody(t, body)
+	if len(res.Events) != 4 {
+		t.Fatalf("got %d events, want 4", len(res.Events))
+	}
+
+	// Event 0: ISO-8601 useradd with trailing ", from=none".
+	e0 := res.Events[0]
+	if e0.EventType != model.EventAccountChange || e0.Extra["object_name"] != "appuser" {
+		t.Fatalf("event 0 = %+v", e0)
+	}
+	if e0.Extra["shell"] != "/bin/bash" {
+		t.Errorf("shell = %q, want /bin/bash (trailing ', from=none' must be stripped)", e0.Extra["shell"])
+	}
+	if e0.Timestamp.IsZero() || e0.Extra["timestamp_known"] != "true" {
+		t.Errorf("ISO event 0 timestamp = %v, known=%q", e0.Timestamp, e0.Extra["timestamp_known"])
+	}
+	if e0.Extra["timestamp_basis"] != "ISO-8601 timestamp with timezone offset in auth.log" {
+		t.Errorf("timestamp_basis = %q", e0.Extra["timestamp_basis"])
+	}
+	if _, hasPartial := e0.Extra["partial_calendar"]; hasPartial {
+		t.Errorf("ISO event must not receive partialtime calendar annotation: %v", e0.Extra)
+	}
+
+	// Event 1: ISO-8601 sshd-session with +02:00 converted to UTC.
+	e1 := res.Events[1]
+	wantTS := time.Date(2025, 12, 29, 3, 40, 3, 123456000, time.UTC)
+	if !e1.Timestamp.Equal(wantTS) {
+		t.Errorf("event 1 timestamp = %v, want %v", e1.Timestamp, wantTS)
+	}
+	if e1.EventType != model.EventLogonSuccess || e1.ProcessName != "sshd-session" || e1.User != "dbadmin" || e1.NetworkSource != "198.51.100.10" {
+		t.Errorf("event 1 = %+v", e1)
+	}
+
+	// Event 2: ISO-8601 + BusyBox facility.level + sshd-session.
+	e2 := res.Events[2]
+	if e2.EventType != model.EventLogonFailure || e2.ProcessName != "sshd-session" || e2.User != "svcuser" || e2.Extra["invalid_user"] != "true" {
+		t.Errorf("event 2 = %+v", e2)
+	}
+	if e2.Extra["timestamp_known"] != "true" || e2.Extra["partial_ordinal"] != "" {
+		t.Errorf("event 2 extra = %v", e2.Extra)
+	}
+
+	// Event 3: BSD + BusyBox facility.level + sshd-session -> partial timestamp preserved.
+	e3 := res.Events[3]
+	if !e3.Timestamp.IsZero() || e3.Extra["timestamp_known"] != "false" || e3.Extra["timestamp_partial"] != "Nov  6 11:27:05" {
+		t.Errorf("event 3 timestamp/extra = %v %v", e3.Timestamp, e3.Extra)
+	}
+	if e3.Extra["partial_calendar"] == "" || e3.ProcessName != "sshd-session" || e3.NetworkSource != "192.0.2.10" {
+		t.Errorf("event 3 = %+v", e3)
+	}
+}

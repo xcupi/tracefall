@@ -653,6 +653,10 @@ const (
 	ArtifactLinuxCron              = "linux_cron"
 	ArtifactLinuxSystemdUnit       = "linux_systemd_unit"
 	ArtifactLinuxSSHAuthorizedKeys = "linux_ssh_authorized_keys"
+
+	// ArtifactMongoDBLog is a MongoDB structured JSON log file (mongod.log,
+	// mongodb.log, and plain rotations) carrying RFC 3339 timestamps.
+	ArtifactMongoDBLog = "mongodb_log"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
