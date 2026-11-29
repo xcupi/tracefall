@@ -1089,7 +1089,7 @@ func (r asrepRoastingRC4TGTRule) Evaluate(events []model.Event) []model.Finding 
 		title := fmt.Sprintf("AS-REP Roasting suspected: RC4 TGT without Kerberos pre-authentication for %s on %s", orDash(first.User), orDash(first.Host))
 		desc := fmt.Sprintf(
 			"Security Event 4768 on host %s recorded %d successful RC4-encrypted (0x17) Kerberos TGT request(s) with PreAuthType=0 (Kerberos pre-authentication disabled) for non-machine account %q from %s (first seen %s, last seen %s). "+
-				"Requesting an RC4-encrypted AS-REP for an account with DONT_REQ_PREAUTH enabled allows offline password cracking (AS-REP Roasting). "+
+				"Requesting an RC4-encrypted AS-REP for an account with DONT_REQ_PREAUTH enabled exposes the ticket material to offline credential guessing (AS-REP Roasting). "+
 				"Verify whether this account intentionally requires pre-authentication to be disabled and investigate the source host for credential-theft activity.",
 			orDash(first.Host), len(evs), strings.TrimSpace(first.User), orDash(first.NetworkSource),
 			fmtTime(first.Timestamp), fmtTime(last.Timestamp))
