@@ -943,6 +943,9 @@ const ARTIFACT_TYPE_LABELS = {
   postgresql_log: "PostgreSQL server log",
   windows_notification: "Windows Push Notifications (wpndatabase.db)",
   notepadpp_session: "Notepad++ Session & Backup",
+  exim_log: "Exim4 mail log",
+  velociraptor_collection: "Velociraptor collection (NDJSON)",
+  linux_kdump: "Linux kernel crash dump (kdump)",
 };
 
 // artifactLabel names an artifact type for display.

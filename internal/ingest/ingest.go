@@ -42,6 +42,7 @@ import (
 	"tracefall/internal/parsers/dockercontainer"
 	evtxnative "tracefall/internal/parsers/evtx"
 	"tracefall/internal/parsers/evtxcsv"
+	"tracefall/internal/parsers/eximlog"
 	filezillaparser "tracefall/internal/parsers/filezilla"
 	"tracefall/internal/parsers/grafanadb"
 	"tracefall/internal/parsers/grafanalogfile"
@@ -49,6 +50,7 @@ import (
 	imageparser "tracefall/internal/parsers/image"
 	"tracefall/internal/parsers/journal"
 	jumplistparser "tracefall/internal/parsers/jumplist"
+	"tracefall/internal/parsers/kdump"
 	"tracefall/internal/parsers/linuxaudit"
 	"tracefall/internal/parsers/linuxpersist"
 	lnkparser "tracefall/internal/parsers/lnk"
@@ -76,6 +78,7 @@ import (
 	"tracefall/internal/parsers/srum"
 	"tracefall/internal/parsers/syslog"
 	"tracefall/internal/parsers/usnjrnl"
+	"tracefall/internal/parsers/velociraptor"
 	"tracefall/internal/parsers/volatility"
 	"tracefall/internal/parsers/webaccess"
 	"tracefall/internal/parsers/webcache"
@@ -120,6 +123,7 @@ func Registry() []parsers.ArtifactParser {
 		linuxpersist.New(),
 		mongodblog.New(),
 		postgreslog.New(),
+		eximlog.New(),
 		// Package and web server logs. dpkg.log is name-only. The access
 		// log is claimed by name, and also by the layout of its first
 		// line, so a renamed log is still found while no other text file
@@ -164,6 +168,11 @@ func Registry() []parsers.ArtifactParser {
 		// image. Detected by its fixed name and confirmed by its schema
 		// marker, so nothing else can be claimed as one.
 		volatility.New(),
+		// Linux kernel crash dumps (makedumpfile flattened or standard kdump).
+		kdump.New(),
+		// Velociraptor NDJSON collection exports (strictly confirmed on
+		// Velociraptor identity + artifact schema keys).
+		velociraptor.New(),
 		browserhistory.New(),
 		// Phase 16: Windows Timeline. Registered AFTER the browser
 		// parsers: its content detector can only see the SQLite

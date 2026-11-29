@@ -21,6 +21,7 @@
 package bashhistory
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -55,8 +56,15 @@ var epochLine = regexp.MustCompile(`^#([0-9]{1,12})$`)
 // ": <epoch>:<elapsed>;<command>".
 var zshExtendedLine = regexp.MustCompile(`^: ([0-9]{1,12}):([0-9]+);(.*)$`)
 
-// Parser implements parsers.ArtifactParser.
+// Parser implements parsers.ArtifactParser, parsers.ContextualParser, and
+// parsers.ContentConfirmer.
 type Parser struct{}
+
+var (
+	_ parsers.ArtifactParser   = Parser{}
+	_ parsers.ContextualParser = Parser{}
+	_ parsers.ContentConfirmer = Parser{}
+)
 
 func New() *Parser { return &Parser{} }
 
@@ -65,28 +73,34 @@ func (Parser) ArtifactType() string { return model.ArtifactBashHistory }
 
 // Detect matches POSIX shell history filenames (.bash_history, .ash_history,
 // .zsh_history, .sh_history) as well as interactive database CLI histories
-// (.psql_history, .mysql_history). Triage collections flatten and rename
+// (.psql_history, .mysql_history), including dotless exported variants
+// (e.g. Ubuntu/bash_history). Triage collections flatten and rename
 // directories, so the filename is the reliable fast path.
 func (Parser) Detect(relPath string) bool {
 	base := strings.ToLower(filepath.Base(strings.ReplaceAll(relPath, `\`, "/")))
 	switch base {
-	case ".bash_history", ".ash_history", ".zsh_history", ".sh_history", ".psql_history", ".mysql_history":
+	case ".bash_history", "bash_history",
+		".ash_history", "ash_history",
+		".zsh_history", "zsh_history",
+		".sh_history", "sh_history",
+		".psql_history", "psql_history",
+		".mysql_history", "mysql_history":
 		return true
 	}
 	return false
 }
 
 func shellNameForFile(base string) string {
-	switch strings.ToLower(base) {
-	case ".ash_history":
+	switch strings.TrimPrefix(strings.ToLower(base), ".") {
+	case "ash_history":
 		return "ash"
-	case ".zsh_history":
+	case "zsh_history":
 		return "zsh"
-	case ".sh_history":
+	case "sh_history":
 		return "sh"
-	case ".psql_history":
+	case "psql_history":
 		return "psql"
-	case ".mysql_history":
+	case "mysql_history":
 		return "mysql"
 	default:
 		return "bash"
@@ -97,6 +111,119 @@ func shellNameForFile(base string) string {
 // signature, so claiming any text file that looks like commands would
 // misclassify scripts and notes. Recognition is by file name only.
 func (Parser) DetectContent(header []byte) bool { return false }
+
+var csvHeaderColRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_ .-]{0,40}$`)
+
+// ConfirmContent ensures a name-matched history file (including dotless names
+// like bash_history) holds plain-text command history rather than binary data,
+// JSON, XML/HTML, or tabular CSV exports.
+func (Parser) ConfirmContent(header []byte) bool {
+	if len(header) == 0 || bytes.IndexByte(header, 0) >= 0 {
+		return false
+	}
+	for _, magic := range [][]byte{
+		[]byte("\x7fELF"), []byte("MZ"), []byte("PK\x03\x04"), []byte("PK\x05\x06"),
+		[]byte("%PDF-"), []byte("SQLite format 3"), []byte("regf"), []byte("ElfFile"),
+		[]byte("\x1f\x8b"), []byte("BZh"), []byte("\xfd7zXZ"),
+		[]byte("\x89PNG"), []byte("\xff\xd8\xff"), []byte("GIF8"),
+	} {
+		if bytes.HasPrefix(header, magic) {
+			return false
+		}
+	}
+
+	ctrl := 0
+	printable := 0
+	for _, b := range header {
+		if b == '\t' || b == '\r' || b == '\n' || b == 0x1b {
+			continue
+		}
+		if b < 0x20 || b == 0x7f {
+			ctrl++
+			continue
+		}
+		if b >= 0x21 && b <= 0x7e {
+			printable++
+		}
+	}
+	if printable == 0 || ctrl >= 3 || (ctrl > 0 && ctrl*50 > len(header)) {
+		return false
+	}
+
+	text := strings.TrimPrefix(string(header), "\xef\xbb\xbf")
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+
+	// Reject JSON objects/arrays.
+	if strings.HasPrefix(trimmed, "{") {
+		after := strings.TrimSpace(trimmed[1:])
+		if strings.HasPrefix(after, `"`) || strings.HasPrefix(after, "}") {
+			return false
+		}
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		after := strings.TrimSpace(trimmed[1:])
+		if strings.HasPrefix(after, "{") || strings.HasPrefix(after, `"`) || strings.HasPrefix(after, "[") || strings.HasPrefix(after, "]") {
+			return false
+		}
+	}
+
+	// Reject XML / HTML documents.
+	lowerTrimmed := strings.ToLower(trimmed)
+	for _, prefix := range []string{"<?xml", "<!doctype", "<html", "<xml", "<plist", "<svg", "<head", "<body", "<configuration"} {
+		if strings.HasPrefix(lowerTrimmed, prefix) {
+			return false
+		}
+	}
+	if strings.HasPrefix(trimmed, "<") {
+		firstLine := trimmed
+		if idx := strings.IndexByte(firstLine, '\n'); idx >= 0 {
+			firstLine = strings.TrimSpace(firstLine[:idx])
+		}
+		if strings.HasSuffix(firstLine, ">") && len(firstLine) >= 3 && ((firstLine[1] >= 'A' && firstLine[1] <= 'Z') || (firstLine[1] >= 'a' && firstLine[1] <= 'z') || firstLine[1] == '!') {
+			return false
+		}
+	}
+
+	// Reject structured CSV exports (header row of >= 3 clean identifier
+	// columns plus at least one comma-separated data row).
+	var nonEmpty []string
+	for _, ln := range strings.Split(text, "\n") {
+		ln = strings.TrimSpace(strings.TrimRight(ln, "\r"))
+		if ln != "" {
+			nonEmpty = append(nonEmpty, ln)
+			if len(nonEmpty) >= 2 {
+				break
+			}
+		}
+	}
+	if len(nonEmpty) >= 2 && looksLikeCSVHeader(nonEmpty[0]) && strings.Count(nonEmpty[1], ",") >= 2 {
+		return false
+	}
+	return true
+}
+
+func looksLikeCSVHeader(line string) bool {
+	if strings.Count(line, ",") < 2 {
+		return false
+	}
+	if strings.ContainsAny(line, `|;&$/=<>()[]{}`) {
+		return false
+	}
+	cols := strings.Split(line, ",")
+	if len(cols) < 3 {
+		return false
+	}
+	for _, col := range cols {
+		col = strings.Trim(strings.TrimSpace(col), `"`)
+		if !csvHeaderColRe.MatchString(col) {
+			return false
+		}
+	}
+	return true
+}
 
 // Parse reads a history file with no evidence path, so no user is
 // attributed from location.
@@ -229,7 +356,7 @@ func linuxUserFromEvidencePath(evidencePath string) string {
 			}
 		case parts[i] == "root":
 			return "root"
-		case (parts[i] == "postgresql" || parts[i] == "pgsql") && i+1 == last && strings.EqualFold(parts[last], ".psql_history"):
+		case (parts[i] == "postgresql" || parts[i] == "pgsql") && i+1 == last && strings.TrimPrefix(strings.ToLower(parts[last]), ".") == "psql_history":
 			return "postgres"
 		}
 	}

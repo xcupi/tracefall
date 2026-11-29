@@ -67,12 +67,33 @@ func TestDiscover_WinServerAndLinuxArtifactsNoCollisions(t *testing.T) {
 		{"var/log/mongodb/mongod.log", []byte("not a mongodb json log\n"), "", false},
 		{"var/log/mongodb/mongod.log.1.gz", []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00}, "", false},
 
-		// POSIX shell and DB CLI history variants.
+		// POSIX shell and DB CLI history variants (dotted & dotless, with content confirmation).
 		{"root/.ash_history", []byte("id\nwhoami\n"), model.ArtifactBashHistory, true},
 		{"root/.zsh_history", []byte(": 1735450800:0;id\n"), model.ArtifactBashHistory, true},
 		{"root/.sh_history", []byte("uname -a\n"), model.ArtifactBashHistory, true},
 		{"var/lib/postgresql/.psql_history", []byte("SELECT version();\n"), model.ArtifactBashHistory, true},
 		{"root/.mysql_history", []byte("SHOW DATABASES;\n"), model.ArtifactBashHistory, true},
+		{"Ubuntu/bash_history", []byte("ls -la\nwhoami\n"), model.ArtifactBashHistory, true},
+		{"home/ops/zsh_history", []byte(": 1735450800:0;uname -a\n"), model.ArtifactBashHistory, true},
+		{"Ubuntu/bash_history", []byte(`{"FlowId":"F.1","Command":"ls"}`), "", false},
+		{"Ubuntu/bash_history", []byte("\x7fELF\x02\x01\x01\x00"), "", false},
+
+		// Exim4 mail logs vs compressed / non-Exim files.
+		{"var/log/exim4/mainlog", []byte("2019-06-15 10:22:01 1hc3ab-000123-45 <= <> H=client.example [203.0.113.45] P=esmtp S=612\n"), model.ArtifactEximLog, true},
+		{"var/log/exim4/rejectlog.1", []byte("2019-06-15 10:22:02 H=(probe) [198.51.100.9] F=<a@example.com> rejected RCPT <b@localhost>: Unrouteable\n"), model.ArtifactEximLog, true},
+		{"var/log/exim4/mainlog", []byte("plain notes, not exim\n"), "", false},
+		{"var/log/exim4/mainlog.1.gz", []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00}, "", false},
+
+		// Velociraptor NDJSON results vs generic JSON / 0-byte JSON.
+		{"results/All Linux.Sys.Pslist.json", []byte(`{"ClientId":"C.1","FlowId":"F.1","Fqdn":"web01","Pid":12,"CommandLine":"/bin/sh"}` + "\n"), model.ArtifactVelociraptor, true},
+		{"results/All Linux.Network.Netstat.json", []byte(`{"ClientId":"C.1","Fqdn":"web01","LocalAddr":"10.0.0.1:22","RemoteAddr":"198.51.100.2:50000"}` + "\n"), model.ArtifactVelociraptor, true},
+		{"results/All Linux.Sys.Empty.json", nil, "", false},
+		{"results/random.json", []byte(`{"hello":"world"}` + "\n"), "", false},
+
+		// Linux makedumpfile flattened / standard kdump files.
+		{"crash/linux.kdump", append([]byte("makedumpfile\x00\x00\x00\x00"), make([]byte, 32)...), model.ArtifactLinuxKdump, true},
+		{"crash/vmcore", append([]byte("KDUMP   "), make([]byte, 32)...), model.ArtifactLinuxKdump, true},
+		{"crash/fake.kdump", []byte("not a kdump file\n"), "", false},
 
 		// PostgreSQL server logs vs compressed / non-PostgreSQL files.
 		{"var/log/postgresql/postgresql-12-main.log", []byte("2024-10-24 06:49:37.710 UTC [69316] postgres@postgres STATEMENT:  SELECT 1;\n"), model.ArtifactPostgreSQLLog, true},

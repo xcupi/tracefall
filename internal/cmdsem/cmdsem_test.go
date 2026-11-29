@@ -60,6 +60,8 @@ func TestAnalyze_Persistence(t *testing.T) {
 		{`crontab /tmp/jobs`, "cron_installed", Medium},
 		{`echo "* * * * * /tmp/x" >> /etc/crontab`, "cron_installed", Medium},
 		{`systemctl enable backdoor.service`, "service_enabled", Low},
+		{`systemctl enable --now evil.service`, "service_enabled", Low},
+		{`systemctl --user enable -f --now --no-reload evil.service`, "service_enabled", Low},
 		{`echo 'ssh-rsa AAAA' >> /home/alice/.ssh/authorized_keys`, "ssh_key_added", High},
 		{`echo /tmp/x >> ~/.bashrc`, "shell_profile_edit", Medium},
 	}
@@ -72,6 +74,29 @@ func TestAnalyze_Persistence(t *testing.T) {
 		if s.Severity != c.sev {
 			t.Errorf("%q: severity %s want %s", c.cmd, s.Severity, c.sev)
 		}
+	}
+	for _, tc := range []struct {
+		cmd        string
+		wantDetail string
+	}{
+		{`systemctl enable --now evil.service`, "systemd unit enabled: evil.service"},
+		{`systemctl enable --force --quiet --runtime --no-reload evil.service`, "systemd unit enabled: evil.service"},
+		{`systemctl --system enable -f --now evil.service`, "systemd unit enabled: evil.service"},
+		{`systemctl --now enable evil.service`, "systemd unit enabled: evil.service"},
+	} {
+		s, ok := has(Analyze(tc.cmd), Persistence, "service_enabled")
+		if !ok || s.Detail != tc.wantDetail {
+			t.Errorf("%q: got (%v, %q), want (true, %q)", tc.cmd, ok, s.Detail, tc.wantDetail)
+		}
+	}
+	if _, ok := has(Analyze(`systemctl disable --now ufw`), Firewall, "firewall_disabled"); !ok {
+		t.Error("systemctl disable --now ufw must detect firewall_disabled")
+	}
+	if _, ok := has(Analyze(`systemctl mask --runtime --now firewalld`), Firewall, "firewall_disabled"); !ok {
+		t.Error("systemctl mask --runtime --now firewalld must detect firewall_disabled")
+	}
+	if got := Analyze(`systemctl enable --now`); len(got) != 0 {
+		t.Errorf("systemctl enable --now without a unit must carry no semantic, got %+v", got)
 	}
 	if s, _ := has(Analyze(`schtasks /create /tn Updater /tr C:\u.exe /sc daily`), Persistence, "scheduled_task_created"); !strings.Contains(s.Detail, "/tn Updater") || !strings.Contains(s.Detail, `/tr C:\u.exe`) {
 		t.Errorf("task detail: %q", s.Detail)
