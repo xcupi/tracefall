@@ -53,6 +53,10 @@ const (
 	// Active Directory / Security 4662 (object access) and 5136 (object modified).
 	EventDirectoryServiceAccess = "directory_service_access"
 	EventDirectoryServiceModify = "directory_service_modify"
+	// Active Directory Certificate Services (4886/4887/4888): certificate request lifecycle.
+	EventCertificateService = "certificate_service"
+	// Windows DNS Server Audit (515/541/561/562): record, setting, and zone changes.
+	EventDNSServerAudit = "dns_server_audit"
 )
 
 // windowsIdentityExtras returns the Extra keys that distinguish two records of
@@ -94,6 +98,10 @@ func windowsIdentityExtras(e Event) []string {
 		return []string{"object_server", "object_type", "object_name", "operation_type", "access_mask", "properties"}
 	case EventDirectoryServiceModify:
 		return []string{"object_dn", "object_guid", "object_class", "attribute_name", "attribute_value", "operation_type", "op_correlation_id"}
+	case EventCertificateService:
+		return []string{"action", "request_id", "requester", "subject_name", "template", "attributes", "disposition"}
+	case EventDNSServerAudit:
+		return []string{"action", "zone_name", "record_name", "record_type", "record_data", "setting_name", "new_value"}
 	case EventNTLMAuth:
 		// NTLM Operational 8001-8004 only; historical Security 4776 keeps its identity.
 		if e.EventID >= 8001 && e.EventID <= 8004 {

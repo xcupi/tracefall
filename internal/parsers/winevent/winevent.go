@@ -100,6 +100,9 @@ func Normalize(ev *model.Event, in Input) bool {
 	if handled, mapped := normalizeWinServerExtEvent(ev, in); handled {
 		return mapped
 	}
+	if handled, mapped := normalizeWinServerEnterpriseEvent(ev, in); handled {
+		return mapped
+	}
 	payload := in.Data
 	channel := strings.ToLower(in.Channel)
 	eventID := strconv.Itoa(in.EventID)

@@ -173,6 +173,26 @@ var registry = map[string]Technique{
 		Tactic: "Lateral Movement",
 		URL:    "https://attack.mitre.org/techniques/T1021/006/",
 	},
+	"T1562.001": {
+		ID: "T1562.001", Name: "Impair Defenses: Disable or Modify Tools",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1562/001/",
+	},
+	"T1505.003": {
+		ID: "T1505.003", Name: "Server Software Component: Web Shell",
+		Tactic: "Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1505/003/",
+	},
+	"T1649": {
+		ID: "T1649", Name: "Steal or Forge Authentication Certificates",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1649/",
+	},
+	"T1574": {
+		ID: "T1574", Name: "Hijack Execution Flow",
+		Tactic: "Persistence, Privilege Escalation, Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1574/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.
