@@ -235,6 +235,21 @@ var registry = map[string]Technique{
 		Tactic: "Persistence, Privilege Escalation, Defense Evasion",
 		URL:    "https://attack.mitre.org/techniques/T1574/006/",
 	},
+	"T1037.004": {
+		ID: "T1037.004", Name: "Boot or Logon Initialization Scripts: RC Scripts",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1037/004/",
+	},
+	"T1110.001": {
+		ID: "T1110.001", Name: "Brute Force: Password Guessing",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1110/001/",
+	},
+	"T1562.004": {
+		ID: "T1562.004", Name: "Impair Defenses: Disable or Modify System Firewall",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1562/004/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.

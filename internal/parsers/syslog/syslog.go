@@ -49,12 +49,14 @@
 package syslog
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"tracefall/internal/model"
 	"tracefall/internal/normalize"
@@ -70,34 +72,76 @@ const maxFileBytes = 256 << 20
 // required; a line without one is not claimed.
 var header = regexp.MustCompile(`^([A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (\S+) ([^:\[ ]+)(?:\[([0-9]+)\])?: (.*)$`)
 
+// isoHeader matches ISO-8601 / RFC 3339 syslog lines written by modern rsyslog
+// configurations (e.g. "2026-03-21T16:25:01.123456+00:00 host proc[1]: msg").
+var isoHeader = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})) (\S+) ([^:\[ ]+)(?:\[([0-9]+)\])?: (.*)$`)
+
+// headerLineSniff matches standard BSD or ISO-8601 syslog line prefixes in a
+// file header so ConfirmContent can accept real syslog/kern.log/messages files
+// while rejecting unrelated text or binary files sharing a generic name.
+var headerLineSniff = regexp.MustCompile(`^(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})) \S+ [^:\n]+: `)
+
 // cronCmd matches "(user) CMD (command)". The command is everything between
 // the outer parentheses, greedily, because commands contain parentheses.
 var cronCmd = regexp.MustCompile(`^\(([^)]+)\) CMD \((.*)\)$`)
 
-// Parser implements parsers.ArtifactParser.
+// Parser implements parsers.ArtifactParser, parsers.ContextualParser,
+// parsers.ContentDetector, and parsers.ContentConfirmer.
 type Parser struct{}
+
+var (
+	_ parsers.ArtifactParser   = Parser{}
+	_ parsers.ContextualParser = Parser{}
+	_ parsers.ContentDetector  = Parser{}
+	_ parsers.ContentConfirmer = Parser{}
+)
 
 func New() *Parser { return &Parser{} }
 
 func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactSyslog }
 
-// Detect matches the plain system log and its numbered rotations. Compressed
-// rotations (.gz) are not claimed.
+// Detect matches the plain system logs (syslog, daemon.log, kern.log, messages)
+// and their uncompressed rotations. Compressed rotations (.gz, .bz2, .xz) are
+// not claimed; ConfirmContent verifies the leading bytes match syslog lines.
 func (Parser) Detect(relPath string) bool {
 	base := filepath.Base(strings.ReplaceAll(relPath, `\`, "/"))
-	if strings.EqualFold(base, "syslog") || strings.EqualFold(base, "daemon.log") {
+	switch strings.ToLower(base) {
+	case "syslog", "daemon.log", "kern.log", "messages":
 		return true
 	}
 	return syslogRotation.MatchString(base)
 }
 
-// daemon.log is the same format and is where Debian-family systems send
-// service messages. "messages" is not claimed: the name is too common.
-var syslogRotation = regexp.MustCompile(`(?i)^(?:syslog|daemon\.log)\.[0-9]+$`)
+var syslogRotation = regexp.MustCompile(`(?i)^(?:syslog|daemon\.log|kern\.log|messages)(?:\.[0-9]+|-[0-9]{8})$`)
 
-// DetectContent returns false: syslog has no signature to sniff.
+// DetectContent returns false: syslog has no unique file signature, so
+// content-only sniffing would steal auth.log or other syslog-formatted logs.
 func (Parser) DetectContent(header []byte) bool { return false }
+
+// ConfirmContent verifies that a name-matched system log starts with standard
+// BSD or ISO-8601 syslog lines rather than binary bytes or unrelated text.
+func (Parser) ConfirmContent(hdr []byte) bool {
+	if len(hdr) == 0 || bytes.IndexByte(hdr, 0) >= 0 {
+		return false
+	}
+	text := strings.TrimPrefix(string(hdr), "\xef\xbb\xbf")
+	checked := 0
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if headerLineSniff.MatchString(line) {
+			return true
+		}
+		checked++
+		if checked >= 8 {
+			break
+		}
+	}
+	return false
+}
 
 // Parse reads a system log with no evidence path.
 func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
@@ -124,19 +168,35 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	var stamps []string
 	for i, line := range strings.Split(text, "\n") {
 		line = strings.TrimRight(line, "\r")
-		m := header.FindStringSubmatch(line)
-		if m == nil {
+		var stamp, host, program, pid, msg string
+		var parsedTS time.Time
+		isISO := false
+		if m := header.FindStringSubmatch(line); m != nil {
+			stamp, host, program, pid, msg = m[1], m[2], m[3], m[4], m[5]
+			stamps = append(stamps, stamp)
+		} else if m := isoHeader.FindStringSubmatch(line); m != nil {
+			stamp, host, program, pid, msg = m[1], m[2], m[3], m[4], m[5]
+			if ts, ok := parseISOSyslogTime(stamp); ok {
+				parsedTS = ts
+				isISO = true
+			} else {
+				continue
+			}
+		} else {
 			continue
 		}
-		stamp, host, program, pid, msg := m[1], m[2], m[3], m[4], m[5]
-		stamps = append(stamps, stamp)
 		ref := "line:" + strconv.Itoa(i+1)
 		extra := map[string]string{
-			"timestamp_known":   "false",
-			"timestamp_partial": stamp,
-			"timestamp_basis":   "syslog lines carry no year; month, day and time are kept as written, and the year is deliberately not inferred",
-			"line_number":       strconv.Itoa(i + 1),
-			"history_file":      sourceName,
+			"line_number":  strconv.Itoa(i + 1),
+			"history_file": sourceName,
+		}
+		if isISO {
+			extra["timestamp_known"] = "true"
+			extra["timestamp_basis"] = "ISO-8601 timestamp with timezone offset in syslog"
+		} else {
+			extra["timestamp_known"] = "false"
+			extra["timestamp_partial"] = stamp
+			extra["timestamp_basis"] = "syslog lines carry no year; month, day and time are kept as written, and the year is deliberately not inferred"
 		}
 		var ev model.Event
 		if program == "CRON" {
@@ -170,6 +230,9 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 				Confidence:  0.9,
 			}
 		}
+		if isISO {
+			ev.Timestamp = parsedTS
+		}
 		ev.Host = normalize.Host(host)
 		ev.FilePath = sourceName
 		ev.ArtifactType = model.ArtifactSyslog
@@ -182,11 +245,25 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		out.Events = append(out.Events, ev)
 		out.Raw = append(out.Raw, model.RawEvidence{SourceReference: ref, Raw: line})
 	}
-	cal := partialtime.CalendarFor(stamps)
-	for i := range out.Events {
-		partialtime.Annotate(out.Events[i].Extra, out.Events[i].Extra["timestamp_partial"], cal)
+	if len(stamps) > 0 {
+		cal := partialtime.CalendarFor(stamps)
+		for i := range out.Events {
+			if tp := out.Events[i].Extra["timestamp_partial"]; tp != "" {
+				partialtime.Annotate(out.Events[i].Extra, tp, cal)
+			}
+		}
 	}
 	return out, nil
+}
+
+func parseISOSyslogTime(s string) (time.Time, bool) {
+	if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return ts.UTC(), true
+	}
+	if ts, err := time.Parse("2006-01-02T15:04:05.999999999-0700", s); err == nil {
+		return ts.UTC(), true
+	}
+	return time.Time{}, false
 }
 
 // embeddedStamp is mysqld's own "YYMMDD HH:MM:SS" prefix, kept as text.

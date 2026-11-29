@@ -212,6 +212,8 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 	emitGroup := func(g *auditGroup) error {
 		evs := buildEventsFromGroup(g, sourceName)
 		if len(evs) == 0 {
+			cov.RecordsRead++
+			cov.Unmapped++
 			return nil
 		}
 		rawStr := clip(strings.Join(g.rawLines, "\n"), maxRawBytes)
@@ -413,8 +415,10 @@ func isTargetRecordType(t string) bool {
 func buildEventsFromGroup(g *auditGroup, sourceName string) []model.Event {
 	var out []model.Event
 
-	// 1. Process execution (SYSCALL + EXECVE / PROCTITLE, or execve syscall).
-	if g.hasExecve || g.hasProctitle || (g.hasSyscall && isExecSyscall(g.syscallKV["syscall"].val)) {
+	// 1. Process execution (EXECVE record, or SYSCALL for execve/execveat).
+	// Non-exec syscalls (statx, openat, read, write, fstat, etc.) also carry
+	// PROCTITLE in Linux auditd and must not be emitted as process_create.
+	if isExecGroup(g) {
 		out = append(out, buildExecEvent(g, sourceName))
 	}
 
@@ -433,8 +437,21 @@ func buildEventsFromGroup(g *auditGroup, sourceName string) []model.Event {
 	return out
 }
 
+func isExecGroup(g *auditGroup) bool {
+	if g.hasExecve {
+		return true
+	}
+	if !g.hasSyscall {
+		return false
+	}
+	if name := strings.TrimSpace(g.syscallKV["SYSCALL"].val); name != "" {
+		return isExecSyscall(name)
+	}
+	return isExecSyscall(g.syscallKV["syscall"].val)
+}
+
 func isExecSyscall(sc string) bool {
-	switch strings.ToLower(sc) {
+	switch strings.ToLower(strings.TrimSpace(sc)) {
 	case "59", "322", "221", "281", "11", "execve", "execveat":
 		return true
 	default:

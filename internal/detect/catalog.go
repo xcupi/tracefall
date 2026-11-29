@@ -69,7 +69,7 @@ var ruleDocs = map[string]RuleDoc{
 		Title:        "Web requests that resemble an attack",
 		Detects:      "Requests in a web server access log, grouped by source address and kind, whose URL or user agent resembles SQL injection, path traversal, command injection, cross-site scripting, a web shell, a vulnerability scanner or a probe of an administration interface.",
 		BaseSeverity: "low", BaseConfidence: "low", MaxSeverity: "high", MaxConfidence: "medium",
-		Escalates:  []string{"Five or more such requests from one source, or more than one kind from the same source (confidence to medium)", "A web-shell request answered with a 2xx status (severity to high)"},
+		Escalates:  []string{"Five or more such requests from one source, or more than one kind from the same source (confidence to medium)", "A web-shell, path-traversal, or command-injection request answered with a 2xx status (severity to high)"},
 		Basis:      "The log shows what was asked and what status came back, never what the application did, so every finding is worded as an attempt. Single words are not matched, only constructs that do not occur in ordinary browsing (union select, ../../, php://). A single hit on an administration URL is background noise on any public server, so that kind needs three requests. A scanner is identified by its self-declared user agent, which an attacker controls, so it is low severity.",
 		Techniques: []string{"T1190", "T1505.003", "T1595.002", "T1595.003"},
 	},
