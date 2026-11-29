@@ -4793,6 +4793,11 @@ async function renderCaseDetail(caseId, tab) {
 // so moving between views does not refetch them.
 let overviewData = null;
 
+// latestCompletedPipelineJob retains the most recent succeeded pipeline job
+// across the post-pipeline dashboard refresh so the Report Ready card remains
+// prominently visible once findings, correlations, and summary counts update.
+let latestCompletedPipelineJob = null;
+
 // CASE_NAV is the single definition of the case's navigation: order,
 // labels, and the route key each maps to. The sidebar renders from it
 // and switchTab marks the active item from it, so the two can never
@@ -5076,7 +5081,13 @@ function renderOverviewTab(content, caseId) {
   }
   const { c, summary, collections, findings, attackTechniques, investigations } = overviewData;
 
+  const completedBanner =
+    latestCompletedPipelineJob && latestCompletedPipelineJob.caseId === caseId
+      ? renderPipelineOutcome(latestCompletedPipelineJob.job)
+      : "";
+
   content.innerHTML = `
+    <div id="pipeline-outcome-banner">${completedBanner}</div>
     <div class="panel">
       <div class="summary-grid">
         <div class="stat"><div class="n">${summary.collections}</div><div class="l">Collections</div></div>
@@ -5125,12 +5136,16 @@ function renderOverviewTab(content, caseId) {
       <div id="tab-lock-banner"></div>
       <div id="add-evidence-form" class="add-evidence-form hidden">
         <h3>Upload evidence</h3>
-        <p class="muted small">Upload a disk image (raw/DD, E01, VHD, VHDX or VMDK), an AD1 logical image, a ZIP of a KAPE collection, or a memory image for Volatility analysis. Disk readers support NTFS, FAT/exFAT and ext2/3/4. Formats are checked from their contents, not just their extension. By default, supported artifacts are imported and analysed automatically. Unsupported files, missing dependencies and parse failures are reported; a successful upload does not mean every artifact was analysed.</p>
-        <div class="row">
-          <input type="file" id="upload-file" accept=".zip,.ad1,.e01,.dd,.raw,.img,.001,.vhd,.vhdx,.vmdk,.vmem,.mem,.dmp,.dump,.lime,application/zip" />
-          <button id="upload-btn">Upload Evidence</button>
+        <p class="muted small">Upload one or more disk images (raw/DD, E01, VHD, VHDX or VMDK), AD1 logical images, KAPE ZIP collections, or memory images for Volatility analysis. Disk readers support NTFS, FAT/exFAT and ext2/3/4. Formats are checked from their contents, not just their extension. By default, all uploaded evidence files are imported into this case, correlated together, analysed, and packaged into a forensic report automatically. Unsupported files, missing dependencies and parse failures are reported; a successful upload does not mean every artifact was analysed.</p>
+        <div id="upload-dropzone" class="upload-dropzone">
+          <div class="row">
+            <input type="file" id="upload-file" multiple accept=".zip,.ad1,.e01,.dd,.raw,.img,.001,.vhd,.vhdx,.vmdk,.vmem,.mem,.dmp,.dump,.lime,application/zip" />
+            <button id="upload-btn">Upload Evidence</button>
+          </div>
+          <p class="muted small" style="margin:6px 0 0">Drop multiple evidence files here or select them together to correlate them within this case.</p>
+          <div id="upload-selected-files" class="upload-file-list"></div>
         </div>
-        <label class="small" for="upload-auto-analyze"><input type="checkbox" id="upload-auto-analyze" checked /> Automatically import all supported files and run analysis after upload</label>
+        <label class="small" for="upload-auto-analyze"><input type="checkbox" id="upload-auto-analyze" checked /> Automatically import all supported files, run analysis, and generate forensic report after upload</label>
         <div id="upload-error"></div>
         <div id="upload-progress"></div>
 
@@ -5152,6 +5167,15 @@ function renderOverviewTab(content, caseId) {
 
     <div class="panel" id="analysis-panel">${renderAnalysisAction(c, summary)}</div>
   `;
+
+  const bannerCont = document.querySelector("#pipeline-outcome-banner #import-continue-btn");
+  if (bannerCont) {
+    bannerCont.addEventListener("click", () => {
+      latestCompletedPipelineJob = null;
+      const b = document.getElementById("pipeline-outcome-banner");
+      if (b) b.innerHTML = "";
+    });
+  }
 
   wireEvidenceHeader(caseId);
   wireAnalysisAction(caseId);
@@ -7213,17 +7237,58 @@ function wireEvidenceHeader(caseId) {
   // this case, show it again instead of leaving the analyst guessing.
   resumePipelineIfActive(caseId).catch(() => {});
 
+  const fileInput = document.getElementById("upload-file");
+  const dropzone = document.getElementById("upload-dropzone");
+  const selectedBox = document.getElementById("upload-selected-files");
+  let selectedFiles = [];
+
+  const renderSelectedFiles = () => {
+    if (!selectedBox) return;
+    if (!selectedFiles.length) {
+      selectedBox.innerHTML = "";
+      return;
+    }
+    const items = selectedFiles
+      .map((f) => `<div class="small mono">${esc(f.name)} <span class="muted">(${esc(fmtBytes(f.size))})</span></div>`)
+      .join("");
+    selectedBox.innerHTML = `<div class="small muted">${fmtCount(selectedFiles.length)} file(s) selected:</div>${items}`;
+  };
+
+  if (fileInput) {
+    fileInput.addEventListener("change", () => {
+      selectedFiles = Array.from(fileInput.files || []);
+      renderSelectedFiles();
+    });
+  }
+  if (dropzone) {
+    dropzone.addEventListener("dragover", (ev) => {
+      ev.preventDefault();
+      dropzone.classList.add("upload-dropzone-active");
+    });
+    dropzone.addEventListener("dragleave", () => {
+      dropzone.classList.remove("upload-dropzone-active");
+    });
+    dropzone.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      dropzone.classList.remove("upload-dropzone-active");
+      const dropped = Array.from((ev.dataTransfer && ev.dataTransfer.files) || []);
+      if (dropped.length) {
+        selectedFiles = dropped;
+        renderSelectedFiles();
+      }
+    });
+  }
+
   const uploadBtn = document.getElementById("upload-btn");
   uploadBtn.addEventListener("click", async () => {
-    const fileInput = document.getElementById("upload-file");
     const errBox = document.getElementById("upload-error");
     const progress = document.getElementById("upload-progress");
     errBox.innerHTML = "";
     progress.innerHTML = "";
 
-    const file = fileInput.files[0];
-    if (!file) {
-      errBox.innerHTML = errorBox(new Error("Choose a .zip or .ad1 file first"));
+    const files = selectedFiles.length ? selectedFiles : Array.from((fileInput && fileInput.files) || []);
+    if (!files.length) {
+      errBox.innerHTML = errorBox(new Error("Choose one or more evidence files first"));
       return;
     }
 
@@ -7233,23 +7298,41 @@ function wireEvidenceHeader(caseId) {
     // bytes leaving the browser, the server hashing and identifying the
     // upload, discovery cataloging every file inside it, and the
     // selection screen being ready. See renderUploadProgress.
-    let stage = { phase: "uploading", loaded: 0, total: file.size, lengthComputable: file.size > 0 };
+    const totalBytes = files.reduce((acc, f) => acc + (f.size || 0), 0);
+    let stage = { phase: "uploading", loaded: 0, total: totalBytes, lengthComputable: totalBytes > 0, fileLabel: files.length > 1 ? `1 / ${files.length}: ${files[0].name}` : files[0].name };
     const paint = () => (progress.innerHTML = renderUploadProgress(stage));
     paint();
 
     try {
       if (document.getElementById("upload-auto-analyze")?.checked) {
-        // Automatic mode runs on the SERVER: the file is sent in
-        // resumable chunks, then a persisted pipeline job discovers,
-        // imports and analyzes it. Closing the tab, losing the network
-        // or restarting the server does not lose the work.
-        const uploadId = await uploadResumable(caseId, file, (p) => {
-          stage = { phase: "uploading", loaded: p.loaded, total: p.total, lengthComputable: true };
-          paint();
-        });
-        await runServerPipeline(caseId, progress, { upload_id: uploadId });
+        // Automatic mode runs on the SERVER: every file is sent in
+        // resumable chunks, then one persisted pipeline job discovers,
+        // imports, correlates across all evidence in this case, analyses,
+        // optionally runs pseudonymized AI narrative synthesis, and
+        // generates the forensic report bundle.
+        const uploadIds = [];
+        let bytesPrior = 0;
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          const label = files.length > 1 ? `${i + 1} / ${files.length}: ${f.name}` : f.name;
+          const uploadId = await uploadResumable(caseId, f, (p) => {
+            stage = {
+              phase: "uploading",
+              loaded: bytesPrior + p.loaded,
+              total: totalBytes || p.total,
+              lengthComputable: true,
+              fileLabel: label,
+            };
+            paint();
+          });
+          bytesPrior += f.size || 0;
+          uploadIds.push(uploadId);
+        }
+        const jobParams = uploadIds.length === 1 ? { upload_id: uploadIds[0], analyze: true } : { upload_ids: uploadIds, analyze: true };
+        await runServerPipeline(caseId, progress, jobParams);
         return;
       }
+      const file = files[0];
       const disc = await apiUpload(`/cases/${caseId}/evidence`, file, (p) => {
         if (p.uploadComplete) {
           // Every byte is on the server; it is now hashing and
@@ -7258,7 +7341,7 @@ function wireEvidenceHeader(caseId) {
           // the slowest part may just have started.
           stage = { phase: "inspecting" };
         } else {
-          stage = { phase: "uploading", loaded: p.loaded, total: p.total, lengthComputable: p.lengthComputable };
+          stage = { phase: "uploading", loaded: p.loaded, total: p.total, lengthComputable: p.lengthComputable, fileLabel: file.name };
         }
         paint();
       });
@@ -7336,6 +7419,7 @@ function renderUploadProgress(stage) {
   return `
     <div class="panel import-progress" style="background:var(--bg-panel); margin-top:var(--space-3); margin-bottom:0">
       <h3>Uploading evidence</h3>
+      ${stage.fileLabel ? `<p class="small mono muted" style="margin:4px 0">${esc(stage.fileLabel)}</p>` : ""}
       <div class="upload-stages small">${steps}</div>
       <div class="progress-track${pct < 0 ? " indeterminate" : ""}" role="progressbar"
            ${pct < 0 ? 'aria-valuetext="in progress"' : `aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"`}>
@@ -7514,23 +7598,76 @@ const PIPELINE_STAGE_LABELS = {
   discover: "Inspecting the upload and cataloging its contents",
   import: "Importing every supported file",
   analyze: "Running deterministic detection and correlation",
+  enrich: "Drafting optional pseudonymized AI narrative summary",
+  report: "Generating forensic report bundle",
 };
+
+const PIPELINE_STAGE_ORDER = [
+  { key: "discover", label: "Discover" },
+  { key: "import", label: "Import" },
+  { key: "analyze", label: "Analyze" },
+  { key: "enrich", label: "AI Summary" },
+  { key: "report", label: "Report" },
+];
 
 function pipelineJobKey(caseId) {
   return `tracefall.job.${caseId}`;
 }
 
+function safeReportPath(path, fallback) {
+  const candidate = typeof path === "string" ? path.trim() : "";
+  if (candidate.startsWith("/api/cases/")) return candidate;
+  const fb = typeof fallback === "string" ? fallback.trim() : "";
+  return fb.startsWith("/api/cases/") ? fb : "";
+}
+
+function renderPipelineAIStatus(aiStatus, aiInsightAdded) {
+  if (!aiStatus) return "";
+  const map = {
+    added: { badge: "AI summary included", cls: "ok-badge", note: "Pseudonymized AI narrative added to Appendix E of the report." },
+    no_additional_insight: { badge: "AI: no additional insight", cls: "", note: "Deterministic report generated without AI narrative." },
+    skipped_unconfigured: { badge: "AI skipped (not configured)", cls: "", note: "Deterministic report generated; no LLM provider is configured." },
+    skipped_egress: { badge: "AI skipped (egress policy)", cls: "", note: "Deterministic report generated; case egress policy blocked remote LLM access." },
+    skipped_no_findings: { badge: "AI skipped (no findings)", cls: "", note: "Deterministic report generated; no findings were produced to summarize." },
+    skipped_disabled: { badge: "AI skipped (disabled)", cls: "", note: "Deterministic report generated with AI enrichment disabled." },
+    failed_nonfatal: { badge: "AI unavailable (non-fatal)", cls: "", note: "AI synthesis failed or timed out; deterministic report was still generated." },
+  };
+  const info = map[aiStatus] || { badge: `AI: ${aiStatus}`, cls: "", note: "" };
+  const addedFlag = aiInsightAdded ? " ok-badge" : info.cls ? " " + info.cls : "";
+  return `<div class="pipeline-ai-row small">
+    <span class="badge status${addedFlag}">${esc(info.badge)}</span>
+    ${info.note ? `<span class="muted">${esc(info.note)}</span>` : ""}
+  </div>`;
+}
+
 function renderPipelinePanel(job, note) {
   const label = PIPELINE_STAGE_LABELS[job.stage] || job.stage;
   const prog = job.progress || {};
+  const stepsToShow =
+    job.stage === "enrich"
+      ? PIPELINE_STAGE_ORDER
+      : PIPELINE_STAGE_ORDER.filter((s) => s.key !== "enrich");
+  const activeIdx = stepsToShow.findIndex((s) => s.key === job.stage);
+  const stageStrip = stepsToShow
+    .map((s, i) => {
+      const state = activeIdx >= 0 && i < activeIdx ? "done" : i === activeIdx ? "active" : "pending";
+      return `<span class="upload-stage upload-stage-${state}">${state === "done" ? "&check; " : ""}${esc(s.label)}</span>`;
+    })
+    .join('<span class="upload-stage-sep" aria-hidden="true">&rsaquo;</span>');
+  const itemProgress =
+    prog.items_total && prog.items_total > 1
+      ? `<p class="small muted">Evidence package ${fmtCount(Math.min((prog.items_done || 0) + 1, prog.items_total))} of ${fmtCount(prog.items_total)}.</p>`
+      : "";
   const counts =
     prog.files_imported != null
       ? `<p class="small muted">${fmtCount(prog.files_imported || 0)} file(s) imported${prog.files_failed ? `, ${fmtCount(prog.files_failed)} failed to parse` : ""}.</p>`
       : "";
   return `<div class="panel import-progress">
     <h3>${esc(label)}</h3>
-    <p class="small muted">This runs on the server. You can close this page; progress is kept and shown again when you return.${job.attempts > 1 ? " The job was resumed after an interruption." : ""}</p>
+    <div class="upload-stages small">${stageStrip}</div>
+    <p class="small muted">This runs autonomously on the server. You can close this page; progress is kept and shown again when you return.${job.attempts > 1 ? " The job was resumed after an interruption." : ""}</p>
     <div class="progress-track indeterminate" role="progressbar" aria-valuetext="in progress"><div class="progress-fill"></div></div>
+    ${itemProgress}
     ${counts}
     ${note ? `<p class="small muted">${esc(note)}</p>` : ""}
     <button type="button" class="secondary small" id="pipeline-cancel-btn" ${job.cancel_requested ? "disabled" : ""}>${job.cancel_requested ? "Cancelling..." : "Cancel"}</button>
@@ -7539,14 +7676,35 @@ function renderPipelinePanel(job, note) {
 
 function renderPipelineOutcome(job) {
   const r = job.result || {};
-  const cont = `<div style="margin-top:12px"><button id="import-continue-btn">Continue to case dashboard</button></div>`;
+  const cont = `<div style="margin-top:12px"><button id="import-continue-btn" class="secondary">Dismiss / Refresh dashboard</button></div>`;
   if (job.status === "succeeded") {
+    const caseId = job.case_id || "";
+    const hasReport = !!(r.report_file || r.report_html_path || r.report_zip_path || r.report_pdf_path);
+    const htmlPath = safeReportPath(r.report_html_path, caseId ? `/api/cases/${caseId}/report.html` : "");
+    const zipPath = safeReportPath(r.report_zip_path, caseId ? `/api/cases/${caseId}/report.zip` : "");
+    const pdfPath = safeReportPath(r.report_pdf_path, caseId ? `/api/cases/${caseId}/report.pdf` : "");
+    const heading = hasReport ? "Analysis and forensic report complete" : "Import and analysis complete";
+    const batchCount = Array.isArray(r.collection_ids) && r.collection_ids.length > 1 ? r.collection_ids.length : 0;
     const analysis = r.analyzed
-      ? `<p class="small">Analysis completed across the case: ${fmtCount(r.findings || 0)} finding(s) and ${fmtCount(r.correlations || 0)} correlation(s). Review the timeline and findings on the case dashboard.</p>`
+      ? `<p class="small">Analysis completed across the case: ${fmtCount(r.findings || 0)} finding(s) and ${fmtCount(r.correlations || 0)} correlation(s).${batchCount ? ` All ${fmtCount(batchCount)} evidence collections were correlated together in this case.` : ""}</p>`
       : `<p class="small muted">Analysis was not requested for this job.</p>`;
+    const reportReady = hasReport
+      ? `<div class="pipeline-report-ready">
+          <div class="small"><strong>Forensic Report Ready</strong>${r.report_file ? ` &mdash; <span class="mono">${esc(r.report_file)}</span>` : ""}</div>
+          ${r.report_sha256 ? `<div class="small muted mono" style="word-break:break-all; margin-top:4px">Bundle SHA-256: ${esc(r.report_sha256)}</div>` : ""}
+          <div class="pipeline-report-actions">
+            ${htmlPath ? `<a class="btn-link primary" href="${esc(htmlPath)}" target="_blank" rel="noopener">View / Download HTML</a>` : ""}
+            ${zipPath ? `<a class="btn-link" href="${esc(zipPath)}">Download Verified ZIP Bundle</a>` : ""}
+            ${pdfPath ? `<a class="btn-link" href="${esc(pdfPath)}" target="_blank" rel="noopener">Download PDF</a>` : ""}
+          </div>
+        </div>`
+      : "";
     return `<div class="panel" style="background:var(--bg-panel); margin-top:12px; margin-bottom:0">
-      <h3>Import and analysis complete</h3>
+      <h3>${heading}</h3>
       ${analysis}
+      ${renderPipelineAIStatus(r.ai_status, !!r.ai_insight_added)}
+      ${reportReady}
+      ${batchCount ? uploadStep(`${fmtCount(batchCount)} evidence collection(s) discovered`, true) : ""}
       ${uploadStep(`${fmtCount(r.files_imported || 0)} file(s) imported`, true)}
       ${r.files_skipped ? uploadStep(`${fmtCount(r.files_skipped)} file(s) skipped`, true) : ""}
       ${r.files_failed ? `<p class="small" style="color:var(--high)">${fmtCount(r.files_failed)} supported file(s) failed to parse -- not the same as unsupported evidence. Per-file reasons are in the Evidence tab.</p>` : ""}
@@ -7612,6 +7770,16 @@ async function runServerPipeline(caseId, container, params, existingJob) {
   container.innerHTML = renderPipelineOutcome(job);
   const cont = container.querySelector("#import-continue-btn");
   if (cont) cont.addEventListener("click", () => window.location.reload());
+  if (job.status === "succeeded") {
+    latestCompletedPipelineJob = { caseId, job };
+    if (typeof renderCaseDetail === "function") {
+      try {
+        await renderCaseDetail(caseId, "overview");
+      } catch (_) {
+        /* keep the rendered outcome visible if dashboard refresh transiently fails */
+      }
+    }
+  }
   return job;
 }
 
@@ -8727,8 +8895,14 @@ function renderAnalysisAction(c, summary) {
     return `<p class="empty">Add evidence above, then run analysis.</p>`;
   }
   if (c.status === "analyzed") {
+    const cid = encodeURIComponent(c.id || "");
     return `
       <p class="muted small">Analysis reflects all ${summary.collections} collection(s) currently in this case. Adding or removing evidence will mark this stale.</p>
+      <div class="pipeline-report-actions" style="margin-bottom:10px">
+        <a class="btn-link primary" href="/api/cases/${cid}/report.html" target="_blank" rel="noopener">View / Download HTML</a>
+        <a class="btn-link" href="/api/cases/${cid}/report.zip">Download Verified ZIP Bundle</a>
+        <a class="btn-link" href="/api/cases/${cid}/report.pdf" target="_blank" rel="noopener">Download PDF</a>
+      </div>
       <button id="analyze-btn" class="secondary">Re-run analysis</button>
       <div id="analyze-error"></div>`;
   }

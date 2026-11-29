@@ -3017,3 +3017,61 @@ details > summary { cursor: pointer; }
   background: rgba(var(--w),0.05); color: var(--text); border: 1px solid var(--border); box-shadow: none;
 }
 :root[data-theme] button.theme-toggle:hover { background: rgba(var(--w),0.12); color: var(--text); filter: none; }
+
+/* Multi-evidence dropzone and autonomous report-ready card */
+.upload-dropzone {
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  background: var(--bg-panel-2);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.upload-dropzone.upload-dropzone-active {
+  border-color: var(--accent, #6366f1);
+  background: rgba(99, 102, 241, 0.08);
+}
+.upload-file-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pipeline-report-ready {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--ok);
+  border-radius: 8px;
+  background: var(--bg-panel-2);
+}
+.pipeline-report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.pipeline-report-actions a.btn-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text);
+}
+.pipeline-report-actions a.btn-link.primary {
+  background: var(--accent, #4f46e5);
+  border-color: transparent;
+  color: #ffffff;
+}
+.pipeline-ai-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
