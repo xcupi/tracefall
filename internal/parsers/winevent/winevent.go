@@ -258,6 +258,12 @@ func Normalize(ev *model.Event, in Input) bool {
 		ev.NetworkSource = firstNonEmpty(payload["IpAddress"], in.RemoteHost)
 		ev.Extra["auth_package"] = "Kerberos"
 		ev.Extra["ticket_encryption_type"] = payload["TicketEncryptionType"]
+		setExtra(ev, "pre_auth_type", payload["PreAuthType"])
+		setExtra(ev, "status", payload["Status"])
+		setExtra(ev, "ticket_options", payload["TicketOptions"])
+		setExtra(ev, "service_name", payload["ServiceName"])
+		setExtra(ev, "target_domain", payload["TargetDomainName"])
+		setExtra(ev, "source_port", payload["IpPort"])
 		return true
 
 	case channel == "security" && eventID == "4769":

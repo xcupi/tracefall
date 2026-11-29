@@ -475,6 +475,7 @@ func correlationSearchSnippet(c model.Correlation, folded string) string {
 var searchEventExtraPriorityKeys = []string{
 	"url", "page_title", "original_path", "original_name", "target_path",
 	"file_name", "application", "executable_name", "content_type",
+	"content_preview", "payload_text", "primary_id", "search_term",
 	"command", "script_block", "decoded_command", "value_data", "query_name",
 }
 

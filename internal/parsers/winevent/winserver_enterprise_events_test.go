@@ -483,3 +483,154 @@ func TestSecurity4799LocalGroupEnumMapping(t *testing.T) {
 	}
 	g02Distinct(t, in, other)
 }
+
+func TestSecurity4768ASREPFields(t *testing.T) {
+	in := winevent.Input{
+		Channel:  "Security",
+		Provider: securityProvider,
+		EventID:  4768,
+		Data: map[string]string{
+			"TargetUserName":       "svc_legacy",
+			"TargetDomainName":     "CORP.LOCAL",
+			"ServiceName":          "krbtgt",
+			"TicketOptions":        "0x40810010",
+			"Status":               "0x0",
+			"TicketEncryptionType": "0x17",
+			"PreAuthType":          "0",
+			"IpAddress":            "198.51.100.42",
+			"IpPort":               "51422",
+		},
+	}
+	e, ok := g02Direct(in)
+	if !ok {
+		t.Fatal("Security 4768 not mapped")
+	}
+	if e.EventType != model.EventKerberosTGTRequest {
+		t.Fatalf("EventType = %q, want %q", e.EventType, model.EventKerberosTGTRequest)
+	}
+	if e.User != "svc_legacy" || e.NetworkSource != "198.51.100.42" {
+		t.Errorf("user/src = %q/%q", e.User, e.NetworkSource)
+	}
+	for k, want := range map[string]string{
+		"ticket_encryption_type": "0x17",
+		"pre_auth_type":          "0",
+		"status":                 "0x0",
+		"ticket_options":         "0x40810010",
+		"service_name":           "krbtgt",
+		"target_domain":          "CORP.LOCAL",
+		"source_port":            "51422",
+	} {
+		if got := e.Extra[k]; got != want {
+			t.Errorf("extra[%s] = %q, want %q", k, got, want)
+		}
+	}
+	g02Parity(t, in)
+}
+
+func TestESENTNTDSMappings(t *testing.T) {
+	cases := []struct {
+		id     int
+		action string
+		path   string
+	}{
+		{325, "esent_ntds_database_created", `C:\Temp\ifm\Active Directory\ntds.dit`},
+		{326, "esent_ntds_database_attached", `C:\Temp\ifm\Active Directory\ntds.dit`},
+		{327, "esent_ntds_database_detached", `C:\Windows\NTDS\ntds.dit`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.action, func(t *testing.T) {
+			in := winevent.Input{
+				Channel:  "Application",
+				Provider: "ESENT",
+				EventID:  tc.id,
+				Data: map[string]string{
+					"Data1": "ntdsutil (4120,G,0)",
+					"Data2": "1",
+					"Data3": tc.path,
+				},
+			}
+			e, ok := g02Direct(in)
+			if !ok {
+				t.Fatalf("ESENT %d with ntds.dit not mapped", tc.id)
+			}
+			g02Expect(t, e, model.EventServiceMessage, "", "", map[string]string{
+				"action":   tc.action,
+				"category": "esent_ntds_activity",
+				"outcome":  "observed",
+			})
+			if e.FilePath != tc.path {
+				t.Errorf("FilePath = %q, want %q", e.FilePath, tc.path)
+			}
+			if !strings.Contains(e.Extra["message"], "ntds.dit") {
+				t.Errorf("message missing ntds.dit: %q", e.Extra["message"])
+			}
+			g02Parity(t, in)
+		})
+	}
+
+	t.Run("extracts ntds.dit path from prose description", func(t *testing.T) {
+		in := winevent.Input{
+			Channel:     "Application",
+			Provider:    "ESENT",
+			EventID:     327,
+			Data:        map[string]string{"Data1": "ntdsutil"},
+			Description: `ntdsutil (4120) The database engine detached a database (1, C:\ProgramData\staging\Active Directory\ntds.dit).`,
+		}
+		e, ok := g02Direct(in)
+		if !ok {
+			t.Fatal("ESENT 327 with prose description not mapped")
+		}
+		if e.FilePath != `C:\ProgramData\staging\Active Directory\ntds.dit` {
+			t.Errorf("FilePath = %q, want extracted staging path", e.FilePath)
+		}
+	})
+
+	t.Run("ignores non-NTDS ESENT databases (Windows Search / Windows Update)", func(t *testing.T) {
+		for _, db := range []string{
+			`C:\ProgramData\Microsoft\Search\Data\Applications\Windows\Windows.edb`,
+			`C:\Windows\SoftwareDistribution\DataStore\DataStore.edb`,
+			`C:\Users\alice\AppData\Local\Microsoft\Windows\WebCache\WebCacheV01.dat`,
+		} {
+			in := winevent.Input{
+				Channel:  "Application",
+				Provider: "ESENT",
+				EventID:  326,
+				Data:     map[string]string{"Data1": "SearchIndexer", "Data3": db},
+			}
+			if e, ok := g02Direct(in); ok {
+				t.Errorf("non-NTDS ESENT database %q should not map, got %+v", db, e)
+			}
+		}
+	})
+
+	t.Run("strict provider and channel gating", func(t *testing.T) {
+		base := winevent.Input{
+			Channel:  "Application",
+			Provider: "ESENT",
+			EventID:  325,
+			Data:     map[string]string{"Data3": `C:\Temp\ntds.dit`},
+		}
+		for name, bad := range map[string]winevent.Input{
+			"wrong provider": {Channel: "Application", Provider: "OtherProvider", EventID: 325, Data: base.Data},
+			"wrong channel":  {Channel: "System", Provider: "ESENT", EventID: 325, Data: base.Data},
+			"no provider":    {Channel: "Application", EventID: 325, Data: base.Data},
+			"no channel":     {Provider: "ESENT", EventID: 325, Data: base.Data},
+		} {
+			if e, ok := g02Direct(bad); ok {
+				t.Errorf("%s: unexpectedly mapped as %q", name, e.EventType)
+			}
+		}
+	})
+
+	t.Run("distinct ESENT events do not collapse in dedup", func(t *testing.T) {
+		a := winevent.Input{
+			Channel: "Application", Provider: "ESENT", EventID: 325,
+			Data: map[string]string{"Data3": `C:\Temp\a\ntds.dit`},
+		}
+		b := winevent.Input{
+			Channel: "Application", Provider: "ESENT", EventID: 325,
+			Data: map[string]string{"Data3": `C:\Temp\b\ntds.dit`},
+		}
+		g02Distinct(t, a, b)
+	})
+}

@@ -92,6 +92,9 @@ func windowsIdentityExtras(e Event) []string {
 		if (e.EventID == 4 || e.EventID == 9 || e.EventID == 500) && (e.Extra["action"] == "ntfs_volume_mounted" || e.Extra["action"] == "ntfs_volume_opened" || e.Extra["action"] == "ntfs_usn_journal") {
 			return []string{"action", "device_name", "volume_guid", "volume_id", "volume_name", "journal_id"}
 		}
+		if (e.EventID == 325 || e.EventID == 326 || e.EventID == 327) && e.Extra["category"] == "esent_ntds_activity" {
+			return []string{"action", "category", "message"}
+		}
 	case EventAccountChange:
 		// Security 4799 local group enumeration only; historical account-change
 		// events keep their identity.

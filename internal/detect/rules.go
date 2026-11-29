@@ -191,28 +191,235 @@ func (r newRegistryRunKey) Inputs() model.EventFilter {
 }
 
 func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
-	var findings []model.Finding
+	type key struct{ caseID, host, valueName, valueData string }
+	groups := map[key][]model.Event{}
 	for _, e := range byType(events, model.EventRegistryRunKey) {
-		suspicious, dataOnly := runKeyTargetSuspicious(e.FilePath)
+		valName := strings.TrimSpace(e.Extra["value_name"])
+		valData := strings.TrimSpace(firstNonEmptyStr(e.Extra["value_data"], e.FilePath))
+		if isBenignOneDriveCleanupRunKey(valData) || isBenignTeamsAutoStartRunKey(valData) {
+			continue
+		}
+		h := strings.ToLower(strings.TrimSpace(e.Host))
+		if h == "" {
+			h = "\x00" + e.CollectionID
+		}
+		k := key{
+			caseID:    e.CaseID,
+			host:      h,
+			valueName: strings.ToLower(valName),
+			valueData: strings.ToLower(valData),
+		}
+		groups[k] = append(groups[k], e)
+	}
+
+	keys := make([]key, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.caseID != b.caseID {
+			return a.caseID < b.caseID
+		}
+		if a.host != b.host {
+			return a.host < b.host
+		}
+		if a.valueName != b.valueName {
+			return a.valueName < b.valueName
+		}
+		return a.valueData < b.valueData
+	})
+
+	var findings []model.Finding
+	for _, k := range keys {
+		evs := groups[k]
+		sort.SliceStable(evs, func(i, j int) bool {
+			if !evs[i].Timestamp.Equal(evs[j].Timestamp) {
+				return evs[i].Timestamp.Before(evs[j].Timestamp)
+			}
+			return evs[i].ID < evs[j].ID
+		})
+		first := evs[0]
+		last := evs[len(evs)-1]
+		target := firstNonEmptyStr(first.FilePath, first.Extra["value_data"])
+		suspicious, dataOnly := runKeyTargetSuspicious(target)
 		severity, confidence := model.SeverityLow, model.ConfidenceLow
 		if suspicious {
 			severity, confidence = model.SeverityHigh, model.ConfidenceMedium
 		}
-		title := fmt.Sprintf("Registry Run Key persistence: %s", orDash(e.Extra["value_name"]))
-		desc := fmt.Sprintf(
-			"A Run key entry %q pointing to %q was observed under %s on host %s at %s. A single Run key "+
-				"is a weak indicator on its own -- this is reported as an observed persistence mechanism, "+
-				"not a malware verdict; see correlated findings for corroborating execution evidence.",
-			orDash(e.Extra["value_name"]), orDash(e.FilePath), e.RegistryPath, e.Host, fmtTime(e.Timestamp))
+		title := fmt.Sprintf("Registry Run Key persistence: %s", orDash(first.Extra["value_name"]))
+		if len(evs) > 1 {
+			title += fmt.Sprintf(" (%d observations)", len(evs))
+		}
+		var desc string
+		if len(evs) == 1 {
+			desc = fmt.Sprintf(
+				"A Run key entry %q pointing to %q was observed under %s on host %s at %s. A single Run key "+
+					"is a weak indicator on its own -- this is reported as an observed persistence mechanism, "+
+					"not a malware verdict; see correlated findings for corroborating execution evidence.",
+				orDash(first.Extra["value_name"]), orDash(target), first.RegistryPath, first.Host, fmtTime(first.Timestamp))
+		} else {
+			desc = fmt.Sprintf(
+				"A Run key entry %q pointing to %q was observed %d time(s) under %s on host %s (first seen %s, last seen %s). "+
+					"A Run key is a weak indicator on its own -- this is reported as an observed persistence mechanism, "+
+					"not a malware verdict; see correlated findings for corroborating execution evidence.",
+				orDash(first.Extra["value_name"]), orDash(target), len(evs), first.RegistryPath, first.Host, fmtTime(first.Timestamp), fmtTime(last.Timestamp))
+		}
 		if suspicious {
 			desc += " The target runs code from a user-writable/non-standard directory, which raises confidence."
 		} else if dataOnly {
 			desc += " Its arguments name user-writable data files (not code); that alone does not raise confidence."
 		}
-		findings = append(findings, newFinding(e.CaseID, r.ID(), title, severity, confidence, desc,
-			[]string{"T1547.001"}, []model.Event{e}))
+		findings = append(findings, newFinding(first.CaseID, r.ID(), title, severity, confidence, desc,
+			[]string{"T1547.001"}, capEvents(evs)))
 	}
 	return findings
+}
+
+// isBenignOneDriveCleanupRunKey matches Microsoft OneDrive's stock Run/RunOnce
+// self-cleanup commands that delete a cached OneDrive updater/setup binary
+// strictly under \Microsoft\OneDrive\ with no shell chaining or traversal.
+func isBenignOneDriveCleanupRunKey(valueData string) bool {
+	s := strings.TrimSpace(valueData)
+	if s == "" || strings.ContainsAny(s, ";&|`<>^\r\n") || strings.Contains(s, "..") {
+		return false
+	}
+	prog, rest := splitRunTarget(s)
+	progNorm := strings.ToLower(strings.ReplaceAll(strings.Trim(prog, `"`), `\`, "/"))
+	switch progNorm {
+	case "cmd", "cmd.exe", "%comspec%", "c:/windows/system32/cmd.exe", "%systemroot%/system32/cmd.exe", "%windir%/system32/cmd.exe":
+	default:
+		return false
+	}
+	if rest == "" {
+		return false
+	}
+
+	// Tokenize flags before the single target file path, preserving quoted path.
+	tokens, ok := splitSimpleWindowsTokens(rest)
+	if !ok || len(tokens) < 3 {
+		return false
+	}
+	idx := 0
+	sawC := false
+	for idx < len(tokens) {
+		t := strings.ToLower(tokens[idx])
+		if t == "/c" {
+			sawC = true
+			idx++
+			continue
+		}
+		if t == "/q" {
+			idx++
+			continue
+		}
+		break
+	}
+	if !sawC || idx >= len(tokens) {
+		return false
+	}
+	if cmd := strings.ToLower(tokens[idx]); cmd != "del" && cmd != "erase" {
+		return false
+	}
+	idx++
+	for idx < len(tokens) {
+		t := strings.ToLower(tokens[idx])
+		if t == "/f" || t == "/q" {
+			idx++
+			continue
+		}
+		break
+	}
+	// Strictly ONE target path argument left, with no wildcards or traversal.
+	if idx != len(tokens)-1 {
+		return false
+	}
+	target := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(tokens[idx]), `\`, "/"))
+	if strings.ContainsAny(target, "*?") || strings.Contains(target, "..") {
+		return false
+	}
+	hasAllowedSuffix := strings.HasSuffix(target, "/microsoft/onedrive/standaloneupdater/onedrivestandaloneupdater.exe") ||
+		strings.HasSuffix(target, "/microsoft/onedrive/update/onedrivesetup.exe")
+	if !hasAllowedSuffix {
+		return false
+	}
+	return strings.HasPrefix(target, "%localappdata%/") ||
+		hasUsersLocalAppDataPrefix(target)
+}
+
+// isBenignTeamsAutoStartRunKey matches Microsoft Teams' stock Squirrel auto-start
+// Run key (`...\AppData\Local\Microsoft\Teams\Update.exe --processStart ...`)
+// strictly requiring no shell chaining, traversal, or secondary executables.
+func isBenignTeamsAutoStartRunKey(valueData string) bool {
+	s := strings.TrimSpace(valueData)
+	if s == "" || strings.ContainsAny(s, ";&|`<>^\r\n") || strings.Contains(s, "..") {
+		return false
+	}
+	prog, args := splitRunTarget(s)
+	progNorm := strings.ToLower(strings.ReplaceAll(strings.Trim(prog, `"`), `\`, "/"))
+	if !strings.HasSuffix(progNorm, "/microsoft/teams/update.exe") {
+		return false
+	}
+	if !strings.HasPrefix(progNorm, "%localappdata%/") && !hasUsersLocalAppDataPrefix(progNorm) {
+		return false
+	}
+	argsTrim := strings.TrimSpace(args)
+	argsLower := strings.ToLower(argsTrim)
+	if !strings.HasPrefix(argsLower, "--processstart") {
+		return false
+	}
+	// Reject URLs, drive paths, UNC paths, or scripting interpreters in args.
+	if strings.Contains(argsLower, "http://") || strings.Contains(argsLower, "https://") ||
+		strings.Contains(argsLower, `\`) || strings.Contains(argsLower, ":") ||
+		len(indicatorsIn(argsTrim)) > 0 {
+		return false
+	}
+	return true
+}
+
+func hasUsersLocalAppDataPrefix(normLowerPath string) bool {
+	rest := normLowerPath
+	if len(rest) >= 3 && rest[0] >= 'a' && rest[0] <= 'z' && rest[1] == ':' && rest[2] == '/' {
+		rest = rest[3:]
+	} else {
+		rest = strings.TrimPrefix(rest, "/")
+	}
+	if !strings.HasPrefix(rest, "users/") {
+		return false
+	}
+	afterUsers := rest[len("users/"):]
+	slash := strings.IndexByte(afterUsers, '/')
+	if slash <= 0 {
+		return false
+	}
+	return strings.HasPrefix(afterUsers[slash+1:], "appdata/local/")
+}
+
+func splitSimpleWindowsTokens(s string) ([]string, bool) {
+	var out []string
+	var cur strings.Builder
+	inQuote := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '"':
+			inQuote = !inQuote
+		case (c == ' ' || c == '\t') && !inQuote:
+			if cur.Len() > 0 {
+				out = append(out, cur.String())
+				cur.Reset()
+			}
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	if inQuote {
+		return nil, false
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out, true
 }
 
 // ---------- Rule 4: New Scheduled Task persistence ----------
@@ -679,6 +886,9 @@ func (r suspiciousParentChildLineage) Evaluate(events []model.Event) []model.Fin
 			// host from a non-standard path or invoking a script
 			// interpreter is unusual -- legitimate services run signed
 			// binaries from Program Files/System32.
+			if isVerifiedDefenderPlatformChild(e, true) {
+				continue
+			}
 			if !(procclass.HasSuspiciousPath(e.ProcessPath) || procclass.IsScriptHost(e.ProcessName) || procclass.IsPowerShell(e.ProcessName)) {
 				continue
 			}
@@ -703,6 +913,9 @@ func (r suspiciousParentChildLineage) Evaluate(events []model.Event) []model.Fin
 			// scheduled tasks). Parent name alone is not an anomaly, nor is
 			// absence of a path evidence of an unusual installation path.
 			if e.ProcessName == "" || !corroborated(e) {
+				continue
+			}
+			if isVerifiedDefenderPlatformChild(e, false) || isVerifiedOneDriveFileCoAuth(e) {
 				continue
 			}
 			reason = "svchost.exe child with corroborating user-writable path or suspicious command indicators; lineage alone was not used"
@@ -747,7 +960,8 @@ func (r servicePersistence) Inputs() model.EventFilter {
 func (r servicePersistence) Evaluate(events []model.Event) []model.Finding {
 	var findings []model.Finding
 	for _, e := range byType(events, model.EventServiceInstall) {
-		if isBenignDefenderMpKslDriverService(e.Extra["service_name"], e.FilePath) {
+		if isBenignDefenderMpKslDriverService(e.Extra["service_name"], e.FilePath) ||
+			isVerifiedDefenderPlatformServiceInstall(e.FilePath) {
 			continue
 		}
 		suspicious := procclass.HasSuspiciousPath(e.FilePath) || procclass.IsScriptHost(e.ProcessName) || procclass.IsPowerShell(e.ProcessName)
@@ -854,6 +1068,11 @@ func (r registryPersistenceExtended) Evaluate(events []model.Event) []model.Find
 		if e.Extra["persistence_lead"] == "false" {
 			continue
 		}
+		// Routine Windows per-user session service clones (<BaseSvc>_<4-to-8-hex>)
+		// pointing strictly at stock svchost.exe -k <group> with no shell chaining.
+		if isRoutinePerUserSessionService(e) {
+			continue
+		}
 		mechanism, techniques := persistenceMechanism(e)
 		if isRegistrySnapshot(e) {
 			findings = append(findings, registrySnapshotFinding(r.ID(), e, mechanism, techniques))
@@ -897,23 +1116,108 @@ func (r explicitCredentialUse) Inputs() model.EventFilter {
 }
 
 func (r explicitCredentialUse) Evaluate(events []model.Event) []model.Finding {
-	var findings []model.Finding
+	// One finding per (case, host, subject_user, target_user). Windows
+	// regularly emits dozens or hundreds of identical 4648 records for
+	// scheduled tasks, WinRM, and interactive credential refreshes; grouping
+	// keeps the observation visible with true counts and first/last timestamps
+	// without flooding triage.
+	type key struct{ caseID, host, subject, target string }
+	groups := map[key][]model.Event{}
 	for _, e := range byType(events, model.EventLogonExplicitCreds) {
-		// A single explicit-credential logon (runas, a mapped drive with
-		// alternate creds, a scheduled task's "run as" account, etc.) is
-		// routine administrative activity on its own -- reported as a
-		// low-confidence observation; escalation requires corroboration
-		// from another finding or correlation (see
-		// internal/correlate/credential_chain.go's credential-abuse
-		// chain), never asserted here alone.
-		title := fmt.Sprintf("Explicit credential logon: %s -> %s", orDash(e.User), orDash(e.Extra["target_user_name"]))
-		desc := fmt.Sprintf(
-			"Process %q on host %s used explicit credentials for user %q to access %q at %s. This is routine for "+
-				"RunAs, scheduled tasks, and mapped drives with alternate credentials -- reported as an observation, "+
-				"not a credential-theft verdict.",
-			orDash(e.ProcessPath), e.Host, orDash(e.Extra["target_user_name"]), orDash(e.Extra["target_server_name"]), fmtTime(e.Timestamp))
-		findings = append(findings, newFinding(e.CaseID, r.ID(), title, model.SeverityLow, model.ConfidenceLow,
-			desc, []string{"T1078"}, []model.Event{e}))
+		h := strings.ToLower(strings.TrimSpace(e.Host))
+		if h == "" {
+			h = "\x00" + e.CollectionID
+		}
+		k := key{
+			caseID:  e.CaseID,
+			host:    h,
+			subject: strings.ToLower(strings.TrimSpace(e.User)),
+			target:  strings.ToLower(strings.TrimSpace(e.Extra["target_user_name"])),
+		}
+		groups[k] = append(groups[k], e)
+	}
+
+	keys := make([]key, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.caseID != b.caseID {
+			return a.caseID < b.caseID
+		}
+		if a.host != b.host {
+			return a.host < b.host
+		}
+		if a.subject != b.subject {
+			return a.subject < b.subject
+		}
+		return a.target < b.target
+	})
+
+	var findings []model.Finding
+	for _, k := range keys {
+		evs := groups[k]
+		sort.SliceStable(evs, func(i, j int) bool {
+			if !evs[i].Timestamp.Equal(evs[j].Timestamp) {
+				return evs[i].Timestamp.Before(evs[j].Timestamp)
+			}
+			return evs[i].ID < evs[j].ID
+		})
+		first := evs[0]
+		last := evs[len(evs)-1]
+
+		serversSet := map[string]bool{}
+		procsSet := map[string]bool{}
+		for _, e := range evs {
+			if s := strings.TrimSpace(e.Extra["target_server_name"]); s != "" {
+				serversSet[s] = true
+			}
+			if p := strings.TrimSpace(e.ProcessPath); p != "" {
+				procsSet[p] = true
+			}
+		}
+		servers := sortedKeys(serversSet)
+		if len(servers) > 5 {
+			servers = append(servers[:5], fmt.Sprintf("(+%d more)", len(servers)-5))
+		}
+		procs := sortedKeys(procsSet)
+		if len(procs) > 5 {
+			procs = append(procs[:5], fmt.Sprintf("(+%d more)", len(procs)-5))
+		}
+
+		title := fmt.Sprintf("Explicit credential logon: %s -> %s", orDash(first.User), orDash(first.Extra["target_user_name"]))
+		if len(evs) > 1 {
+			title += fmt.Sprintf(" (%d events)", len(evs))
+		}
+		var desc string
+		if len(evs) == 1 {
+			desc = fmt.Sprintf(
+				"Process %q on host %s used explicit credentials for user %q to access %q at %s. This is routine for "+
+					"RunAs, scheduled tasks, and mapped drives with alternate credentials -- reported as an observation, "+
+					"not a credential-theft verdict.",
+				orDash(first.ProcessPath), first.Host, orDash(first.Extra["target_user_name"]), orDash(first.Extra["target_server_name"]), fmtTime(first.Timestamp))
+		} else {
+			procText := orDash(first.ProcessPath)
+			if len(procs) > 0 {
+				procText = strings.Join(procs, ", ")
+			}
+			srvText := orDash(first.Extra["target_server_name"])
+			if len(servers) > 0 {
+				srvText = strings.Join(servers, ", ")
+			}
+			desc = fmt.Sprintf(
+				"Explicit credentials were used %d time(s) on host %s (%s -> %s, first seen %s, last seen %s; process(es): %s; target server(s): %s). "+
+					"This is routine for RunAs, scheduled tasks, and mapped drives with alternate credentials -- reported as an observation, "+
+					"not a credential-theft verdict.",
+				len(evs), orDash(first.Host), orDash(first.User), orDash(first.Extra["target_user_name"]),
+				fmtTime(first.Timestamp), fmtTime(last.Timestamp), procText, srvText)
+			if len(evs) > supportingCap {
+				desc += fmt.Sprintf(" Only the first and last %d events are cited here; all %d are in the timeline under event ID 4648.", supportingCap/2, len(evs))
+			}
+		}
+		findings = append(findings, newFinding(first.CaseID, r.ID(), title, model.SeverityLow, model.ConfidenceLow,
+			desc, []string{"T1078"}, capEvents(evs)))
 	}
 	return findings
 }
@@ -1039,6 +1343,9 @@ func (r networkAfterExecution) Evaluate(events []model.Event) []model.Finding {
 		if ex.ArtifactType == model.ArtifactMemoryAnalysis {
 			continue
 		}
+		if isBenignOneDriveSyncBinary(ex) || isVerifiedDefenderPlatformChild(ex, true) {
+			continue
+		}
 		// Gated on process behavior (a scripting interpreter/LOLBin, or a
 		// process from a suspicious path), never on the network
 		// destination or port -- see this phase's explicit "do not use
@@ -1155,4 +1462,229 @@ func isDefaultWinlogonValue(registryPath, data string) bool {
 		return v == "systempropertiesperformance.exe /pagefile"
 	}
 	return false
+}
+
+// isVerifiedDefenderPlatformChild recognizes stock Microsoft Defender Platform
+// service binaries under \ProgramData\Microsoft\Windows Defender\Platform\<ver>\
+// with no path traversal or suspicious command-line indicators.
+func isVerifiedDefenderPlatformChild(e model.Event, includeMpCmdRun bool) bool {
+	proc := strings.ToLower(strings.TrimSpace(e.ProcessName))
+	switch proc {
+	case "msmpeng.exe", "mpdefendercoreservice.exe", "nissrv.exe":
+	case "mpcmdrun.exe":
+		if !includeMpCmdRun {
+			return false
+		}
+	default:
+		return false
+	}
+	rawPath := strings.TrimSpace(e.ProcessPath)
+	if rawPath == "" {
+		return false
+	}
+	if len(rawPath) >= 2 && rawPath[0] == '"' && rawPath[len(rawPath)-1] == '"' {
+		rawPath = rawPath[1 : len(rawPath)-1]
+	}
+	if strings.ContainsAny(rawPath, "\"';&|`<>^\r\n") {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(rawPath, `\`, "/"))
+	if strings.Contains(norm, "..") || !strings.HasSuffix(norm, "/"+proc) {
+		return false
+	}
+	rest := norm
+	switch {
+	case strings.HasPrefix(rest, "/??/"):
+		rest = rest[4:]
+	case strings.HasPrefix(rest, "//?/"):
+		rest = rest[4:]
+	}
+	switch {
+	case strings.HasPrefix(rest, "%programdata%/"):
+		rest = "programdata/" + rest[len("%programdata%/"):]
+	case len(rest) >= 3 && rest[0] >= 'a' && rest[0] <= 'z' && rest[1] == ':' && rest[2] == '/':
+		rest = rest[3:]
+	default:
+		rest = strings.TrimPrefix(rest, "/")
+	}
+	if !strings.HasPrefix(rest, "programdata/microsoft/windows defender/platform/") {
+		return false
+	}
+	// Never suppress when command line has suspicious indicators, -DownloadFile,
+	// shell chaining, or strong user-writable paths.
+	cmd := strings.TrimSpace(e.CommandLine)
+	if cmd != "" {
+		cmdLower := strings.ToLower(cmd)
+		if len(indicatorsIn(cmd)) > 0 || strongUserWritablePath(cmd) ||
+			strings.Contains(cmdLower, "-downloadfile") || strings.Contains(cmdLower, "removedefinitions") ||
+			strings.ContainsAny(cmd, ";&|`<>^\r\n") || strings.Contains(cmd, "..") {
+			return false
+		}
+	}
+	return true
+}
+
+// isVerifiedDefenderPlatformServiceInstall recognizes stock Microsoft Defender
+// Platform service registrations (such as Microsoft Defender Core Service /
+// WinDefend / WdNisSvc) whose ImagePath is strictly one of the four Defender
+// Platform executables under \ProgramData\Microsoft\Windows Defender\Platform\
+// with no extra arguments, path traversal, or shell chaining.
+func isVerifiedDefenderPlatformServiceInstall(imagePath string) bool {
+	raw := strings.TrimSpace(imagePath)
+	if raw == "" {
+		return false
+	}
+	if strings.ContainsAny(raw, ";&|`<>^\r\n") {
+		return false
+	}
+	exe, args := splitRunTarget(raw)
+	if args != "" {
+		return false
+	}
+	if strings.ContainsAny(exe, "\"'") {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(exe, `\`, "/"))
+	if strings.Contains(norm, "..") {
+		return false
+	}
+	proc := ""
+	for _, candidate := range []string{"msmpeng.exe", "mpdefendercoreservice.exe", "nissrv.exe", "mpcmdrun.exe"} {
+		if strings.HasSuffix(norm, "/"+candidate) {
+			proc = candidate
+			break
+		}
+	}
+	if proc == "" {
+		return false
+	}
+	rest := norm
+	switch {
+	case strings.HasPrefix(rest, "/??/"):
+		rest = rest[4:]
+	case strings.HasPrefix(rest, "//?/"):
+		rest = rest[4:]
+	}
+	switch {
+	case strings.HasPrefix(rest, "%programdata%/"):
+		rest = "programdata/" + rest[len("%programdata%/"):]
+	case len(rest) >= 3 && rest[0] >= 'a' && rest[0] <= 'z' && rest[1] == ':' && rest[2] == '/':
+		rest = rest[3:]
+	default:
+		rest = strings.TrimPrefix(rest, "/")
+	}
+	return strings.HasPrefix(rest, "programdata/microsoft/windows defender/platform/")
+}
+
+// isVerifiedOneDriveFileCoAuth recognizes Microsoft OneDrive's FileCoAuth.exe
+// COM co-authoring helper launched by svchost.exe from
+// \Users\<user>\AppData\Local\Microsoft\OneDrive\... with no suspicious args.
+func isVerifiedOneDriveFileCoAuth(e model.Event) bool {
+	if strings.ToLower(strings.TrimSpace(e.ProcessName)) != "filecoauth.exe" {
+		return false
+	}
+	if !isVerifiedOneDriveBinaryPath(e.ProcessPath, "filecoauth.exe") {
+		return false
+	}
+	cmd := strings.TrimSpace(e.CommandLine)
+	if cmd == "" {
+		return true
+	}
+	if len(indicatorsIn(cmd)) > 0 || strings.ContainsAny(cmd, ";&|`<>^\r\n") || strings.Contains(cmd, "..") {
+		return false
+	}
+	_, args := splitRunTarget(cmd)
+	if args != "" && strongUserWritablePath(args) {
+		return false
+	}
+	return true
+}
+
+// isBenignOneDriveSyncBinary recognizes stock Microsoft OneDrive / SharePoint
+// sync binaries running from \AppData\Local\Microsoft\OneDrive\ so routine
+// sync traffic does not trigger network-after-execution false positives.
+func isBenignOneDriveSyncBinary(e model.Event) bool {
+	proc := strings.ToLower(strings.TrimSpace(e.ProcessName))
+	switch proc {
+	case "microsoft.sharepoint.exe", "onedrive.exe", "onedrivestandaloneupdater.exe":
+	default:
+		return false
+	}
+	if !isVerifiedOneDriveBinaryPath(e.ProcessPath, proc) {
+		return false
+	}
+	cmd := strings.TrimSpace(e.CommandLine)
+	if cmd != "" && (len(indicatorsIn(cmd)) > 0 || strings.ContainsAny(cmd, ";&|`<>^\r\n") || strings.Contains(cmd, "..")) {
+		return false
+	}
+	return true
+}
+
+func isVerifiedOneDriveBinaryPath(rawPath, expectedBase string) bool {
+	raw := strings.TrimSpace(rawPath)
+	if raw == "" {
+		return false
+	}
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		raw = raw[1 : len(raw)-1]
+	}
+	if strings.ContainsAny(raw, "\"';&|`<>^\r\n") {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(raw, `\`, "/"))
+	if strings.Contains(norm, "..") || !strings.HasSuffix(norm, "/"+expectedBase) {
+		return false
+	}
+	rest := norm
+	switch {
+	case strings.HasPrefix(rest, "%localappdata%/"):
+		rest = rest[len("%localappdata%/"):]
+	default:
+		if !hasUsersLocalAppDataPrefix(rest) {
+			return false
+		}
+		idx := strings.Index(rest, "appdata/local/")
+		rest = rest[idx+len("appdata/local/"):]
+	}
+	return strings.HasPrefix(rest, "microsoft/onedrive/")
+}
+
+var perUserSessionServiceNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{1,40}_[0-9a-fA-F]{4,8}$`)
+
+// isRoutinePerUserSessionService identifies Windows per-user session service
+// clones (e.g. CDPUserSvc_127e03, OneSyncSvc_162cd05, WpnUserService_127e03)
+// whose ImagePath is strictly standard svchost.exe with -k service group flags
+// and no shell chaining or traversal.
+func isRoutinePerUserSessionService(e model.Event) bool {
+	if !strings.EqualFold(e.Extra["registry_persistence_type"], "service_image_path") {
+		return false
+	}
+	svcName := extractServiceNameFromRegistry(e)
+	if !perUserSessionServiceNameRe.MatchString(svcName) {
+		return false
+	}
+	valData := strings.TrimSpace(firstNonEmptyStr(e.Extra["value_data"], e.Extra["registry_value_data"], e.FilePath))
+	if valData == "" || strings.ContainsAny(valData, ";&|`<>^\r\n") || strings.Contains(valData, "..") {
+		return false
+	}
+	exe, args := splitWindowsImagePath(valData)
+	return isStandardWindowsSvchostPath(exe) && isRoutineSvchostArgs(args)
+}
+
+func extractServiceNameFromRegistry(e model.Event) string {
+	if s := strings.TrimSpace(e.Extra["service_name"]); s != "" {
+		return s
+	}
+	reg := strings.ReplaceAll(strings.TrimSpace(e.RegistryPath), "/", `\`)
+	lower := strings.ToLower(reg)
+	const marker = `\services\`
+	idx := strings.Index(lower, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := reg[idx+len(marker):]
+	if slash := strings.IndexByte(rest, '\\'); slash >= 0 {
+		return rest[:slash]
+	}
+	return rest
 }
