@@ -84,9 +84,19 @@ func windowsIdentityExtras(e Event) []string {
 	case EventPowerShellPipelineError:
 		return []string{"severity", "host_name", "host_application", "command_name", "script_name", "pipeline_id", "runspace_id", "sequence_number", "error_message", "fully_qualified_error_id"}
 	case EventServiceMessage:
-		// Service Control Manager 7031/7024 only; 7036/7040 keep their identity.
+		// Service Control Manager 7031/7024 and NTFS Operational 4/9/500 only;
+		// 7036/7040 keep their identity.
 		if e.EventID == 7031 || e.EventID == 7024 {
 			return []string{"action", "service_name", "termination_count", "corrective_action_delay_ms", "recovery_action_code", "recovery_action", "service_error_ref"}
+		}
+		if (e.EventID == 4 || e.EventID == 9 || e.EventID == 500) && (e.Extra["action"] == "ntfs_volume_mounted" || e.Extra["action"] == "ntfs_volume_opened" || e.Extra["action"] == "ntfs_usn_journal") {
+			return []string{"action", "device_name", "volume_guid", "volume_id", "volume_name", "journal_id"}
+		}
+	case EventAccountChange:
+		// Security 4799 local group enumeration only; historical account-change
+		// events keep their identity.
+		if e.EventID == 4799 && e.Extra["action"] == "local_group_enumerated" {
+			return []string{"action", "object_name", "object_sid", "caller_process_id", "caller_process_name"}
 		}
 	case EventWinRMSession:
 		return []string{"action", "direction", "connection", "remote_host", "resource_uri", "shell_id", "auth_mechanism"}

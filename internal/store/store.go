@@ -760,22 +760,47 @@ func (s *Store) SoftDeleteSourceFile(id string, deletedAt time.Time) error {
 
 // ---------- Raw evidence ----------
 
+const rawEvidenceInsertBatchSize = 250
+
 func (s *Store) SaveRawEvidence(items []model.RawEvidence) error {
+	if len(items) == 0 {
+		return nil
+	}
 	tx, err := s.beginSourceWrite()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare(`INSERT INTO raw_evidence (id, case_id, source_file_id, source_reference, raw) VALUES (?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
+	const rawInsertPrefix = `INSERT INTO raw_evidence (id, case_id, source_file_id, source_reference, raw) VALUES `
+	const rawRowTuple = `(?,?,?,?,?)`
+	const rawColsCount = 5
 
-	for _, r := range items {
-		if _, err := stmt.Exec(r.ID, r.CaseID, r.SourceFileID, r.SourceReference, r.Raw); err != nil {
+	var fullStmt *sql.Stmt
+	if len(items) >= rawEvidenceInsertBatchSize {
+		fullStmt, err = tx.Prepare(buildBatchInsertSQL(rawInsertPrefix, rawRowTuple, rawEvidenceInsertBatchSize))
+		if err != nil {
 			return err
+		}
+		defer fullStmt.Close()
+	}
+
+	args := make([]any, 0, min(len(items), rawEvidenceInsertBatchSize)*rawColsCount)
+	for start := 0; start < len(items); start += rawEvidenceInsertBatchSize {
+		end := min(start+rawEvidenceInsertBatchSize, len(items))
+		chunk := items[start:end]
+		args = args[:0]
+		for _, r := range chunk {
+			args = append(args, r.ID, r.CaseID, r.SourceFileID, r.SourceReference, r.Raw)
+		}
+		if len(chunk) == rawEvidenceInsertBatchSize {
+			if _, err := fullStmt.Exec(args...); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(buildBatchInsertSQL(rawInsertPrefix, rawRowTuple, len(chunk)), args...); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

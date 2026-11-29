@@ -9,10 +9,12 @@ import (
 )
 
 const (
-	adcsChannel           = "Microsoft-Windows-CertificationAuthority"
-	adcsProvider          = "Microsoft-Windows-CertificationAuthority"
-	dnsServerAuditChannel = "Microsoft-Windows-DNSServer/Audit"
-	dnsServerProvider     = "Microsoft-Windows-DNSServer"
+	adcsChannel            = "Microsoft-Windows-CertificationAuthority"
+	adcsProvider           = "Microsoft-Windows-CertificationAuthority"
+	dnsServerAuditChannel  = "Microsoft-Windows-DNSServer/Audit"
+	dnsServerProvider      = "Microsoft-Windows-DNSServer"
+	ntfsOperationalChannel = "Microsoft-Windows-Ntfs/Operational"
+	ntfsProvider           = "Microsoft-Windows-Ntfs"
 )
 
 func TestDefenderDisableEnterpriseMappings(t *testing.T) {
@@ -321,10 +323,163 @@ func TestEnterpriseEventIDsDoNotCollideAcrossChannels(t *testing.T) {
 		{Channel: "Security", Provider: adcsProvider, EventID: 4886, Data: map[string]string{"RequestId": "1", "Requester": "alice"}},
 		{Channel: "Application", Provider: avProvider, EventID: 5001, Data: map[string]string{"Product Name": "Defender"}},
 		{Channel: "System", Provider: "Service Control Manager", EventID: 5010, Data: map[string]string{"Product Name": "Other"}},
+		{Channel: "Application", Provider: ntfsProvider, EventID: 4, Data: map[string]string{"DeviceName": `\Device\HarddiskVolumeShadowCopy1`}},
+		{Channel: ntfsOperationalChannel, Provider: "OtherProvider", EventID: 4, Data: map[string]string{"DeviceName": `\Device\HarddiskVolumeShadowCopy1`}},
+		{Channel: "Application", Provider: securityProvider, EventID: 4799, Data: map[string]string{"TargetUserName": "Administrators"}},
+		{Channel: "Security", Provider: "OtherProvider", EventID: 4799, Data: map[string]string{"TargetUserName": "Administrators"}},
 	}
 	for _, in := range nonMatching {
 		if e, ok := g02Direct(in); ok {
 			t.Errorf("unexpected collision for channel=%q provider=%q id=%d -> %q", in.Channel, in.Provider, in.EventID, e.EventType)
 		}
 	}
+}
+
+func TestNTFSOperationalMappings(t *testing.T) {
+	t.Run("EID 4 shadow copy volume mount", func(t *testing.T) {
+		in := winevent.Input{
+			Channel:  ntfsOperationalChannel,
+			Provider: ntfsProvider,
+			EventID:  4,
+			Data: map[string]string{
+				"DeviceName":          `\Device\HarddiskVolumeShadowCopy1`,
+				"VolumeCorrelationId": "{11111111-2222-3333-4444-555555555555}",
+				"VolumeId":            "C:",
+				"IsBootVolume":        "false",
+			},
+		}
+		e, ok := g02Direct(in)
+		if !ok {
+			t.Fatal("NTFS EID 4 not mapped")
+		}
+		g02Expect(t, e, model.EventServiceMessage, "", "", map[string]string{
+			"action":         "ntfs_volume_mounted",
+			"device_name":    `\Device\HarddiskVolumeShadowCopy1`,
+			"volume_guid":    "{11111111-2222-3333-4444-555555555555}",
+			"volume_id":      "C:",
+			"is_boot_volume": "false",
+			"is_shadow_copy": "true",
+			"category":       "ntfs_shadow_copy_mount",
+		})
+		g02Parity(t, in)
+		g02Gate(t, in)
+	})
+
+	t.Run("EID 9 regular volume open does not tag shadow copy", func(t *testing.T) {
+		in := winevent.Input{
+			Channel:  ntfsOperationalChannel,
+			Provider: ntfsProvider,
+			EventID:  9,
+			Data: map[string]string{
+				"DeviceName":          `\Device\HarddiskVolume2`,
+				"VolumeCorrelationId": "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}",
+				"VolumeId":            "C:",
+				"IsBootVolume":        "true",
+			},
+		}
+		e, ok := g02Direct(in)
+		if !ok {
+			t.Fatal("NTFS EID 9 not mapped")
+		}
+		g02Expect(t, e, model.EventServiceMessage, "", "", map[string]string{
+			"action":         "ntfs_volume_opened",
+			"device_name":    `\Device\HarddiskVolume2`,
+			"volume_guid":    "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}",
+			"is_boot_volume": "true",
+		})
+		if e.Extra["is_shadow_copy"] != "" || e.Extra["category"] != "" {
+			t.Errorf("regular volume unexpectedly tagged as shadow copy: %+v", e.Extra)
+		}
+		g02Parity(t, in)
+		g02Gate(t, in)
+	})
+
+	t.Run("EID 500 USN journal activity", func(t *testing.T) {
+		in := winevent.Input{
+			Channel:  ntfsOperationalChannel,
+			Provider: ntfsProvider,
+			EventID:  500,
+			Data: map[string]string{
+				"VolumeName":  "C:",
+				"JournalId":   "0x01d9000000000001",
+				"ProcessName": `C:\Windows\System32\svchost.exe`,
+			},
+		}
+		e, ok := g02Direct(in)
+		if !ok {
+			t.Fatal("NTFS EID 500 not mapped")
+		}
+		g02Expect(t, e, model.EventServiceMessage, "", "", map[string]string{
+			"action":      "ntfs_usn_journal",
+			"volume_name": "C:",
+			"journal_id":  "0x01d9000000000001",
+		})
+		if e.ProcessName != "svchost.exe" {
+			t.Errorf("ProcessName = %q, want svchost.exe", e.ProcessName)
+		}
+		g02Parity(t, in)
+		g02Gate(t, in)
+	})
+
+	t.Run("NTFS dedup distinguishes simultaneous shadow volumes", func(t *testing.T) {
+		a := winevent.Input{
+			Channel: ntfsOperationalChannel, Provider: ntfsProvider, EventID: 4,
+			Data: map[string]string{"DeviceName": `\Device\HarddiskVolumeShadowCopy1`, "VolumeCorrelationId": "{11111111-1111-1111-1111-111111111111}"},
+		}
+		b := winevent.Input{
+			Channel: ntfsOperationalChannel, Provider: ntfsProvider, EventID: 4,
+			Data: map[string]string{"DeviceName": `\Device\HarddiskVolumeShadowCopy2`, "VolumeCorrelationId": "{22222222-2222-2222-2222-222222222222}"},
+		}
+		g02Distinct(t, a, b)
+	})
+}
+
+func TestSecurity4799LocalGroupEnumMapping(t *testing.T) {
+	in := winevent.Input{
+		Channel:  "Security",
+		Provider: securityProvider,
+		EventID:  4799,
+		Data: map[string]string{
+			"SubjectUserName":   "DC01$",
+			"SubjectDomainName": "CORP",
+			"SubjectUserSid":    "S-1-5-18",
+			"SubjectLogonId":    "0x3e7",
+			"TargetUserName":    "Administrators",
+			"TargetSid":         "S-1-5-32-544",
+			"TargetDomainName":  "Builtin",
+			"CallerProcessId":   "0x1234",
+			"CallerProcessName": `C:\Windows\System32\vssvc.exe`,
+		},
+	}
+	e, ok := g02Direct(in)
+	if !ok {
+		t.Fatal("Security 4799 not mapped")
+	}
+	g02Expect(t, e, model.EventAccountChange, "DC01$", "", map[string]string{
+		"action":              "local_group_enumerated",
+		"object_type":         "group",
+		"object_name":         "Administrators",
+		"object_sid":          "S-1-5-32-544",
+		"object_domain":       "Builtin",
+		"caller_process_id":   "0x1234",
+		"caller_process_name": `C:\Windows\System32\vssvc.exe`,
+	})
+	if e.ProcessName != "vssvc.exe" {
+		t.Errorf("ProcessName = %q, want vssvc.exe", e.ProcessName)
+	}
+	if e.ProcessPath != `C:\Windows\System32\vssvc.exe` {
+		t.Errorf("ProcessPath = %q", e.ProcessPath)
+	}
+	g02Parity(t, in)
+	g02Gate(t, in)
+
+	other := in
+	other.Data = map[string]string{
+		"SubjectUserName":   "DC01$",
+		"TargetUserName":    "Backup Operators",
+		"TargetSid":         "S-1-5-32-551",
+		"CallerProcessId":   "0x1234",
+		"CallerProcessName": `C:\Windows\System32\vssvc.exe`,
+	}
+	g02Distinct(t, in, other)
 }

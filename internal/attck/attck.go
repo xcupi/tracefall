@@ -290,6 +290,26 @@ var registry = map[string]Technique{
 		Tactic: "Impact",
 		URL:    "https://attack.mitre.org/techniques/T1499/",
 	},
+	"T1003": {
+		ID: "T1003", Name: "OS Credential Dumping",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1003/",
+	},
+	"T1003.002": {
+		ID: "T1003.002", Name: "OS Credential Dumping: Security Account Manager",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1003/002/",
+	},
+	"T1003.003": {
+		ID: "T1003.003", Name: "OS Credential Dumping: NTDS",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1003/003/",
+	},
+	"T1087.002": {
+		ID: "T1087.002", Name: "Account Discovery: Domain Account",
+		Tactic: "Discovery",
+		URL:    "https://attack.mitre.org/techniques/T1087/002/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.

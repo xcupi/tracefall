@@ -45,23 +45,35 @@ import (
 
 const parserName = "ntfs_mft@1"
 
-// DefaultMaxEvents bounds how many filesystem events one $MFT may
-// contribute. At four events per record this covers 50,000 files, which
-// is a substantial volume's worth of timeline; beyond it the parser
-// stops and says so.
+// DefaultMaxEvents bounds how many regular filesystem events one $MFT may
+// contribute via legacy Parse. At four events per record this covers 50,000
+// files; beyond it the parser marks the result truncated and performs a
+// bounded priority overflow scan for high-value forensic files across the
+// remainder of the table.
 const DefaultMaxEvents = 200_000
 
-// Parser implements parsers.ArtifactParser and parsers.ContentDetector.
+// DefaultMaxOverflowEvents bounds how many additional high-value security
+// priority events legacy Parse may emit after DefaultMaxEvents is reached so
+// late-table credential dumps and staging artifacts are never silently lost.
+const DefaultMaxOverflowEvents = 12_000
+
+// Parser implements parsers.ArtifactParser, parsers.ContentDetector, and
+// parsers.StreamingParser.
 type Parser struct {
-	limits    ntfs.Limits
-	maxEvents int
+	limits            ntfs.Limits
+	maxEvents         int
+	maxOverflowEvents int
 	// cancelled is consulted between records so a long table can be
 	// stopped. Set by WithCancellation; nil means never cancelled.
 	cancelled func() bool
 }
 
 func New() *Parser {
-	return &Parser{limits: ntfs.DefaultLimits(), maxEvents: DefaultMaxEvents}
+	return &Parser{
+		limits:            ntfs.DefaultLimits(),
+		maxEvents:         DefaultMaxEvents,
+		maxOverflowEvents: DefaultMaxOverflowEvents,
+	}
 }
 
 func (Parser) Name() string         { return parserName }
@@ -100,10 +112,20 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 		return parsers.ParseResult{}, fmt.Errorf("ntfs: indexing directories: %w", err)
 	}
 
+	maxEvents := p.maxEvents
+	if maxEvents <= 0 {
+		maxEvents = DefaultMaxEvents
+	}
+	maxOverflow := p.maxOverflowEvents
+	if maxOverflow <= 0 {
+		maxOverflow = DefaultMaxOverflowEvents
+	}
+
 	source := filepath.Base(absPath)
 	var out parsers.ParseResult
 	var (
 		records, skippedSlack, withWarnings int
+		regularEmitted, overflowEmitted     int
 		truncated                           bool
 		warnings                            []string
 	)
@@ -140,8 +162,31 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 			skippedSlack++
 			return nil
 		}
-		if len(out.Events) >= p.maxEvents {
+		if regularEmitted >= maxEvents {
 			truncated = true
+			if r.IsDirectory || overflowEmitted >= maxOverflow {
+				return nil
+			}
+			// Fast prefilter before walking parent directories: only reconstruct
+			// full paths for candidate filenames that can match a priority rule.
+			if !isPriorityMFTNameCandidate(name.Name) {
+				return nil
+			}
+			fullPath, complete := index.Path(name.ParentRef, name.Name)
+			if !isPriorityMFTFile(fullPath, name.Name) {
+				return nil
+			}
+			events, raw := p.eventsFor(r, name, fullPath, complete, source)
+			if remaining := maxOverflow - overflowEmitted; len(events) > remaining {
+				events = events[:remaining]
+				raw = raw[:remaining]
+			}
+			for i := range events {
+				events[i].Extra["mft_overflow_priority"] = "true"
+			}
+			out.Events = append(out.Events, events...)
+			out.Raw = append(out.Raw, raw...)
+			overflowEmitted += len(events)
 			return nil
 		}
 
@@ -149,6 +194,7 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 		events, raw := p.eventsFor(r, name, fullPath, complete, source)
 		out.Events = append(out.Events, events...)
 		out.Raw = append(out.Raw, raw...)
+		regularEmitted += len(events)
 		return nil
 	})
 	if serr != nil {
@@ -157,8 +203,8 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 
 	if truncated {
 		warnings = append(warnings, fmt.Sprintf(
-			"the event ceiling of %d was reached; %d records were read and the timeline covers only the records before that point",
-			p.maxEvents, records))
+			"the event ceiling of %d was reached; %d records were read and the timeline covers regular records before that point plus %d high-priority overflow events",
+			maxEvents, records, overflowEmitted))
 	}
 	_ = withWarnings
 	if len(warnings) > 0 {
@@ -171,6 +217,7 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 			"records_with_warnings":               withWarnings,
 			"records_without_usable_time_or_name": skippedSlack,
 			"truncated":                           truncated,
+			"overflow_priority_events":            overflowEmitted,
 			"warnings":                            warnings,
 		})
 		out.Raw = append(out.Raw, model.RawEvidence{
@@ -264,8 +311,9 @@ func (p Parser) eventsFor(r ntfs.Record, name ntfs.FileName, fullPath string, pa
 		base["parse_warnings"] = strings.Join(r.Warnings, "; ")
 	}
 
-	var events []model.Event
-	var raws []model.RawEvidence
+	rawTmpl := buildRecordRaw(r, name, fullPath, pathComplete)
+	events := make([]model.Event, 0, 4)
+	raws := make([]model.RawEvidence, 0, 4)
 	for _, k := range kinds {
 		if k.at.IsZero() {
 			continue
@@ -287,9 +335,11 @@ func (p Parser) eventsFor(r ntfs.Record, name ntfs.FileName, fullPath string, pa
 		// detail panel reported an internal error. The record JSON is
 		// therefore repeated per timestamp, exactly as the Prefetch
 		// parser repeats a file's detail across its retained runs.
+		rawTmpl.EventTimestampField = k.label
+		blob, _ := json.Marshal(&rawTmpl)
 		raws = append(raws, model.RawEvidence{
 			SourceReference: ref,
-			Raw:             recordBlob(r, name, fullPath, pathComplete, k.label),
+			Raw:             string(blob),
 		})
 		ev := model.Event{
 			Timestamp:    k.at.UTC(),
@@ -315,52 +365,177 @@ func (p Parser) eventsFor(r ntfs.Record, name ntfs.FileName, fullPath string, pa
 	return events, raws
 }
 
-// recordBlob renders the full record behind one event. It names which
-// timestamp this event represents, so the raw evidence is self-describing
-// rather than four identical copies.
-func recordBlob(r ntfs.Record, name ntfs.FileName, fullPath string, pathComplete bool, which string) string {
-	blob, _ := json.Marshal(map[string]any{
-		"mft_record_number":     r.RecordNumber,
-		"mft_sequence_number":   r.SequenceNumber,
-		"event_timestamp_field": which,
-		"path":                  fullPath,
-		"path_complete":         pathComplete,
-		"in_use":                r.InUse,
-		"is_directory":          r.IsDirectory,
-		"hard_link_count":       r.HardLinkCount,
-		"best_name":             name.Name,
-		"standard_information": map[string]string{
-			"created": fmtTime(r.SI.Created), "modified": fmtTime(r.SI.Modified),
-			"changed": fmtTime(r.SI.Changed), "accessed": fmtTime(r.SI.Accessed),
-		},
-		"file_names": fileNameBlobs(r.Names),
-		"size":       sizeBlob(r),
-		"warnings":   r.Warnings,
-	})
-	return string(blob)
+type mftRawTimes struct {
+	Created  string `json:"created,omitempty"`
+	Modified string `json:"modified,omitempty"`
+	Changed  string `json:"changed,omitempty"`
+	Accessed string `json:"accessed,omitempty"`
 }
 
-func fileNameBlobs(names []ntfs.FileName) []map[string]any {
-	out := make([]map[string]any, 0, len(names))
-	for _, n := range names {
-		out = append(out, map[string]any{
-			"name": n.Name, "namespace": ntfs.NamespaceLabel(n.Namespace),
-			"parent_record": n.ParentRef,
-			"created":       fmtTime(n.Times.Created), "modified": fmtTime(n.Times.Modified),
-			"changed": fmtTime(n.Times.Changed), "accessed": fmtTime(n.Times.Accessed),
+type mftRawFileName struct {
+	Name         string `json:"name"`
+	Namespace    string `json:"namespace"`
+	ParentRecord uint64 `json:"parent_record"`
+	Created      string `json:"created,omitempty"`
+	Modified     string `json:"modified,omitempty"`
+	Changed      string `json:"changed,omitempty"`
+	Accessed     string `json:"accessed,omitempty"`
+}
+
+type mftRawSize struct {
+	Known     bool   `json:"known"`
+	Logical   uint64 `json:"logical,omitempty"`
+	Allocated uint64 `json:"allocated,omitempty"`
+	Resident  bool   `json:"resident,omitempty"`
+}
+
+type mftRawRecord struct {
+	MFTRecordNumber     uint64           `json:"mft_record_number"`
+	MFTSequenceNumber   uint16           `json:"mft_sequence_number"`
+	EventTimestampField string           `json:"event_timestamp_field"`
+	Path                string           `json:"path"`
+	PathComplete        bool             `json:"path_complete"`
+	InUse               bool             `json:"in_use"`
+	IsDirectory         bool             `json:"is_directory"`
+	HardLinkCount       uint16           `json:"hard_link_count"`
+	BestName            string           `json:"best_name"`
+	StandardInformation mftRawTimes      `json:"standard_information"`
+	FileNames           []mftRawFileName `json:"file_names"`
+	Size                mftRawSize       `json:"size"`
+	Warnings            []string         `json:"warnings,omitempty"`
+}
+
+// buildRecordRaw constructs the reusable structured raw-evidence record once
+// per MFT record; callers set EventTimestampField per emitted timestamp.
+func buildRecordRaw(r ntfs.Record, name ntfs.FileName, fullPath string, pathComplete bool) mftRawRecord {
+	fns := make([]mftRawFileName, 0, len(r.Names))
+	for _, n := range r.Names {
+		fns = append(fns, mftRawFileName{
+			Name:         n.Name,
+			Namespace:    ntfs.NamespaceLabel(n.Namespace),
+			ParentRecord: n.ParentRef,
+			Created:      fmtTime(n.Times.Created),
+			Modified:     fmtTime(n.Times.Modified),
+			Changed:      fmtTime(n.Times.Changed),
+			Accessed:     fmtTime(n.Times.Accessed),
 		})
 	}
-	return out
+	var sz mftRawSize
+	if r.SizeKnown {
+		sz = mftRawSize{
+			Known:     true,
+			Logical:   r.LogicalSize,
+			Allocated: r.PhysicalSize,
+			Resident:  r.DataResident,
+		}
+	}
+	return mftRawRecord{
+		MFTRecordNumber:   r.RecordNumber,
+		MFTSequenceNumber: r.SequenceNumber,
+		Path:              fullPath,
+		PathComplete:      pathComplete,
+		InUse:             r.InUse,
+		IsDirectory:       r.IsDirectory,
+		HardLinkCount:     r.HardLinkCount,
+		BestName:          name.Name,
+		StandardInformation: mftRawTimes{
+			Created:  fmtTime(r.SI.Created),
+			Modified: fmtTime(r.SI.Modified),
+			Changed:  fmtTime(r.SI.Changed),
+			Accessed: fmtTime(r.SI.Accessed),
+		},
+		FileNames: fns,
+		Size:      sz,
+		Warnings:  r.Warnings,
+	}
 }
 
-func sizeBlob(r ntfs.Record) map[string]any {
-	if !r.SizeKnown {
-		return map[string]any{"known": false}
+var (
+	mftPriorityExactNames = map[string]bool{
+		"ntds.dit": true,
+		"sam":      true,
+		"system":   true,
+		"security": true,
 	}
-	return map[string]any{
-		"known": true, "logical": r.LogicalSize, "allocated": r.PhysicalSize,
-		"resident": r.DataResident,
+	mftPriorityGlobalExts = map[string]bool{
+		".dit":    true,
+		".dmp":    true,
+		".kdbx":   true,
+		".pfx":    true,
+		".p12":    true,
+		".kirbi":  true,
+		".ccache": true,
 	}
+	mftPriorityStagingExts = map[string]bool{
+		".exe": true,
+		".dll": true,
+		".ps1": true,
+		".bat": true,
+		".cmd": true,
+		".vbs": true,
+		".js":  true,
+		".hta": true,
+		".msi": true,
+		".zip": true,
+		".7z":  true,
+		".rar": true,
+		".dit": true,
+		".dmp": true,
+		".lnk": true,
+		".pf":  true,
+	}
+	mftPriorityStagingDirs = []string{
+		`\users\`,
+		`\programdata\`,
+		`\temp\`,
+		`\windows\temp\`,
+		`\perflogs\`,
+		`\inetpub\`,
+		`\$recycle.bin\`,
+	}
+)
+
+// isPriorityMFTNameCandidate is a cheap filename-only prefilter run before
+// walking parent directories during overflow scanning.
+func isPriorityMFTNameCandidate(fileName string) bool {
+	lower := strings.ToLower(strings.TrimSpace(fileName))
+	if lower == "" {
+		return false
+	}
+	if mftPriorityExactNames[lower] {
+		return true
+	}
+	ext := strings.ToLower(filepath.Ext(lower))
+	return mftPriorityGlobalExts[ext] || mftPriorityStagingExts[ext]
+}
+
+// isPriorityMFTFile reports whether a non-directory MFT entry should still be
+// emitted during a bounded priority overflow scan after maxEvents is reached.
+func isPriorityMFTFile(fullPath, fileName string) bool {
+	normPath := strings.ToLower(strings.ReplaceAll(fullPath, "/", `\`))
+	if strings.Contains(normPath, `\windows\winsxs\`) {
+		return false
+	}
+	lowerName := strings.ToLower(strings.TrimSpace(fileName))
+	if lowerName == "" {
+		return false
+	}
+	if mftPriorityExactNames[lowerName] {
+		return true
+	}
+	ext := strings.ToLower(filepath.Ext(lowerName))
+	if mftPriorityGlobalExts[ext] {
+		return true
+	}
+	if !mftPriorityStagingExts[ext] {
+		return false
+	}
+	for _, dir := range mftPriorityStagingDirs {
+		if strings.Contains(normPath, dir) {
+			return true
+		}
+	}
+	return false
 }
 
 func allocationState(r ntfs.Record) string {
