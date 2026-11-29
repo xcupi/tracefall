@@ -154,4 +154,28 @@ func TestParseStream_CancellationSinkErrorAndLongLine(t *testing.T) {
 	if len(res.Events) != 1 || res.Events[0].CommandLine != "/usr/bin/id" || res.Events[0].SourceReference != "line:2" {
 		t.Fatalf("after oversized line got %+v", res.Events)
 	}
+
+	// Verify isolate_stream coverage invariants on mixed BSD (undated) + Sysmon (dated) syslog.
+	mixed := strings.Join([]string{
+		"Mar 21 16:25:01 host01 CRON[100]: (root) CMD (/usr/bin/id)",
+		"Mar 21 16:25:02 host01 systemd[1]: Started routine unit.",
+		`Mar 21 16:25:03 host01 sysmon: <Event><System><Provider Name="Linux-Sysmon"/><EventID>1</EventID><TimeCreated SystemTime="2024-03-21T16:25:03.000000000Z"/><Channel>Linux-Sysmon/Operational</Channel><Computer>host01</Computer></System><EventData><Data Name="ProcessId">42</Data><Data Name="ParentProcessId">1</Data><Data Name="Image">/usr/bin/id</Data><Data Name="CommandLine">id</Data><Data Name="User">root</Data></EventData></Event>`,
+	}, "\n") + "\n"
+	mixedPath := writeLog(t, "syslog", mixed)
+	received, undated := 0, 0
+	cov, err = New().ParseStream(context.Background(), mixedPath, parsers.ParseContext{}, func(batch parsers.ParseResult) error {
+		for _, ev := range batch.Events {
+			received++
+			if ev.Timestamp.IsZero() {
+				undated++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("mixed ParseStream: %v", err)
+	}
+	if cov.Mapped != received || cov.Undated != undated || cov.Unmapped != cov.RecordsRead-cov.Mapped {
+		t.Fatalf("stream coverage invariant violated: received=%d undated=%d cov=%+v", received, undated, cov)
+	}
 }

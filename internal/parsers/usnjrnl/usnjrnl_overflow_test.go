@@ -285,5 +285,9 @@ func TestParseStream_UncappedBelowThresholdAndPriorityFilterAboveThreshold(t *te
 		if len(got) != 14 || cov.Mapped != 14 || cov.Unmapped != 11 || cov.LimitReached {
 			t.Fatalf("got=%d cov=%+v, want 14 emitted (10 baseline + 4 overflow)", len(got), cov)
 		}
+		unmappedSum := cov.Ntfs.UnmappedNonBase + cov.Ntfs.UnmappedNoName + cov.Ntfs.UnmappedNoTime + cov.Ntfs.UnmappedUndated + cov.Ntfs.UnmappedUnsupported
+		if unmappedSum != cov.Unmapped || cov.Unmapped != cov.RecordsRead-cov.Mapped {
+			t.Fatalf("NTFS stream coverage invariant violated: unmappedSum=%d cov=%+v ntfs=%+v", unmappedSum, cov, cov.Ntfs)
+		}
 	})
 }
