@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -83,15 +84,42 @@ func (p *pipelineManager) kick() {
 }
 
 // IngestJobParams describe what an ingest job should process. Exactly one
-// of UploadID and LocalPath is set.
+// source mode is given: UploadID, UploadIDs, LocalPath, or LocalPaths.
 type IngestJobParams struct {
-	UploadID  string `json:"upload_id,omitempty"`
-	LocalPath string `json:"local_path,omitempty"`
+	UploadID   string   `json:"upload_id,omitempty"`
+	UploadIDs  []string `json:"upload_ids,omitempty"`
+	LocalPath  string   `json:"local_path,omitempty"`
+	LocalPaths []string `json:"local_paths,omitempty"`
 	// Analyze defaults to true. A pointer so "absent" and "false" differ.
 	Analyze *bool `json:"analyze,omitempty"`
+	// IncludeAI controls optional StageEnrich narrative synthesis.
+	// If false, AI is skipped ("skipped_disabled"). If nil or true, AI runs
+	// only when an LLM is configured, egress permits (or the model is local),
+	// and findings exist.
+	IncludeAI *bool `json:"include_ai,omitempty"`
 }
 
 func (p IngestJobParams) analyze() bool { return p.Analyze == nil || *p.Analyze }
+
+func (p IngestJobParams) uploadIDs() []string {
+	if len(p.UploadIDs) > 0 {
+		return p.UploadIDs
+	}
+	if p.UploadID != "" {
+		return []string{p.UploadID}
+	}
+	return nil
+}
+
+func (p IngestJobParams) localPaths() []string {
+	if len(p.LocalPaths) > 0 {
+		return p.LocalPaths
+	}
+	if p.LocalPath != "" {
+		return []string{p.LocalPath}
+	}
+	return nil
+}
 
 // UploadInit is the body that opens a resumable upload.
 type UploadInit struct {
@@ -106,14 +134,20 @@ type PipelineProgress struct {
 	FilesImported int    `json:"files_imported,omitempty"`
 	FilesSkipped  int    `json:"files_skipped,omitempty"`
 	FilesFailed   int    `json:"files_failed,omitempty"`
+	ItemsTotal    int    `json:"items_total,omitempty"`
+	ItemsDone     int    `json:"items_done,omitempty"`
+	// CollectionIDs checkpoints discovered collection IDs by source index so
+	// a resumed multi-file batch never re-discovers items already committed.
+	CollectionIDs []string `json:"collection_ids,omitempty"`
 }
 
 // PipelineResult is what a finished job reports.
 type PipelineResult struct {
-	CollectionID  string `json:"collection_id,omitempty"`
-	FilesImported int    `json:"files_imported"`
-	FilesSkipped  int    `json:"files_skipped"`
-	FilesFailed   int    `json:"files_failed"`
+	CollectionID  string   `json:"collection_id,omitempty"`
+	CollectionIDs []string `json:"collection_ids,omitempty"`
+	FilesImported int      `json:"files_imported"`
+	FilesSkipped  int      `json:"files_skipped"`
+	FilesFailed   int      `json:"files_failed"`
 	// FilesFailedByCategory breaks FilesFailed down by the persisted failure
 	// category of the collection's failed sources (e.g. corrupt_or_truncated,
 	// optional_reader_unavailable, empty), so "succeeded" with failures says
@@ -123,11 +157,35 @@ type PipelineResult struct {
 	Analyzed              bool           `json:"analyzed"`
 	Findings              int            `json:"findings"`
 	Correlations          int            `json:"correlations"`
-	// ReportFile and ReportSHA256 name the report bundle the analysis
-	// produced. Empty when analysis was not requested.
-	ReportFile   string `json:"report_file,omitempty"`
-	ReportSHA256 string `json:"report_sha256,omitempty"`
-	Resumed      bool   `json:"resumed,omitempty"`
+	// AIStatus records the outcome of the optional StageEnrich narrative step.
+	AIStatus       string `json:"ai_status,omitempty"`
+	AIInsightAdded bool   `json:"ai_insight_added"`
+	// ReportFile, ReportSHA256 and the ready-to-use report paths describe the
+	// report bundle produced when analysis ran.
+	ReportFile     string `json:"report_file,omitempty"`
+	ReportSHA256   string `json:"report_sha256,omitempty"`
+	ReportHTMLPath string `json:"report_html_path,omitempty"`
+	ReportZipPath  string `json:"report_zip_path,omitempty"`
+	ReportPDFPath  string `json:"report_pdf_path,omitempty"`
+	Resumed        bool   `json:"resumed,omitempty"`
+}
+
+// normalizeUniqueList trims entries and rejects blanks or duplicates.
+func normalizeUniqueList(in []string, field string) ([]string, error) {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return nil, fmt.Errorf("%w: %s cannot contain an empty entry", ErrUploadInvalid, field)
+		}
+		if _, dup := seen[v]; dup {
+			return nil, fmt.Errorf("%w: duplicate entry in %s", ErrUploadInvalid, field)
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 // EnqueueIngest validates a request and queues it. Everything that can be
@@ -138,19 +196,61 @@ func (s *Service) EnqueueIngest(caseID string, p IngestJobParams) (model.Pipelin
 		return model.PipelineJob{}, err
 	}
 	p.UploadID, p.LocalPath = strings.TrimSpace(p.UploadID), strings.TrimSpace(p.LocalPath)
-	if (p.UploadID == "") == (p.LocalPath == "") {
-		return model.PipelineJob{}, fmt.Errorf("%w: give exactly one of upload_id or local_path", ErrUploadInvalid)
-	}
+	modes := 0
 	if p.UploadID != "" {
-		lock := s.pipe.uploads.get(p.UploadID)
-		lock.Lock()
-		defer lock.Unlock()
-		u, err := s.loadUpload(caseID, p.UploadID)
+		modes++
+	}
+	if len(p.UploadIDs) > 0 {
+		modes++
+	}
+	if p.LocalPath != "" {
+		modes++
+	}
+	if len(p.LocalPaths) > 0 {
+		modes++
+	}
+	if modes != 1 {
+		return model.PipelineJob{}, fmt.Errorf("%w: give exactly one of upload_id, upload_ids, local_path, or local_paths", ErrUploadInvalid)
+	}
+	if len(p.UploadIDs) > 0 {
+		norm, err := normalizeUniqueList(p.UploadIDs, "upload_ids")
 		if err != nil {
 			return model.PipelineJob{}, err
 		}
-		if u.Status != model.UploadComplete {
-			return model.PipelineJob{}, fmt.Errorf("%w (status is %q)", ErrUploadNotReady, u.Status)
+		p.UploadIDs = norm
+	}
+	if len(p.LocalPaths) > 0 {
+		norm, err := normalizeUniqueList(p.LocalPaths, "local_paths")
+		if err != nil {
+			return model.PipelineJob{}, err
+		}
+		p.LocalPaths = norm
+	}
+
+	uids := p.uploadIDs()
+	if len(uids) > 0 {
+		// Lock in sorted order to avoid deadlock if two batches overlap.
+		sorted := append([]string(nil), uids...)
+		sort.Strings(sorted)
+		locks := make([]*sync.Mutex, len(sorted))
+		for i, uid := range sorted {
+			l := s.pipe.uploads.get(uid)
+			l.Lock()
+			locks[i] = l
+		}
+		defer func() {
+			for i := len(locks) - 1; i >= 0; i-- {
+				locks[i].Unlock()
+			}
+		}()
+		for _, uid := range uids {
+			u, err := s.loadUpload(caseID, uid)
+			if err != nil {
+				return model.PipelineJob{}, err
+			}
+			if u.Status != model.UploadComplete {
+				return model.PipelineJob{}, fmt.Errorf("%w (status is %q)", ErrUploadNotReady, u.Status)
+			}
 		}
 	}
 	params, _ := json.Marshal(p)
@@ -162,9 +262,9 @@ func (s *Service) EnqueueIngest(caseID string, p IngestJobParams) (model.Pipelin
 	if err := s.store.CreatePipelineJob(job); err != nil {
 		return model.PipelineJob{}, err
 	}
-	if p.UploadID != "" {
+	for _, uid := range uids {
 		// Claimed for this job so the same bytes cannot be queued twice.
-		if err := s.store.SetUploadStatus(p.UploadID, model.UploadConsumed, now); err != nil {
+		if err := s.store.SetUploadStatus(uid, model.UploadConsumed, now); err != nil {
 			return model.PipelineJob{}, err
 		}
 	}
@@ -311,11 +411,13 @@ func (s *Service) runPipelineJob(job model.PipelineJob) {
 // also gone: retrying means uploading again.
 func (s *Service) releaseUpload(job model.PipelineJob) {
 	var p IngestJobParams
-	if json.Unmarshal([]byte(job.Params), &p) != nil || p.UploadID == "" {
+	if json.Unmarshal([]byte(job.Params), &p) != nil {
 		return
 	}
-	_ = os.Remove(s.files.UploadSessionPath(job.CaseID, p.UploadID))
-	s.pipe.uploads.forget(p.UploadID)
+	for _, uid := range p.uploadIDs() {
+		_ = os.Remove(s.files.UploadSessionPath(job.CaseID, uid))
+		s.pipe.uploads.forget(uid)
+	}
 }
 
 func (s *Service) cancelRequested(jobID string) bool {
@@ -341,7 +443,37 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 	}
 	svc := s.WithActor(Principal{Username: job.CreatedBy})
 	res.Resumed = job.Attempts > 1
-	collectionID := job.CollectionID
+
+	uids := p.uploadIDs()
+	lpaths := p.localPaths()
+	totalItems := len(uids)
+	if totalItems == 0 {
+		totalItems = len(lpaths)
+	}
+	if totalItems == 0 {
+		return &pipelineStop{model.JobFailed, "the job has no evidence source"}
+	}
+
+	discovered := make([]string, totalItems)
+	if job.Progress != "" {
+		var prev PipelineProgress
+		if json.Unmarshal([]byte(job.Progress), &prev) == nil {
+			for i := 0; i < len(prev.CollectionIDs) && i < totalItems; i++ {
+				discovered[i] = prev.CollectionIDs[i]
+			}
+		}
+	}
+	if job.CollectionID != "" && discovered[0] == "" {
+		discovered[0] = job.CollectionID
+	}
+
+	primaryColPtr := func() *string {
+		if discovered[0] == "" {
+			return nil
+		}
+		id := discovered[0]
+		return &id
+	}
 
 	cancelled := func() *pipelineStop {
 		if svc.cancelRequested(job.ID) {
@@ -353,131 +485,170 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 		return &pipelineStop{model.JobFailed, pipelineErrorMessage(err)}
 	}
 
-	// ---- discover
-	if collectionID == "" {
+	// ---- discover (every source item in this job -> separate collections in the same case)
+	for i := 0; i < totalItems; i++ {
+		if discovered[i] != "" {
+			continue
+		}
 		if st := cancelled(); st != nil {
 			return st
 		}
-		svc.setStage(job.ID, model.StageDiscover, nil, &PipelineProgress{Stage: model.StageDiscover})
+		svc.setStage(job.ID, model.StageDiscover, primaryColPtr(), &PipelineProgress{
+			Stage: model.StageDiscover, ItemsTotal: totalItems, ItemsDone: i, CollectionIDs: append([]string(nil), discovered...),
+		})
 		var disc DiscoverResult
 		var err error
-		if p.UploadID != "" {
-			disc, err = svc.discoverUploadSession(job.CaseID, p.UploadID)
+		if len(uids) > 0 {
+			disc, err = svc.discoverUploadSession(job.CaseID, uids[i])
 		} else {
-			disc, err = svc.DiscoverEvidenceFromPath(job.CaseID, p.LocalPath)
+			disc, err = svc.DiscoverEvidenceFromPath(job.CaseID, lpaths[i])
 		}
 		var dup *DuplicateEvidenceError
 		switch {
 		case err == nil:
-			collectionID = disc.Collection.ID
+			discovered[i] = disc.Collection.ID
 		case errors.As(err, &dup) && job.Attempts > 1:
-			collectionID = dup.CollectionID // committed before the crash
+			discovered[i] = dup.CollectionID // committed before the crash
 		default:
-			slog.Warn("pipeline: discover failed", "job", job.ID, "error", err)
+			slog.Warn("pipeline: discover failed", "job", job.ID, "item", i, "error", err)
 			return fail(err)
 		}
-		svc.setStage(job.ID, model.StageImport, &collectionID, nil)
+		nextStage := model.StageDiscover
+		if i == totalItems-1 {
+			nextStage = model.StageImport
+		}
+		svc.setStage(job.ID, nextStage, primaryColPtr(), &PipelineProgress{
+			Stage: nextStage, ItemsTotal: totalItems, ItemsDone: i + 1, CollectionIDs: append([]string(nil), discovered...),
+		})
 	}
+	collectionID := discovered[0]
 	res.CollectionID = collectionID
+	res.CollectionIDs = append([]string(nil), discovered...)
 
-	// ---- import
-	// Repair a committed source even if no IDs remain, or cancellation was
-	// requested after admission. Never leave counts/analysis stale on resume.
-	if err := svc.store.ReconcileCollectionImports(job.CaseID, collectionID); err != nil {
-		return fail(err)
-	}
-	if st := cancelled(); st != nil {
-		return st
-	}
-	svc.setStage(job.ID, model.StageImport, &collectionID, &PipelineProgress{Stage: model.StageImport})
-	ids, err := svc.EvidenceFileIDs(job.CaseID, collectionID, EvidenceFilter{})
-	if err != nil {
-		return fail(err)
-	}
-	if job.Attempts > 1 {
-		failedIDs, err := svc.store.FailedSourceFileIDs(collectionID)
-		if err != nil {
+	// ---- import (every discovered collection in the batch)
+	filesFailedByCat := map[string]int{}
+	for i, colID := range discovered {
+		// Large memory images finish hashing/catalog commit asynchronously
+		// after DiscoverEvidenceFromPath returns. Wait for that scan/commit to
+		// finish before attempting to reconcile or import the collection.
+		if st := svc.waitForMemoryScanCommit(job.ID, colID, cancelled); st != nil {
+			return st
+		}
+		// Repair a committed source even if no IDs remain, or cancellation was
+		// requested after admission. Never leave counts/analysis stale on resume.
+		if err := svc.store.ReconcileCollectionImports(job.CaseID, colID); err != nil {
 			return fail(err)
 		}
-		ids = append(ids, failedIDs...)
-	}
-	if len(ids) > 0 {
-		imp, err := svc.ImportEvidence(job.CaseID, collectionID, ids)
-		if err != nil {
-			slog.Warn("pipeline: import failed", "job", job.ID, "error", err)
-			return fail(err)
-		}
-		res.FilesImported, res.FilesSkipped = len(imp.Imported), len(imp.Skipped)
-		res.FilesFailed = len(imp.ParseFailures)
-		// A refused retry of historical partial evidence is counted below
-		// as failed, not also as skipped. Keep file outcomes disjoint.
-		for _, skipped := range imp.Skipped {
-			sf, err := svc.store.GetSourceFile(skipped.SourceFileID)
-			if err != nil {
-				return fail(err)
-			}
-			if sf.ImportStatus == model.SourceFileFailed {
-				res.FilesSkipped--
-			}
-		}
-	}
-	// Persisted failures may predate this attempt (including a crash after
-	// recording failure but before finishing the job). Never report zero
-	// failures merely because the importable-ID filter omitted those sources.
-	failedCount, err := svc.store.CountFailedSourceFiles(collectionID)
-	if err != nil {
-		return fail(err)
-	}
-	if failedCount > res.FilesFailed {
-		res.FilesFailed = failedCount
-	}
-	if byCat, err := svc.store.CountFailedSourceFilesByCategory(collectionID); err == nil && len(byCat) > 0 {
-		res.FilesFailedByCategory = byCat
-	}
-	// A memory image found inside the folder is its own collection; import it
-	// like the folder so an unattended run does not leave it unanalysed. The
-	// images are derived from the case, not from this attempt's discovery, so a
-	// resumed job finds them too. One image that fails to import is a warning on
-	// that image: it must not stop the analysis of the rest of the evidence.
-	for _, rc := range svc.nestedMemoryCollections(job.CaseID, p.LocalPath) {
 		if st := cancelled(); st != nil {
 			return st
 		}
-		if err := svc.store.ReconcileCollectionImports(job.CaseID, rc.CollectionID); err != nil {
+		svc.setStage(job.ID, model.StageImport, &collectionID, &PipelineProgress{
+			Stage: model.StageImport, FilesImported: res.FilesImported, FilesSkipped: res.FilesSkipped, FilesFailed: res.FilesFailed,
+			ItemsTotal: totalItems, ItemsDone: i, CollectionIDs: append([]string(nil), discovered...),
+		})
+		ids, err := svc.EvidenceFileIDs(job.CaseID, colID, EvidenceFilter{})
+		if err != nil {
 			return fail(err)
 		}
-		rids, err := svc.EvidenceFileIDs(job.CaseID, rc.CollectionID, EvidenceFilter{})
-		if err != nil || len(rids) == 0 {
+		if job.Attempts > 1 {
+			failedIDs, err := svc.store.FailedSourceFileIDs(colID)
 			if err != nil {
-				slog.Warn("pipeline: nested memory image not listed", "job", job.ID, "path", rc.Path, "error", err)
-				res.FilesFailed++
+				return fail(err)
 			}
-			continue
+			ids = append(ids, failedIDs...)
 		}
-		imp, err := svc.ImportEvidence(job.CaseID, rc.CollectionID, rids)
+		colFailed := 0
+		if len(ids) > 0 {
+			imp, err := svc.ImportEvidence(job.CaseID, colID, ids)
+			if err != nil {
+				slog.Warn("pipeline: import failed", "job", job.ID, "collection", colID, "error", err)
+				return fail(err)
+			}
+			res.FilesImported += len(imp.Imported)
+			res.FilesSkipped += len(imp.Skipped)
+			colFailed = len(imp.ParseFailures)
+			// A refused retry of historical partial evidence is counted below
+			// as failed, not also as skipped. Keep file outcomes disjoint.
+			for _, skipped := range imp.Skipped {
+				sf, err := svc.store.GetSourceFile(skipped.SourceFileID)
+				if err != nil {
+					return fail(err)
+				}
+				if sf.ImportStatus == model.SourceFileFailed {
+					res.FilesSkipped--
+				}
+			}
+		}
+		// Persisted failures may predate this attempt (including a crash after
+		// recording failure but before finishing the job). Never report zero
+		// failures merely because the importable-ID filter omitted those sources.
+		failedCount, err := svc.store.CountFailedSourceFiles(colID)
 		if err != nil {
-			slog.Warn("pipeline: nested memory image import failed", "job", job.ID, "path", rc.Path, "error", err)
-			res.FilesFailed++
-			continue
+			return fail(err)
 		}
-		res.FilesImported += len(imp.Imported)
-		res.FilesSkipped += len(imp.Skipped)
-		res.FilesFailed += len(imp.ParseFailures)
+		if failedCount > colFailed {
+			colFailed = failedCount
+		}
+		res.FilesFailed += colFailed
+		if byCat, err := svc.store.CountFailedSourceFilesByCategory(colID); err == nil {
+			for k, v := range byCat {
+				filesFailedByCat[k] += v
+			}
+		}
+		// A memory image found inside a local folder is its own collection; import
+		// it like the folder so an unattended run does not leave it unanalysed. The
+		// images are derived from the case, not from this attempt's discovery, so a
+		// resumed job finds them too. One image that fails to import is a warning on
+		// that image: it must not stop the analysis of the rest of the evidence.
+		if len(lpaths) > i && lpaths[i] != "" {
+			for _, rc := range svc.nestedMemoryCollections(job.CaseID, lpaths[i]) {
+				if st := cancelled(); st != nil {
+					return st
+				}
+				if err := svc.store.ReconcileCollectionImports(job.CaseID, rc.CollectionID); err != nil {
+					return fail(err)
+				}
+				rids, err := svc.EvidenceFileIDs(job.CaseID, rc.CollectionID, EvidenceFilter{})
+				if err != nil || len(rids) == 0 {
+					if err != nil {
+						slog.Warn("pipeline: nested memory image not listed", "job", job.ID, "path", rc.Path, "error", err)
+						res.FilesFailed++
+					}
+					continue
+				}
+				imp, err := svc.ImportEvidence(job.CaseID, rc.CollectionID, rids)
+				if err != nil {
+					slog.Warn("pipeline: nested memory image import failed", "job", job.ID, "path", rc.Path, "error", err)
+					res.FilesFailed++
+					continue
+				}
+				res.FilesImported += len(imp.Imported)
+				res.FilesSkipped += len(imp.Skipped)
+				res.FilesFailed += len(imp.ParseFailures)
+			}
+		}
+	}
+	if len(filesFailedByCat) > 0 {
+		res.FilesFailedByCategory = filesFailedByCat
 	}
 	if n, err := s.store.CountEvents(job.CaseID); err == nil {
 		res.Events = n
 	}
-	svc.setStage(job.ID, model.StageImport, &collectionID,
-		&PipelineProgress{Stage: model.StageImport, FilesImported: res.FilesImported, FilesSkipped: res.FilesSkipped, FilesFailed: res.FilesFailed})
+	svc.setStage(job.ID, model.StageImport, &collectionID, &PipelineProgress{
+		Stage: model.StageImport, FilesImported: res.FilesImported, FilesSkipped: res.FilesSkipped, FilesFailed: res.FilesFailed,
+		ItemsTotal: totalItems, ItemsDone: totalItems, CollectionIDs: append([]string(nil), discovered...),
+	})
 
-	// ---- analyze
+	// ---- analyze (one deterministic detection + cross-collection correlation pass across the case)
 	if !p.analyze() {
 		return nil
 	}
 	if st := cancelled(); st != nil {
 		return st
 	}
-	svc.setStage(job.ID, model.StageAnalyze, &collectionID, &PipelineProgress{Stage: model.StageAnalyze})
+	svc.setStage(job.ID, model.StageAnalyze, &collectionID, &PipelineProgress{
+		Stage: model.StageAnalyze, ItemsTotal: totalItems, ItemsDone: totalItems, CollectionIDs: append([]string(nil), discovered...),
+	})
 	sum, err := svc.AnalyzeCase(job.CaseID)
 	if err != nil {
 		slog.Warn("pipeline: analysis failed", "job", job.ID, "error", err)
@@ -485,19 +656,80 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 	}
 	res.Analyzed, res.Findings, res.Correlations = true, len(sum.Findings), len(sum.Correlations)
 
+	// ---- enrich (optional pseudonymized AI narrative synthesis; always non-fatal)
+	if st := cancelled(); st != nil {
+		return st
+	}
+	if p.IncludeAI != nil && !*p.IncludeAI {
+		res.AIStatus = PipelineAISkippedDisabled
+		res.AIInsightAdded = false
+	} else {
+		enrichCtx, enrichCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		res.AIStatus, res.AIInsightAdded = svc.runNarrativeForPipeline(enrichCtx, job.CaseID, func() {
+			svc.setStage(job.ID, model.StageEnrich, &collectionID, &PipelineProgress{
+				Stage: model.StageEnrich, ItemsTotal: totalItems, ItemsDone: totalItems, CollectionIDs: append([]string(nil), discovered...),
+			})
+		})
+		enrichCancel()
+	}
+
 	// ---- report: the analysed case is written out as a bundle, so it
 	// exists on disk without anyone asking for it.
 	if st := cancelled(); st != nil {
 		return st
 	}
-	svc.setStage(job.ID, model.StageReport, &collectionID, &PipelineProgress{Stage: model.StageReport})
+	svc.setStage(job.ID, model.StageReport, &collectionID, &PipelineProgress{
+		Stage: model.StageReport, ItemsTotal: totalItems, ItemsDone: totalItems, CollectionIDs: append([]string(nil), discovered...),
+	})
 	stored, err := svc.GenerateCaseReport(job.CaseID, job.ID)
 	if err != nil {
 		slog.Warn("pipeline: report generation failed", "job", job.ID, "error", err)
 		return fail(err)
 	}
 	res.ReportFile, res.ReportSHA256 = stored.File, stored.SHA256
+	res.ReportHTMLPath = "/api/cases/" + job.CaseID + "/report.html"
+	res.ReportZipPath = "/api/cases/" + job.CaseID + "/report.zip"
+	res.ReportPDFPath = "/api/cases/" + job.CaseID + "/report.pdf"
 	return nil
+}
+
+// waitForMemoryScanCommit waits for an in-process asynchronous memory-image
+// coverage/hashing scan (commitMemoryCatalogLater) to finish committing the
+// collection row in SQLite before the pipeline proceeds to StageImport.
+func (s *Service) waitForMemoryScanCommit(jobID, collectionID string, cancelled func() *pipelineStop) *pipelineStop {
+	p, started := s.MemoryScanProgress(collectionID)
+	if !started {
+		return nil
+	}
+	var doneSince time.Time
+	for {
+		if st := cancelled(); st != nil {
+			return st
+		}
+		if p.Error != "" {
+			return &pipelineStop{model.JobFailed, p.Error}
+		}
+		if p.Done {
+			if _, err := s.store.GetCollection(collectionID); err == nil {
+				return nil
+			}
+			if doneSince.IsZero() {
+				doneSince = time.Now()
+			} else if time.Since(doneSince) > 10*time.Second {
+				// Re-check once more in case commitMemoryCatalogLater recorded a failure.
+				if latest, ok := s.MemoryScanProgress(collectionID); ok && latest.Error != "" {
+					return &pipelineStop{model.JobFailed, latest.Error}
+				}
+				return &pipelineStop{model.JobFailed, "memory image discovery did not commit its collection"}
+			}
+		}
+		time.Sleep(250 * time.Millisecond)
+		var ok bool
+		p, ok = s.MemoryScanProgress(collectionID)
+		if !ok {
+			return nil
+		}
+	}
 }
 
 // discoverUploadSession verifies an uploaded file against the digest the

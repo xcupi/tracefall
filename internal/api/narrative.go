@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -426,4 +427,206 @@ func sentencesOf(n model.Narrative) []narrative.Sentence {
 	var out []narrative.Sentence
 	_ = json.Unmarshal([]byte(n.SentencesJSON), &out)
 	return out
+}
+
+// Pipeline AI outcome status strings recorded on PipelineResult.AIStatus.
+const (
+	PipelineAIAdded               = "added"
+	PipelineAINoAdditionalInsight = "no_additional_insight"
+	PipelineAISkippedUnconfigured = "skipped_unconfigured"
+	PipelineAISkippedEgress       = "skipped_egress"
+	PipelineAISkippedNoFindings   = "skipped_no_findings"
+	PipelineAISkippedDisabled     = "skipped_disabled"
+	PipelineAIFailedNonFatal      = "failed_nonfatal"
+)
+
+// runNarrativeForPipeline runs Tracefall's pseudonymized narrative synthesis
+// synchronously inside the ingest pipeline's optional StageEnrich.
+//
+// It enforces the exact same fail-closed egress and pseudonymization gates as
+// StartNarrative (ZERO bypass): remote providers require egress >= pseudonymized,
+// local loopback providers are allowed locally, and narrative.Prepare must pass
+// leak checks before anything is transmitted.
+//
+// Every error, timeout, or unusable model output is strictly non-fatal so the
+// ingest pipeline always proceeds to deterministic report generation. If onStart
+// is non-nil, it is invoked only after pre-flight checks confirm enrichment will
+// actually run.
+func (s *Service) runNarrativeForPipeline(ctx context.Context, caseID string, onStart func()) (string, bool) {
+	client, release, leaseErr := s.llm.acquire()
+	if leaseErr != nil {
+		slog.Warn("pipeline: narrative skipped; llm provider busy", "case", caseID, "error", leaseErr)
+		return PipelineAIFailedNonFatal, false
+	}
+	released := false
+	releaseOnce := func() {
+		if !released {
+			released = true
+			release()
+		}
+	}
+	defer releaseOnce()
+
+	lvl, err := s.EgressLevel(caseID)
+	if err != nil {
+		slog.Warn("pipeline: narrative failed to read egress level", "case", caseID, "error", err)
+		return PipelineAIFailedNonFatal, false
+	}
+	configured, allowed, local := narrativeAllowed(client, lvl)
+	if !configured {
+		return PipelineAISkippedUnconfigured, false
+	}
+	if !allowed {
+		return PipelineAISkippedEgress, false
+	}
+
+	s.narr.mu.Lock()
+	if r := s.narr.runs[caseID]; r != nil && r.snapshot().State == "running" {
+		s.narr.mu.Unlock()
+		slog.Warn("pipeline: narrative skipped; another summary run is active", "case", caseID)
+		return PipelineAIFailedNonFatal, false
+	}
+	s.narr.mu.Unlock()
+
+	findings, err := s.store.ListFindings(caseID)
+	if err != nil {
+		slog.Warn("pipeline: narrative failed to list findings", "case", caseID, "error", err)
+		return PipelineAIFailedNonFatal, false
+	}
+	if len(findings) == 0 {
+		return PipelineAISkippedNoFindings, false
+	}
+
+	if onStart != nil {
+		onStart()
+	}
+
+	sel := narrative.Select(findings, narrative.DefaultLimits)
+	var ids []string
+	for _, f := range sel {
+		ids = append(ids, f.SupportingEvents...)
+	}
+	evs, err := s.store.EventsByIDs(ids)
+	if err != nil {
+		slog.Warn("pipeline: narrative failed to load cited events", "case", caseID, "error", err)
+		return PipelineAIFailedNonFatal, false
+	}
+	byID := make(map[string]model.Event, len(evs))
+	for _, e := range evs {
+		if e.CaseID == caseID {
+			byID[e.ID] = e
+		}
+	}
+	names, err := s.store.CaseNames(caseID)
+	if err != nil {
+		if errors.Is(err, store.ErrTooManyNames) {
+			s.audit(caseID, model.AuditNarrativeRefused, model.TargetCase, caseID, "Automated pipeline summary stopped before sending: the case has more distinct names than the pseudonymizer can hold. Nothing was sent.")
+		}
+		slog.Warn("pipeline: narrative refused while collecting case names", "case", caseID, "error", err)
+		return PipelineAIFailedNonFatal, false
+	}
+	pr, err := narrative.Prepare(narrative.Input{
+		Findings: findings,
+		Events:   byID,
+		Names:    narrative.Names{Hosts: names.Hosts, Users: names.Users, Domains: names.Domains},
+	})
+	if err != nil {
+		if errors.Is(err, narrative.ErrLeak) {
+			// the message names kinds of text, never values
+			s.audit(caseID, model.AuditNarrativeRefused, model.TargetCase, caseID, "Automated pipeline summary stopped before sending: "+err.Error()+".")
+		}
+		slog.Warn("pipeline: narrative refused before send", "case", caseID, "error", err)
+		return PipelineAIFailedNonFatal, false
+	}
+
+	host, _ := client.Destination()
+	sum := payloadHash(pr.System, pr.User)
+	where := "to " + host
+	if local {
+		where = "to a model on this machine (" + host + ")"
+	}
+	s.audit(caseID, model.AuditNarrativeRequested, model.TargetCase, caseID, fmt.Sprintf(
+		"Automated pipeline sending pseudonymized facts %s, model %s, at egress level %s: %d finding(s), %d event(s), %d characters. Names, addresses, identifiers and hashes are replaced by tokens and secrets are removed. SHA-256 of exactly what was sent: %s.",
+		where, client.ModelName(), lvl, len(pr.FindingIDs), len(pr.EventIDs), len(pr.System)+len(pr.User), sum))
+
+	runCtx, cancel := context.WithCancel(ctx)
+	run := &narrativeRun{cancel: cancel, st: NarrativeRun{State: "running", StartedAt: time.Now().UTC().Format(time.RFC3339)}}
+	s.narr.mu.Lock()
+	if r := s.narr.runs[caseID]; r != nil && r.snapshot().State == "running" {
+		s.narr.mu.Unlock()
+		cancel()
+		return PipelineAIFailedNonFatal, false
+	}
+	s.narr.runs[caseID] = run
+	s.narr.mu.Unlock()
+
+	n := model.Narrative{
+		ID: uuid.NewString(), CaseID: caseID, CreatedAt: time.Now().UTC(), Destination: host, Local: local, Model: client.ModelName(),
+		PayloadSystem: pr.System, PayloadUser: pr.User, PayloadSHA256: sum, FindingIDs: pr.FindingIDs, RequestedBy: s.auditActor(), SentencesJSON: "[]",
+	}
+	finish := func(state, reason, aiStatus string, added bool) (string, bool) {
+		if state != "finished" {
+			n.Status, n.Error = model.NarrativeError, reason
+		}
+		if serr := s.store.SaveNarrative(n); serr != nil && state == "finished" {
+			state, reason = "failed", "could not store the draft"
+			aiStatus, added = PipelineAIFailedNonFatal, false
+		}
+		run.cancel()
+		s.audit(caseID, model.AuditNarrativeFinished, model.TargetCase, caseID, fmt.Sprintf(
+			"Automated pipeline summary request %s: %d sentence(s) kept, %d dropped by validation.%s%s",
+			state, len(sentencesOf(n)), n.Rejected,
+			map[bool]string{true: fmt.Sprintf(" %d prompt and %d completion tokens.", n.PromptTokens, n.CompletionTokens), false: ""}[n.PromptTokens > 0 || n.CompletionTokens > 0],
+			map[bool]string{true: " " + reason + ".", false: ""}[reason != ""]))
+		run.mu.Lock()
+		releaseOnce()
+		run.st.State, run.st.FinishedAt, run.st.Reason = state, time.Now().UTC().Format(time.RFC3339), reason
+		run.mu.Unlock()
+		return aiStatus, added
+	}
+
+	msgs := []llm.Message{{Role: "system", Content: pr.System}, {Role: "user", Content: pr.User}}
+	res, err := client.Chat(runCtx, msgs)
+	var rl *llm.RateLimitError
+	if errors.As(err, &rl) {
+		select {
+		case <-runCtx.Done():
+			return finish("cancelled", "cancelled", PipelineAIFailedNonFatal, false)
+		case <-time.After(rl.RetryAfter):
+		}
+		res, err = client.Chat(runCtx, msgs)
+	}
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		slog.Warn("pipeline: narrative timed out or cancelled (non-fatal)", "case", caseID, "error", err)
+		return finish("failed", safeEnrichError(err), PipelineAIFailedNonFatal, false)
+	case err != nil:
+		slog.Warn("pipeline: narrative request failed (non-fatal)", "case", caseID, "error", err)
+		return finish("failed", safeEnrichError(err), PipelineAIFailedNonFatal, false)
+	}
+	if runCtx.Err() != nil {
+		return finish("cancelled", "cancelled", PipelineAIFailedNonFatal, false)
+	}
+
+	n.RawAnswer, n.PromptTokens, n.CompletionTokens = res.Content, res.PromptTokens, res.CompletionTokens
+	if res.Model != "" {
+		n.Model = res.Model
+	}
+	draft, verr := pr.Validate(res.Content)
+	n.Rejected = draft.Rejected
+	if len(draft.Reasons) > 0 {
+		b, _ := json.Marshal(draft.Reasons)
+		n.ReasonsJSON = string(b)
+	}
+	if draft.NoAdditionalInsight {
+		n.Status = model.NarrativeNoAdditionalInsight
+		return finish("finished", "no additional insight beyond deterministic findings", PipelineAINoAdditionalInsight, false)
+	}
+	if verr != nil || len(draft.Sentences) == 0 {
+		return finish("failed", "the model's answer had no sentence that passed validation", PipelineAINoAdditionalInsight, false)
+	}
+	b, _ := json.Marshal(draft.Sentences)
+	n.SentencesJSON = string(b)
+	n.Status = model.NarrativeOK
+	return finish("finished", "", PipelineAIAdded, true)
 }

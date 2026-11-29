@@ -35,6 +35,7 @@ const (
 	StageDiscover  = "discover"
 	StageImport    = "import"
 	StageAnalyze   = "analyze"
+	StageEnrich    = "enrich"
 	StageReport    = "report"
 	StageComplete  = "complete"
 	StageFailed    = "failed"

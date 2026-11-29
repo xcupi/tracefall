@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"tracefall/internal/ad1"
 	"tracefall/internal/archive"
@@ -461,6 +463,73 @@ func (h *handlers) discoverEvidenceUpload(w http.ResponseWriter, r *http.Request
 	}
 	defer r.MultipartForm.RemoveAll()
 
+	if autoAnalyzeParam(r.URL.Query().Get("auto_analyze")) {
+		headers := r.MultipartForm.File["file"]
+		if len(headers) == 0 {
+			writeError(w, http.StatusBadRequest, `missing uploaded file (expected multipart form field "file")`)
+			return
+		}
+		svc := h.as(r)
+		var uploadIDs []string
+		abortAll := func() {
+			for _, uid := range uploadIDs {
+				_ = svc.AbortUpload(id, uid)
+			}
+		}
+		for _, hdr := range headers {
+			f, err := hdr.Open()
+			if err != nil {
+				abortAll()
+				writeError(w, http.StatusBadRequest, "could not read uploaded file: "+err.Error())
+				return
+			}
+			u, err := svc.CreateUpload(id, UploadInit{Filename: hdr.Filename, Size: hdr.Size}, h.maxUploadBytes)
+			if err != nil {
+				f.Close()
+				abortAll()
+				h.fail(w, err)
+				return
+			}
+			uploadIDs = append(uploadIDs, u.ID)
+			var off int64
+			for off < hdr.Size {
+				chunk := hdr.Size - off
+				if chunk > maxUploadChunkBytes {
+					chunk = maxUploadChunkBytes
+				}
+				u, err = svc.AppendUploadChunk(id, u.ID, off, io.LimitReader(f, chunk))
+				if err != nil {
+					f.Close()
+					abortAll()
+					h.fail(w, err)
+					return
+				}
+				off = u.Received
+			}
+			f.Close()
+			if _, err := svc.CompleteUpload(id, u.ID); err != nil {
+				abortAll()
+				h.fail(w, err)
+				return
+			}
+		}
+		analyze := true
+		params := IngestJobParams{Analyze: &analyze, IncludeAI: parseOptionalBoolParam(r.URL.Query().Get("include_ai"))}
+		if len(uploadIDs) == 1 {
+			params.UploadID = uploadIDs[0]
+		} else {
+			params.UploadIDs = uploadIDs
+		}
+		job, err := svc.EnqueueIngest(id, params)
+		if err != nil {
+			abortAll()
+			h.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, toJobResponse(job))
+		return
+	}
+
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, `missing uploaded file (expected multipart form field "file")`)
@@ -473,6 +542,24 @@ func (h *handlers) discoverEvidenceUpload(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func autoAnalyzeParam(raw string) bool {
+	v := strings.TrimSpace(strings.ToLower(raw))
+	return v == "1" || v == "true"
+}
+
+func parseOptionalBoolParam(raw string) *bool {
+	switch strings.TrimSpace(strings.ToLower(raw)) {
+	case "1", "true":
+		t := true
+		return &t
+	case "0", "false":
+		f := false
+		return &f
+	default:
+		return nil
+	}
 }
 
 // deleteCollection permanently removes an entire evidence collection.
