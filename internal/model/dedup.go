@@ -171,6 +171,14 @@ func (e Event) ComputeDedupHash() string {
 		switch e.EventType {
 		case EventMemoryInjection:
 			parts = append(parts, e.Extra["start_vpn"], e.Extra["end_vpn"])
+		case EventMemoryFileContent:
+			// Recovered file content from memory (windows.dumpfiles) can emit
+			// multiple parts for the same FilePath (e.g. DataSectionObject vs
+			// ImageSectionObject) or distinct FILE_OBJECTs sharing a path at
+			// the same snapshot time. Keep the content hash, memory cache
+			// section, and FILE_OBJECT offset emitted by the parser so distinct
+			// files/parts stay distinct while identical re-imports deduplicate.
+			parts = append(parts, e.Extra["sha256"], e.Extra["memory_cache"], e.Extra["file_object_offset"])
 		case EventMemoryService:
 			parts = append(parts, e.Extra["service_name"], e.Extra["state"],
 				e.Extra["start_type"], e.Extra["service_type"], e.Extra["binary_registry"], e.Extra["dll"])

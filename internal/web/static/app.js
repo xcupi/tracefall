@@ -5103,6 +5103,7 @@ function renderOverviewTab(content, caseId) {
           <div id="ingest-error"></div>
           <div id="ingest-progress"></div>
         </details>
+        ${renderMemoryWatchForm(caseId)}
       </div>
       <div id="memory-watch-list"></div>
       <div id="collections-list">${renderCollectionsList(caseId, collections)}</div>
@@ -5116,7 +5117,9 @@ function renderOverviewTab(content, caseId) {
   wireCollectionIntegrity(caseId, document.getElementById("collections-list"));
   wireMemoryNovelty(caseId, document.getElementById("collections-list"));
   wirePendingScanRefresh(caseId, document.getElementById("collections-list"));
-  wireMemoryWatch(caseId, document.getElementById("memory-watch-list"));
+  const watchListEl = document.getElementById("memory-watch-list");
+  wireMemoryWatch(caseId, watchListEl);
+  wireMemoryWatchForm(caseId, document.getElementById("memory-watch-panel"), watchListEl);
   renderNotesSection(document.getElementById("case-notes"), caseId, "case", caseId);
   renderTagsSection(document.getElementById("case-tags"), caseId, "case", caseId);
 }
@@ -5592,6 +5595,83 @@ function memoryWatchHashLine(w) {
   return bits.join(" \u00b7 ");
 }
 
+function renderMemoryWatchForm(caseId) {
+  return `
+        <details id="memory-watch-panel" class="memory-watch-form" data-case-id="${esc(caseId)}" style="margin-top:16px">
+          <summary class="muted small" style="cursor:pointer">Watch a memory image being acquired</summary>
+          <p class="muted small">Register a server-side memory image path that is still being written or copied. Tracefall waits until the file stops changing for the stability window, verifies any expected hash, and optionally imports and analyses it automatically.</p>
+          <form id="memory-watch-form">
+            <div class="row" style="margin-top:8px">
+              <div style="flex:1">
+                <label class="small muted" for="memory-watch-path">Memory image path (on server)</label>
+                <input id="memory-watch-path" name="path" type="text" placeholder="/path/to/host.raw or /path/to/host.7z.001" required />
+              </div>
+              <div style="width:160px">
+                <label class="small muted" for="memory-watch-stable-minutes">Stable minutes</label>
+                <input id="memory-watch-stable-minutes" name="stable_minutes" type="number" min="1" step="1" value="30" />
+              </div>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <div style="flex:1">
+                <label class="small muted" for="memory-watch-sha256">Expected SHA-256 (optional)</label>
+                <input id="memory-watch-sha256" name="expected_sha256" type="text" placeholder="64 hex characters" />
+              </div>
+              <div style="flex:1">
+                <label class="small muted" for="memory-watch-md5">Expected MD5 (optional)</label>
+                <input id="memory-watch-md5" name="expected_md5" type="text" placeholder="32 hex characters" />
+              </div>
+              <div style="flex:1">
+                <label class="small muted" for="memory-watch-sha1">Expected SHA-1 (optional)</label>
+                <input id="memory-watch-sha1" name="expected_sha1" type="text" placeholder="40 hex characters" />
+              </div>
+            </div>
+            <div class="row between" style="margin-top:10px; align-items:center">
+              <label class="small" for="memory-watch-auto-analyze">
+                <input type="checkbox" id="memory-watch-auto-analyze" name="auto_analyze" checked />
+                Automatically import and analyse once stable and verified
+              </label>
+              <button type="submit" id="memory-watch-submit" class="secondary">Start Memory Watch</button>
+            </div>
+          </form>
+          <div id="memory-watch-error"></div>
+          <div id="memory-watch-status"></div>
+        </details>`;
+}
+
+function buildMemoryWatchPayload(fields) {
+  const path = String((fields && fields.path) || "").trim();
+  if (!path) {
+    return { error: "Memory image path is required." };
+  }
+  const rawStable = fields && fields.stable_minutes !== undefined && fields.stable_minutes !== ""
+    ? String(fields.stable_minutes).trim()
+    : "30";
+  const stableMinutes = Number(rawStable);
+  if (!Number.isInteger(stableMinutes) || stableMinutes < 1) {
+    return { error: "Stable minutes must be a positive whole number." };
+  }
+  const payload = {
+    path,
+    stable_minutes: stableMinutes,
+    auto_analyze: fields && fields.auto_analyze !== undefined ? Boolean(fields.auto_analyze) : true,
+  };
+  const sha256 = String((fields && fields.expected_sha256) || "").trim();
+  const md5 = String((fields && fields.expected_md5) || "").trim();
+  const sha1 = String((fields && fields.expected_sha1) || "").trim();
+  if (sha256) payload.expected_sha256 = sha256;
+  if (md5) payload.expected_md5 = md5;
+  if (sha1) payload.expected_sha1 = sha1;
+  return { payload };
+}
+
+async function submitMemoryWatch(caseId, payload) {
+  return api(`/cases/${encodeURIComponent(caseId)}/memory-watch`, {
+    method: "POST",
+    headers: { "X-Tracefall-Client": "dashboard" },
+    body: JSON.stringify(payload),
+  });
+}
+
 function renderMemoryWatchCard(w) {
   const phase = w.phase || "pending";
   const cls = phase === "failed" || phase === "hash_mismatch" ? "critical"
@@ -5601,6 +5681,9 @@ function renderMemoryWatchCard(w) {
   const stable = `stable window: ${w.stable_minutes} minute(s)`;
   const hash = memoryWatchHashLine(w);
   const mismatch = phase === "hash_mismatch" || w.hash_status === "mismatch";
+  const cancelBtn = !memoryWatchIsTerminal(w)
+    ? `<div style="margin-top:8px"><button type="button" class="secondary small memory-watch-cancel-btn" data-watch-cancel="${esc(w.id)}">Cancel watch</button></div>`
+    : "";
   return `
       <div class="collection-card memory-watch" data-watch="${esc(w.id)}" data-watch-phase="${esc(phase)}" tabindex="0">
         <div class="row between">
@@ -5612,6 +5695,7 @@ function renderMemoryWatchCard(w) {
         ${w.message ? `<p class="small" role="note">${esc(w.message)}${progress ? esc(progress) : ""}</p>` : ""}
         ${hash ? `<p class="mono small">${esc(hash)}</p>` : ""}
         ${mismatch ? `<p class="collection-coverage-warning small" role="note"><strong>Hash mismatch:</strong> the bytes do not match the expected evidence${w.analyze_on_mismatch ? "; results are labelled with the mismatch" : "; the image was not analysed"}.</p>` : ""}
+        ${cancelBtn}
       </div>`;
 }
 
@@ -5619,7 +5703,11 @@ function renderMemoryWatchCard(w) {
 // of them is still working. When the last active watch finishes, the evidence
 // list is refreshed once so the newly analysed collection appears.
 function wireMemoryWatch(caseId, root) {
-  if (!root || root.dataset.watchPoll === "1") return;
+  if (!root) return;
+  if (root.dataset.watchPoll === "1") {
+    if (typeof root._refreshMemoryWatch === "function") root._refreshMemoryWatch();
+    return;
+  }
   root.dataset.watchPoll = "1";
   let hadActive = false;
   let timer = null;
@@ -5651,11 +5739,89 @@ function wireMemoryWatch(caseId, root) {
     hadActive = hadActive || active;
     if (!active && timer !== null) {
       window.clearInterval(timer);
+      timer = null;
       delete root.dataset.watchPoll;
     }
   };
+  root._refreshMemoryWatch = refresh;
+  if (root.dataset.watchCancelWired !== "1") {
+    root.dataset.watchCancelWired = "1";
+    root.addEventListener("click", async (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest(".memory-watch-cancel-btn") : null;
+      if (!btn) return;
+      const watchId = btn.dataset.watchCancel;
+      if (!watchId) return;
+      btn.disabled = true;
+      try {
+        await api(`/cases/${encodeURIComponent(caseId)}/memory-watch/${encodeURIComponent(watchId)}`, {
+          method: "DELETE",
+          headers: { "X-Tracefall-Client": "dashboard" },
+        });
+        if (typeof root._refreshMemoryWatch === "function") root._refreshMemoryWatch();
+      } catch (e) {
+        btn.disabled = false;
+      }
+    });
+  }
   timer = window.setInterval(refresh, 5000);
   refresh();
+}
+
+function wireMemoryWatchForm(caseId, panel, listRoot) {
+  if (!panel || panel.dataset.watchFormWired === "1") return;
+  panel.dataset.watchFormWired = "1";
+  const form = panel.querySelector("#memory-watch-form");
+  const submitBtn = panel.querySelector("#memory-watch-submit");
+  const errBox = panel.querySelector("#memory-watch-error");
+  const statusBox = panel.querySelector("#memory-watch-status");
+  if (!form || !submitBtn) return;
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (errBox) errBox.innerHTML = "";
+    if (statusBox) statusBox.innerHTML = "";
+
+    const pathEl = panel.querySelector("#memory-watch-path");
+    const stableEl = panel.querySelector("#memory-watch-stable-minutes");
+    const sha256El = panel.querySelector("#memory-watch-sha256");
+    const md5El = panel.querySelector("#memory-watch-md5");
+    const sha1El = panel.querySelector("#memory-watch-sha1");
+    const autoEl = panel.querySelector("#memory-watch-auto-analyze");
+
+    const built = buildMemoryWatchPayload({
+      path: pathEl ? pathEl.value : "",
+      stable_minutes: stableEl ? stableEl.value : "30",
+      expected_sha256: sha256El ? sha256El.value : "",
+      expected_md5: md5El ? md5El.value : "",
+      expected_sha1: sha1El ? sha1El.value : "",
+      auto_analyze: autoEl ? autoEl.checked : true,
+    });
+    if (built.error) {
+      if (errBox) errBox.innerHTML = errorBox(new Error(built.error));
+      return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Starting...";
+    try {
+      const created = await submitMemoryWatch(caseId, built.payload);
+      if (statusBox) {
+        statusBox.innerHTML = `<p class="small" role="status">Memory watch active for <span class="mono">${esc((created && created.path) || built.payload.path)}</span> (${esc(memoryWatchPhaseLabel(created && created.phase))}).</p>`;
+      }
+      if (pathEl) pathEl.value = "";
+      if (sha256El) sha256El.value = "";
+      if (md5El) md5El.value = "";
+      if (sha1El) sha1El.value = "";
+      if (listRoot) {
+        wireMemoryWatch(caseId, listRoot);
+      }
+    } catch (e) {
+      if (errBox) errBox.innerHTML = errorBox(e);
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Start Memory Watch";
+    }
+  });
 }
 
 // ---------------- MEM-NOV: "memory-only" lens ----------------

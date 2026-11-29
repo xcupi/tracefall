@@ -236,6 +236,10 @@ func (s *Service) catalogAD1(caseID string, collection model.Collection, segment
 	// and ImportEvidence) during Phase 7 browser verification.
 	sourceFiles := make([]model.SourceFile, 0, 16)
 	var supported, unsupported, duplicate int
+	// hiveByLower and logRows let the catalog label a transaction log as the
+	// companion of the hive beside it once the container has been walked.
+	hiveByLower := map[string]string{}
+	var logRows []int
 
 	walkErr := c.Walk(func(e ad1.Entry) error {
 		if e.IsDir {
@@ -294,11 +298,21 @@ func (s *Service) catalogAD1(caseID string, collection model.Collection, segment
 		if embedded != "" {
 			seenHashes[embedded] = true
 		}
+		if supportedFile && artifactType == model.ArtifactRegistryHive {
+			hiveByLower[strings.ToLower(e.Path)] = e.Path
+		} else if !supportedFile && companionLogName(e.Name) {
+			logRows = append(logRows, len(sourceFiles))
+		}
 		sourceFiles = append(sourceFiles, sf)
 		return nil
 	})
 	if walkErr != nil {
 		return DiscoverResult{}, fmt.Errorf("%w: %v", ErrInvalidAD1, walkErr)
+	}
+	for _, i := range logRows {
+		if hive, ok := companionHiveOf(sourceFiles[i].Path, hiveByLower); ok {
+			sourceFiles[i].ParseCoverage = &model.ParseCoverage{CompanionOf: hive}
+		}
 	}
 
 	if len(sourceFiles) == 0 {
@@ -392,6 +406,15 @@ type ad1Extractor struct {
 	// the walk found them -- which is what makes "first size match, else
 	// last path match" reproducible from the index.
 	byPath map[string][]ad1.Entry
+	// logs indexes every non-directory entry named like a registry transaction
+	// log (*.LOG1, *.LOG2, *.LOG), by lower-cased cataloged path.
+	logs                map[string][]ad1.Entry
+	logsTruncated       bool
+	logCount            int
+	companionIndexLimit int
+	companionBytes      int64
+	companions          map[string][]model.HiveCompanion
+	rows                map[string]model.SourceFile
 }
 
 // newAD1Extractor opens the collection's image once and indexes it.
@@ -408,12 +431,24 @@ func (s *Service) newAD1Extractor(caseID, collectionID string) (*ad1Extractor, e
 	x := &ad1Extractor{
 		svc: s, caseID: caseID, collectionID: collectionID,
 		container: c, byPath: make(map[string][]ad1.Entry, 1024),
+		logs:                map[string][]ad1.Entry{},
+		companions:          map[string][]model.HiveCompanion{},
+		companionIndexLimit: maxCompanionIndex,
 	}
 	if err := c.Walk(func(e ad1.Entry) error {
 		if e.IsDir {
 			return nil
 		}
 		x.byPath[e.Path] = append(x.byPath[e.Path], e)
+		if companionLogName(e.Name) {
+			if x.logCount >= x.companionIndexLimit {
+				x.logsTruncated = true
+			} else {
+				x.logCount++
+				lk := strings.ToLower(e.Path)
+				x.logs[lk] = append(x.logs[lk], e)
+			}
+		}
 		return nil
 	}); err != nil {
 		c.Close()
@@ -445,49 +480,70 @@ func (x *ad1Extractor) entryFor(sf model.SourceFile) (ad1.Entry, bool) {
 }
 
 // extract materializes one entry's bytes under the collection's evidence
-// directory and records Tracefall's own SHA-256 of what it wrote.
+// directory and records Tracefall's own SHA-256 of what it wrote. When the
+// entry is a registry hive, sibling transaction logs (.LOG1/.LOG2/.LOG) are
+// extracted beside it so regf.OpenReplayed automatically replays them.
 func (x *ad1Extractor) extract(sf model.SourceFile) error {
-	s := x.svc
 	entry, found := x.entryFor(sf)
 	if !found {
 		return fmt.Errorf("%w: %q no longer found in AD1 image", ad1.ErrNotFound, sf.Path)
 	}
-
-	evidenceDirAbs, err := filepath.Abs(s.files.EvidenceDir(x.caseID, x.collectionID))
+	sum, _, err := x.writeEntry(sf.Path, sf.OriginalFilename, entry, -1)
 	if err != nil {
-		return fmt.Errorf("resolving evidence directory: %w", err)
+		return err
 	}
-	dest := filepath.Join(evidenceDirAbs, filepath.FromSlash(sf.Path))
+	if err := x.svc.store.SetSourceFileSHA256(sf.ID, sum); err != nil {
+		return fmt.Errorf("recording extracted file hash: %w", err)
+	}
+	if sf.ArtifactType == model.ArtifactRegistryHive {
+		x.extractCompanions(sf)
+	}
+	return nil
+}
+
+// writeEntry copies one AD1 entry's bytes to its place under the collection's
+// evidence directory and returns its SHA-256 and byte count. When maxBytes >= 0,
+// extraction stops with errCompanionOversize if the decompressed stream exceeds
+// maxBytes (protecting against a container whose declared size is smaller than
+// its decompressed payload).
+func (x *ad1Extractor) writeEntry(relPath, originalFilename string, entry ad1.Entry, maxBytes int64) (string, int64, error) {
+	evidenceDirAbs, err := filepath.Abs(x.svc.files.EvidenceDir(x.caseID, x.collectionID))
+	if err != nil {
+		return "", 0, fmt.Errorf("resolving evidence directory: %w", err)
+	}
+	dest := filepath.Join(evidenceDirAbs, filepath.FromSlash(relPath))
 	// Belt-and-suspenders, mirroring internal/archive's safeJoin: entry
 	// names are already validated component-by-component during Walk
-	// (see ad1.validateEntryName), so sf.Path can't actually contain a
+	// (see ad1.validateEntryName), so relPath can't actually contain a
 	// ".." segment -- but a corrupt/hostile AD1 is exactly the situation
 	// where trusting only one layer of validation is the wrong call.
 	if rel, relErr := filepath.Rel(evidenceDirAbs, dest); relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("%w: entry path %q would resolve outside the extraction directory", ad1.ErrCorrupt, sf.Path)
+		return "", 0, fmt.Errorf("%w: entry path %q would resolve outside the extraction directory", ad1.ErrCorrupt, relPath)
 	}
 	var out *os.File
-	if wmirepo.BundleRole(strings.ToUpper(sf.OriginalFilename)) {
-		out, err = evidencepath.Create(evidenceDirAbs, sf.Path)
+	if wmirepo.BundleRole(strings.ToUpper(originalFilename)) {
+		out, err = evidencepath.Create(evidenceDirAbs, relPath)
 	} else {
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			return fmt.Errorf("creating destination directory for extracted AD1 entry: %w", err)
+			return "", 0, fmt.Errorf("creating destination directory for extracted AD1 entry: %w", err)
 		}
 		out, err = os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	}
 	if err != nil {
-		return fmt.Errorf("creating extracted file: %w", err)
+		return "", 0, fmt.Errorf("creating extracted file: %w", err)
 	}
 	defer out.Close()
 
 	h := sha256.New()
-	if _, err := x.container.Extract(entry, io.MultiWriter(out, h)); err != nil {
-		return err
+	dst := io.MultiWriter(out, h)
+	if maxBytes >= 0 {
+		dst = &boundedCompanionWriter{w: dst, remaining: maxBytes}
 	}
-	if err := s.store.SetSourceFileSHA256(sf.ID, hex.EncodeToString(h.Sum(nil))); err != nil {
-		return fmt.Errorf("recording extracted file hash: %w", err)
+	written, err := x.container.Extract(entry, dst)
+	if err != nil {
+		return "", written, err
 	}
-	return nil
+	return hex.EncodeToString(h.Sum(nil)), written, nil
 }
 
 // ad1SegmentPathsForCollection re-resolves an AD1 collection's segment

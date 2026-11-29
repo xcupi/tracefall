@@ -21,7 +21,7 @@ E01 / raw  ->  internal/image      container, per-chunk checksums, hash verifica
 
 | Layer | Supported | Reported, not read |
 |---|---|---|
-| Container | raw/dd (single or split `.001 .002 ...`), E01 / EWF1 (EnCase, libewf), multi-segment E01 | Ex01 (EWF2), L01 logical evidence, VMDK/VHD/VHDX/AFF4 |
+| Container | raw/dd (single or split `.001 .002 ...`), E01 / EWF1 (EnCase, libewf), multi-segment E01, VHD (fixed and dynamic), VHDX (fixed and dynamic, clean log), VMDK (monolithicSparse, streamOptimized, monolithicFlat, twoGbMaxExtentFlat, twoGbMaxExtentSparse) | Ex01 (EWF2), L01 logical evidence, AFF4; differencing VHD/VHDX, VHDX with non-empty log, VMDK child/snapshot chains and VMFS/device-backed VMDK extents |
 | Partitions | MBR, extended + logical, GPT (primary or backup), bare NTFS or ext volume with no table | dynamic disks (LDM) are named, not read |
 | File system | NTFS (MFT, attribute lists, data runs, sparse, alternate data streams, deleted entries); ext2, ext3 and ext4, read-only (in-use directory tree, extents and block maps, holes, hard links, freed inodes that still map data); FAT12, FAT16, FAT32 and exFAT, read-only (in-use tree, long names, cluster chains, contiguous exFAT files) | NTFS-compressed and EFS-encrypted streams (reported), BitLocker (reported), ext inline data and encrypted ext files (reported), APFS and HFS+ (reported) |
 
@@ -91,8 +91,10 @@ random byte damage (no panics, no hangs).
   import (walk). Fine for GB-scale images; for 500 GB expect minutes.
 - Only artifacts that a parser exists for are examined. The disk is not
   searched for anything else (no carving, no keyword search).
-- Container formats: EWF1 only. Segments over 2 GiB (EnCase overflow
-  offsets) are detected and refused, not guessed.
+- Container formats: EWF is EWF1 only (segments over 2 GiB / EnCase overflow
+  offsets are detected and refused, not guessed). Differencing VHD/VHDX disks,
+  VHDX images with a non-empty log, and VMDK snapshot chains or VMFS/device
+  extents are refused with a reason rather than guessed.
 
 ## ext2/3/4
 
@@ -228,12 +230,13 @@ with it:
 
 ### Boundaries
 
-- Only **disk images** (raw, E01, VHD, VHDX, VMDK) are covered. Folder, ZIP and
-  KAPE-style directory ingests extract the whole tree, so a log is beside its hive
-  already and `SiblingLogs` finds it. **AD1 containers are not covered:** they
-  extract only the selected entries (`ad1Extractor.extract`), so a hive imported
-  from an AD1 is still read without logs that were not selected. This is a known
-  gap, not a decision.
+- Both **disk images** (raw, E01, VHD, VHDX, VMDK) and **AD1 containers**
+  (`ad1Extractor.extract`) are covered under the same companion rules (same
+  directory, regular file, `regf.IsCompanionLogName`, `regf.MaxLogFileBytes` and
+  `maxCompanionTotalBytes` caps, `companion_of` catalog labels, and per-hive
+  `hive_replay` status). Folder, ZIP and KAPE-style directory ingests extract
+  the whole tree, so a log is beside its hive already and `SiblingLogs` finds
+  it.
 - Logs are found in the image only by name beside the hive; a log renamed or moved
   elsewhere is not found. Deleted (not in-use) logs are not recovered.
 - Replay rules are unchanged (Windows 8.1+ format, gap refused, first failing

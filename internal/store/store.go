@@ -707,6 +707,16 @@ func (s *Store) MarkSourceFileFailed(id string) error {
 	return err
 }
 
+// MarkSourceFileDuplicate transitions a source file from "discovered" to
+// "duplicate" once import confirms its content matches another file already
+// imported into this collection.
+func (s *Store) MarkSourceFileDuplicate(id string) error {
+	// Never from importing (would publish pending rows) or imported.
+	_, err := s.db.Exec(`UPDATE source_files SET import_status = ? WHERE id = ? AND import_status = ?`,
+		model.SourceFileDuplicate, id, model.SourceFileDiscovered)
+	return err
+}
+
 // MarkSourceFileFailedWithCoverage records a failed source together with what
 // the parser measured before it stopped, so the failure stays explainable. The
 // stored coverage states zero emitted events: nothing from a failed source is

@@ -1660,6 +1660,8 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			// What the extraction found beside a registry hive, next to the
 			// parser's own account of replaying it.
 			diskExtractor.mergeHiveReplay(&sf, parsed.Events)
+		} else if extractor != nil {
+			extractor.mergeHiveReplay(&sf, parsed.Events)
 		}
 		pending = append(pending, pendingImport{sourceFile: sf, events: parsed.Events, raw: parsed.Raw, nativeEvents: nativeForSource})
 		prog.fileParsed(len(parsed.Events), false)
@@ -1723,12 +1725,13 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			// the batch. ZIP/local-path collections normally never reach
 			// here at all (their discovery-time SHA-256 already flags
 			// same-content files as SourceFileDuplicate before either is
-			// selectable -- see catalogEvidenceDirectory); an AD1
-			// collection can, since its own discovery-time dedup only
-			// catches this when AD1 itself recorded a hash (see
-			// catalogAD1's doc comment) -- so this path exists
-			// specifically to keep that weaker guarantee from turning
-			// into a request-aborting error instead of a per-file skip.
+			// selectable -- see catalogEvidenceDirectory); an AD1 or
+			// disk-image collection can, since its own discovery-time
+			// dedup only catches this when a container hash was recorded
+			// (see catalogAD1's doc comment). Persist the duplicate
+			// status so triage/UI honestly show "duplicate" instead of
+			// leaving it selectable as "discovered".
+			_ = s.store.MarkSourceFileDuplicate(id)
 			skipped = append(skipped, ImportSkip{SourceFileID: id, Reason: "duplicate content already imported in this collection"})
 			prog.filePersisted(0, pf.eventCount())
 			continue
@@ -1783,6 +1786,7 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			cancelled = true
 			unprocessed += len(segQueue) - i
 		case errors.Is(err, store.ErrDuplicateSourceFile):
+			_ = s.store.MarkSourceFileDuplicate(job.sf.ID)
 			skipped = append(skipped, ImportSkip{SourceFileID: job.sf.ID, Reason: "duplicate content already imported in this collection"})
 			prog.filePersisted(0, records)
 		case err != nil:

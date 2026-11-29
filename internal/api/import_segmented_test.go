@@ -566,8 +566,8 @@ func TestSegmentedImportStopsTheQueueAfterAnAbortFailure(t *testing.T) {
 	}
 }
 
-// A duplicate-content source and a cancelled one go back to discovered, and the
-// failure of that step is never silent.
+// A cancelled source goes back to discovered, a duplicate-content source is
+// marked duplicate, and any other failure stays failed.
 func TestAbortSegmentedReturnsDuplicateAndCancelledSourcesToDiscovered(t *testing.T) {
 	for name, cause := range map[string]error{"duplicate": store.ErrDuplicateSourceFile, "cancelled": context.Canceled, "other": errors.New("boom")} {
 		t.Run(name, func(t *testing.T) {
@@ -580,8 +580,11 @@ func TestAbortSegmentedReturnsDuplicateAndCancelledSourcesToDiscovered(t *testin
 				t.Fatalf("abortSegmented = %v, want the cause preserved", err)
 			}
 			want := model.SourceFileFailed
-			if name != "other" {
+			switch name {
+			case "cancelled":
 				want = model.SourceFileDiscovered
+			case "duplicate":
+				want = model.SourceFileDuplicate
 			}
 			if sf, _ := env.svc.store.GetSourceFile(src); sf.ImportStatus != want {
 				t.Errorf("status = %q, want %q", sf.ImportStatus, want)

@@ -26,6 +26,9 @@ func TestDedupHash_MemoryObjectAttributesRemainDistinct(t *testing.T) {
 		{"connection state", EventNetworkConnection, "state", "ESTABLISHED", "CLOSED"},
 		{"listener local port", EventNetworkListener, "local_port", "135", "445"},
 		{"listener protocol", EventNetworkListener, "protocol", "TCPv4", "UDPv4"},
+		{"file content sha256", EventMemoryFileContent, "sha256", "aaaa", "bbbb"},
+		{"file content cache", EventMemoryFileContent, "memory_cache", "DataSectionObject", "ImageSectionObject"},
+		{"file content file object offset", EventMemoryFileContent, "file_object_offset", "0x1000", "0x2000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := Event{EventType: tc.typ, ArtifactType: ArtifactMemoryAnalysis, PID: 600,
@@ -92,5 +95,64 @@ func TestDedupHash_MemoryFixPreservesHistoricalNonMemoryIdentity(t *testing.T) {
 	const historicalNetwork = "11a2b7a6b15bf24194d18eaaa52659e985141d8b99fc53f2da1ddacd88f7f305"
 	if got := network.ComputeDedupHash(); got != historicalNetwork {
 		t.Fatalf("non-memory network event changed identity: %s", got)
+	}
+}
+
+func TestDedupHash_MemoryFileContentDistinctFilesAndIdenticalReimport(t *testing.T) {
+	at := time.Date(2026, 2, 1, 9, 30, 0, 0, time.UTC)
+	base := Event{
+		EventType:    EventMemoryFileContent,
+		ArtifactType: ArtifactMemoryAnalysis,
+		Host:         "WKSTN-042",
+		Timestamp:    at,
+		FilePath:     `\Tools\a.exe`,
+		Extra: map[string]string{
+			"sha256":             "abababababababababababababababababababababababababababababababab",
+			"memory_cache":       "DataSectionObject",
+			"file_object_offset": "0xfa8001234560",
+			"observation":        "bytes read back from memory",
+		},
+	}
+
+	// Same path, different memory cache section (DataSectionObject vs ImageSectionObject)
+	// and different hash must NOT collapse.
+	otherCache := base
+	otherCache.Extra = maps.Clone(base.Extra)
+	otherCache.Extra["memory_cache"] = "ImageSectionObject"
+	otherCache.Extra["sha256"] = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+	if base.ComputeDedupHash() == otherCache.ComputeDedupHash() {
+		t.Fatal("two distinct memory file parts (DataSectionObject vs ImageSectionObject) collapsed to the same dedup hash")
+	}
+
+	// Different file path at the same snapshot time must NOT collapse.
+	otherFile := base
+	otherFile.FilePath = `\Tools\b.exe`
+	if base.ComputeDedupHash() == otherFile.ComputeDedupHash() {
+		t.Fatal("two distinct file_content_from_memory paths collapsed to the same dedup hash")
+	}
+
+	// Same path and cache but different kernel FILE_OBJECT offset must NOT collapse.
+	otherObj := base
+	otherObj.Extra = maps.Clone(base.Extra)
+	otherObj.Extra["file_object_offset"] = "0xfa8009999990"
+	if base.ComputeDedupHash() == otherObj.ComputeDedupHash() {
+		t.Fatal("two distinct FILE_OBJECT offsets collapsed to the same dedup hash")
+	}
+
+	// Identical file re-imported in another collection with different provenance
+	// and renderer notes MUST deduplicate to the same hash.
+	reimport := base
+	reimport.Extra = maps.Clone(base.Extra)
+	reimport.CaseID = "case-2"
+	reimport.CollectionID = "col-2"
+	reimport.SourceFileID = "sf-2"
+	reimport.RawEvidenceID = "raw-2"
+	reimport.SourceReference = "windows.dumpfiles file 9 part 3"
+	reimport.Confidence = 0.5
+	reimport.Extra["observation"] = "different renderer note"
+	reimport.Extra["indicators"] = "different indicator list"
+	if base.ComputeDedupHash() != reimport.ComputeDedupHash() {
+		t.Fatalf("identical file_content_from_memory re-import produced different dedup hashes:\nbase=%s\nreimport=%s",
+			base.ComputeDedupHash(), reimport.ComputeDedupHash())
 	}
 }

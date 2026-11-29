@@ -346,9 +346,9 @@ func (s *Service) importSegmented(job segmentedJob, caseID, collectionID, root s
 }
 
 // abortSegmented removes every pending segment of the source. A cancelled
-// import or a duplicate-content source goes back to discovered, exactly as the
-// single-transaction path leaves it (nothing was imported, nothing failed);
-// any other failure leaves it failed with the disclosed outcome.
+// import goes back to discovered, a duplicate-content source is marked
+// duplicate (matching the single-transaction path), and any other failure
+// leaves it failed with the disclosed outcome.
 func (s *Service) abortSegmented(id string, cause error, prog *progressSink) error {
 	if s.seg.noAbort {
 		return cause
@@ -366,6 +366,11 @@ func (s *Service) abortSegmented(id string, cause error, prog *progressSink) err
 		applied, rerr := s.store.RetryFailedSource(id)
 		if rerr != nil || !applied {
 			return fmt.Errorf("%w (and returning the source to discovered did not succeed: applied=%v err=%v)", cause, applied, rerr)
+		}
+		if errors.Is(cause, store.ErrDuplicateSourceFile) {
+			if derr := s.store.MarkSourceFileDuplicate(id); derr != nil {
+				return fmt.Errorf("%w (and marking the source duplicate did not succeed: %v)", cause, derr)
+			}
 		}
 	}
 	return cause
