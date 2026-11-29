@@ -30,22 +30,33 @@ const (
 	WebShell            = "web_shell"
 	Scanner             = "scanner_user_agent"
 	AdminInterfaceProbe = "admin_interface_probe"
+	TemplateInjection   = "template_injection"
+	MiddlewareBypass    = "middleware_auth_bypass"
+	Shellshock          = "shellshock"
+	PHPCGIExploit       = "php_cgi_exploitation"
 )
 
-// Technique returns the ATT&CK technique a category corresponds to.
-func Technique(category string) string {
+// Techniques returns the ATT&CK techniques a category corresponds to.
+func Techniques(category string) []string {
 	switch category {
 	case WebShell:
-		return "T1505.003"
+		return []string{"T1505.003"}
 	case Scanner:
-		return "T1595.002"
+		return []string{"T1595.002"}
 	case AdminInterfaceProbe:
-		return "T1595.003"
-	case CrossSiteScripting:
-		return "T1189"
+		return []string{"T1595.003"}
+	case Shellshock:
+		return []string{"T1190", "T1059.004"}
+	case PHPCGIExploit:
+		return []string{"T1190", "T1505.003"}
 	default:
-		return "T1190"
+		return []string{"T1190"}
 	}
+}
+
+// Technique returns the primary ATT&CK technique a category corresponds to.
+func Technique(category string) string {
+	return Techniques(category)[0]
 }
 
 // Label is a short human name for a category.
@@ -65,6 +76,14 @@ func Label(category string) string {
 		return "vulnerability scanner"
 	case AdminInterfaceProbe:
 		return "administration interface probe"
+	case TemplateInjection:
+		return "server-side template injection or JNDI lookup"
+	case MiddlewareBypass:
+		return "middleware authentication bypass"
+	case Shellshock:
+		return "Shellshock bash function injection"
+	case PHPCGIExploit:
+		return "PHP or CGI exploitation probe"
 	}
 	return category
 }
@@ -100,8 +119,45 @@ var urlPatterns = []pattern{
 	p(CommandInjection, "`[^`]+`|\\$\\([^)]+\\)"),
 	p(CommandInjection, `(?:cmd|command|exec|execute|shell|run)=.*(?:/bin/(?:ba)?sh|cmd\.exe|powershell)`),
 	p(CommandInjection, `\(\)\s*\{\s*[:\w]*;?\s*\}\s*;`), // () { :;}; (shellshock)
-	p(CrossSiteScripting, `<\s*script|javascript:|\bon(?:error|load|mouseover|focus)\s*=|<\s*(?:img|svg|iframe)[^>]*\s(?:src|onload)`),
+	p(CrossSiteScripting, `<\s*script|javascript:|\bon(?:error|load|mouseover|focus)\s*=|<\s*(?:img|svg|iframe)[^>]*\s(?:src|onload)|\bdocument\.(?:cookie|domain|write\s*\()|\balert\s*\(`),
 }
+
+// xssPattern matches cross-site scripting constructs in decoded request URLs
+// and referrers.
+var xssPattern = regexp.MustCompile(`(?i)<\s*script|javascript:|\bon(?:error|load|mouseover|focus)\s*=|<\s*(?:img|svg|iframe)[^>]*\s(?:src|onload)|\bdocument\.(?:cookie|domain|write\s*\()|\balert\s*\(`)
+
+// shellshockRe matches bash function-definition exploit payloads ("() { :;};"
+// and bare "() {") across URI, User-Agent, Referer, and extra header fields.
+var shellshockRe = regexp.MustCompile(`\(\)\s*\{`)
+
+// middlewareBypassRe matches the Next.js middleware bypass header indicator.
+var middlewareBypassRe = regexp.MustCompile(`(?i)x-middleware-subrequest`)
+
+// templateInjectionPatterns match SSTI and Log4Shell/JNDI lookup payloads
+// across decoded URI, User-Agent, Referer, and extra header fields.
+var templateInjectionPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\$\{\s*jndi\s*:`),
+	regexp.MustCompile(`(?i)\$\{\s*\$\{(?:lower|upper|env|sys|java|::-)[^}]*\}`),
+	regexp.MustCompile(`(?i)\{\{\s*(?:\d+\s*[*+\-/]\s*['"]?\d+['"]?|(?:config|self|request|cycler|joiner|namespace|lipsum|__class__|__mro__|__subclasses__|__globals__|__builtins__|os\.popen)\b)`),
+	regexp.MustCompile(`(?i)\$\{\s*\d+\s*[*+\-/]\s*\d+\s*\}`),
+	regexp.MustCompile(`(?i)<%=\s*\d+\s*[*+\-/]\s*\d+\s*%>`),
+	regexp.MustCompile(`(?i)\{\%[^%]*\b(?:import|exec|eval|popen|__class__)\b`),
+}
+
+// phpCGIExploitPatterns match suspicious PHP/CGI RCE probes, wrappers,
+// argument injection flags, and high-risk CGI endpoints without flagging
+// ordinary benign scripts like /cgi-bin/count.cgi.
+var phpCGIExploitPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\b(?:eval|base64_decode|system|passthru|shell_exec|proc_open|popen)\s*\(`),
+	regexp.MustCompile(`(?i)\b(?:allow_url_include|auto_prepend_file|auto_append_file)\b`),
+	regexp.MustCompile(`(?i)(?:php://(?:input|filter)|expect://|data://text/plain)`),
+	regexp.MustCompile(`(?i)/cgi-bin/(?:php(?:-cgi|\d)?(?:\.exe)?|bash|sh|dash|ksh|cmd(?:\.exe)?|test-cgi|printenv)(?:[/?#\s]|$)`),
+	regexp.MustCompile(`(?i)php(?:-cgi|\d)?(?:\.exe)?\?[^#]*(?:-d\b|\xad\s*d\b)`),
+}
+
+// sensitiveAdminPath matches sensitive administrative endpoints used in
+// middleware bypass correlation.
+var sensitiveAdminPath = regexp.MustCompile(`(?i)^/(?:api/(?:v\d+/)?)?admin(?:/|$)`)
 
 // Admin interfaces that attackers probe. Matched against the path only.
 var adminPaths = regexp.MustCompile(`(?i)/(?:phpmyadmin|pma|myadmin|mysqladmin|phpmanager|adminer(?:\.php)?|manager/html|wp-login\.php|xmlrpc\.php|server-status|\.git/(?:config|head)|\.env|\.svn/entries|\.htpasswd)(?:/|$|\?)`)
@@ -164,6 +220,13 @@ func unhex(c byte) byte {
 // Classify returns the attack categories a request resembles, sorted and
 // without duplicates. uri is the logged request URL (path and query).
 func Classify(uri, userAgent string) []string {
+	return ClassifyRequest(uri, userAgent, "")
+}
+
+// ClassifyRequest inspects the logged request URL, user agent, referrer, and
+// any additional logged header/trailing fields, returning matching attack
+// categories sorted and without duplicates.
+func ClassifyRequest(uri, userAgent, referrer string, extra ...string) []string {
 	found := map[string]bool{}
 	decoded := Decode(uri)
 	for _, pt := range urlPatterns {
@@ -188,10 +251,96 @@ func Classify(uri, userAgent string) []string {
 	if userAgent != "" && scannerAgents.MatchString(userAgent) {
 		found[Scanner] = true
 	}
+
+	// Check decoded URI and referrer for PHP/CGI exploitation probes.
+	decodedRef := ""
+	if referrer != "" {
+		decodedRef = Decode(referrer)
+		if xssPattern.MatchString(decodedRef) {
+			found[CrossSiteScripting] = true
+		}
+	}
+	for _, re := range phpCGIExploitPatterns {
+		if re.MatchString(decoded) || (decodedRef != "" && re.MatchString(decodedRef)) {
+			found[PHPCGIExploit] = true
+			break
+		}
+	}
+
+	// Inspect URI, User-Agent, Referer, and extra logged fields for header-borne
+	// exploits: Shellshock, SSTI/Log4Shell, and Next.js middleware bypass.
+	fields := make([]string, 0, 3+len(extra))
+	if decoded != "" {
+		fields = append(fields, decoded)
+	}
+	if userAgent != "" {
+		fields = append(fields, Decode(userAgent))
+	}
+	if decodedRef != "" {
+		fields = append(fields, decodedRef)
+	}
+	for _, ex := range extra {
+		if ex != "" {
+			fields = append(fields, Decode(ex))
+		}
+	}
+	for _, f := range fields {
+		if shellshockRe.MatchString(f) {
+			found[Shellshock] = true
+		}
+		if middlewareBypassRe.MatchString(f) {
+			found[MiddlewareBypass] = true
+		}
+		if !found[TemplateInjection] {
+			for _, re := range templateInjectionPatterns {
+				if re.MatchString(f) {
+					found[TemplateInjection] = true
+					break
+				}
+			}
+		}
+	}
+
 	out := make([]string, 0, len(found))
 	for c := range found {
 		out = append(out, c)
 	}
 	sort.Strings(out)
 	return out
+}
+
+// IsNextJSProbe reports whether a request looks like Next.js internal/middleware
+// probing rather than ordinary static asset loading.
+func IsNextJSProbe(uri, status string) bool {
+	decoded := Decode(uri)
+	path := decoded
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	lower := strings.ToLower(path)
+	if !strings.HasPrefix(lower, "/_next/") {
+		return false
+	}
+	if strings.HasPrefix(lower, "/_next/static/") || strings.HasPrefix(lower, "/_next/image") {
+		if strings.Contains(lower, "middleware") || strings.Contains(lower, "admin") ||
+			strings.Contains(lower, "_buildmanifest") || strings.Contains(lower, "_ssgmanifest") {
+			return true
+		}
+		return len(status) == 3 && (status[0] == '4' || status[0] == '5')
+	}
+	return true
+}
+
+// IsSensitiveAdmin2xx reports whether a request received an HTTP 2xx status
+// on a sensitive administrative route such as /admin or /api/admin.
+func IsSensitiveAdmin2xx(uri, status string) bool {
+	if len(status) != 3 || status[0] != '2' {
+		return false
+	}
+	decoded := Decode(uri)
+	path := decoded
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	return sensitiveAdminPath.MatchString(path)
 }

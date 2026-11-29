@@ -34,6 +34,7 @@
 package webaccess
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -79,20 +80,34 @@ func (Parser) Detect(relPath string) bool {
 	return nameRe.MatchString(base)
 }
 
-// DetectContent recognises a log by its first line when the name does not
-// decide. The layout is specific enough (address, bracketed date with an
-// offset, a quoted request, a status) that no other text file matches it.
+// DetectContent recognises a log by its leading lines when the name does not
+// decide. It skips a leading UTF-8 BOM and leading blank lines and inspects up
+// to the first 10 complete non-empty lines. The layout is specific enough
+// (address, bracketed date with an offset, a quoted request, a status) that no
+// other text file matches it.
 func (Parser) DetectContent(header []byte) bool {
-	first := string(header)
-	if i := strings.IndexByte(first, '\n'); i >= 0 {
-		first = first[:i]
-	}
-	first = strings.TrimRight(first, "\r")
-	// A header cut off mid-line cannot be judged.
-	if i := strings.IndexByte(string(header), '\n'); i < 0 {
+	if len(header) == 0 || bytes.IndexByte(header, 0) >= 0 {
 		return false
 	}
-	return line.MatchString(first)
+	rest := strings.TrimPrefix(string(header), "\uFEFF")
+	checked := 0
+	for checked < 10 {
+		idx := strings.IndexByte(rest, '\n')
+		if idx < 0 {
+			// A header cut off mid-line cannot be judged.
+			return false
+		}
+		candidate := strings.TrimRight(rest[:idx], "\r")
+		rest = rest[idx+1:]
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		checked++
+		if line.MatchString(candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p Parser) ConfirmContent(header []byte) bool { return p.DetectContent(header) }
@@ -115,7 +130,7 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	if err != nil {
 		return parsers.ParseResult{}, err
 	}
-	text := strings.ToValidUTF8(string(raw), "\uFFFD")
+	text := strings.TrimPrefix(strings.ToValidUTF8(string(raw), "\uFFFD"), "\uFEFF")
 
 	sourceName := filepath.Base(absPath)
 	var out parsers.ParseResult

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	posixpath "path"
 	"path/filepath"
 	"strings"
 
@@ -116,9 +117,13 @@ func (s *Service) checkServerPath(path string) (string, error) {
 }
 
 // checkEvidenceTree refuses a folder that holds a symbolic link pointing
-// outside it. A link that stays inside the folder is harmless and is left
-// alone. The check runs before hashing or cataloguing, so a refused folder
-// leaves nothing behind.
+// outside it. Links that stay inside the folder, dangling relative links whose
+// lexical target stays inside the folder, and standard Linux OS triage symlinks
+// (such as /etc systemd unit links into /lib/systemd/system, /dev/null masks,
+// or /usr/share links captured by CatScale/UAC/CyLR) are admitted safely
+// without ever following or reading their targets: Tracefall never opens
+// symlinks during hashing, discovery, or import. The check runs before hashing
+// or cataloguing, so a refused folder leaves nothing behind.
 func checkEvidenceTree(root string) error {
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -132,14 +137,21 @@ func checkEvidenceTree(root string) error {
 		if d.Type()&fs.ModeSymlink == 0 {
 			return nil
 		}
-		target, err := filepath.EvalSymlinks(path)
-		if err != nil || !pathWithin(target, resolvedRoot) {
-			rel, relErr := filepath.Rel(resolvedRoot, path)
-			if relErr != nil {
-				rel = path
-			}
-			escapes = append(escapes, filepath.ToSlash(rel))
+		rel, relErr := filepath.Rel(resolvedRoot, path)
+		if relErr != nil {
+			rel = path
 		}
+		relSlash := filepath.ToSlash(rel)
+
+		target, evalErr := filepath.EvalSymlinks(path)
+		if evalErr == nil && pathWithin(target, resolvedRoot) {
+			return nil
+		}
+		rawTarget, readErr := os.Readlink(path)
+		if readErr == nil && isSafeTriageSymlink(resolvedRoot, path, relSlash, rawTarget, target, evalErr) {
+			return nil
+		}
+		escapes = append(escapes, relSlash)
 		return nil
 	})
 	if walkErr != nil {
@@ -153,6 +165,135 @@ func checkEvidenceTree(root string) error {
 		shown = shown[:5]
 	}
 	return fmt.Errorf("%w: %d link(s), for example %s", ErrEvidenceTreeEscapes, len(escapes), strings.Join(shown, ", "))
+}
+
+// linuxOSSystemPrefixes are non-sensitive Linux OS runtime, package, and
+// service-configuration paths routinely targeted by symlinks inside captured
+// /etc and /var triage trees (CatScale, UAC, CyLR, tar). Sensitive host
+// locations (/home, /root, /tmp, /etc/shadow, /etc/passwd, /etc/sudoers,
+// /etc/ssh) are intentionally excluded.
+var linuxOSSystemPrefixes = []string{
+	"/lib/",
+	"/lib32/",
+	"/lib64/",
+	"/usr/lib/",
+	"/usr/lib32/",
+	"/usr/lib64/",
+	"/usr/libexec/",
+	"/usr/share/",
+	"/usr/bin/",
+	"/usr/sbin/",
+	"/usr/include/",
+	"/usr/local/",
+	"/bin/",
+	"/sbin/",
+	"/run/",
+	"/var/run/",
+	"/var/lock/",
+	"/var/lib/",
+	"/var/cache/",
+	"/sys/",
+	"/opt/",
+	"/snap/",
+	"/etc/alternatives/",
+	"/etc/systemd/",
+	"/etc/init.d/",
+	"/etc/nginx/",
+	"/etc/apache2/",
+	"/etc/httpd/",
+	"/etc/ssl/",
+	"/etc/ca-certificates/",
+	"/etc/pki/",
+	"/etc/fonts/",
+	"/etc/pam.d/",
+	"/etc/cron.",
+	"/etc/rc",
+	"/etc/dbus-1/",
+	"/etc/udev/",
+	"/etc/apparmor",
+	"/etc/resolvconf/",
+	"/etc/NetworkManager/",
+	"/etc/logrotate",
+	"/etc/modprobe",
+	"/etc/modules-load",
+	"/etc/sysctl",
+	"/etc/tmpfiles",
+	"/etc/default/",
+	"/etc/X11/",
+	"/etc/xdg/",
+}
+
+// isSafeTriageSymlink reports whether a symlink outside resolvedRoot is a
+// benign captured OS triage link (never followed or read by Tracefall) rather
+// than an arbitrary escaping link into host files.
+func isSafeTriageSymlink(resolvedRoot, absPath, relSlash, rawTarget, resolvedTarget string, evalErr error) bool {
+	if rawTarget == "" {
+		return false
+	}
+	if strings.HasPrefix(rawTarget, "/") {
+		cleanRaw := posixpath.Clean(rawTarget)
+		if !isLinuxOSSystemTarget(cleanRaw) {
+			return false
+		}
+		if evalErr == nil {
+			return isLinuxOSSystemTarget(posixpath.Clean(filepath.ToSlash(resolvedTarget)))
+		}
+		return true
+	}
+	if evalErr != nil {
+		lexical := filepath.Clean(filepath.Join(filepath.Dir(absPath), rawTarget))
+		if pathWithin(lexical, resolvedRoot) {
+			return true
+		}
+		if vTarget, ok := virtualLinuxEtcTarget(resolvedRoot, relSlash, rawTarget); ok && isLinuxOSSystemTarget(vTarget) {
+			return true
+		}
+	}
+	return false
+}
+
+// virtualLinuxEtcTarget resolves a relative symlink located under an extracted
+// Linux etc directory (e.g. etc/localtime -> ../usr/share/zoneinfo/UTC) against
+// a virtual Linux root "/etc/...".
+func virtualLinuxEtcTarget(resolvedRoot, relSlash, rawTarget string) (string, bool) {
+	parts := strings.Split(relSlash, "/")
+	for i, part := range parts {
+		if part == "etc" && i+1 < len(parts) {
+			virtualDir := posixpath.Dir("/" + strings.Join(parts[i:], "/"))
+			return posixpath.Clean(posixpath.Join(virtualDir, rawTarget)), true
+		}
+	}
+	if filepath.Base(resolvedRoot) == "etc" {
+		virtualDir := posixpath.Dir("/etc/" + relSlash)
+		return posixpath.Clean(posixpath.Join(virtualDir, rawTarget)), true
+	}
+	return "", false
+}
+
+func isLinuxOSSystemTarget(clean string) bool {
+	if !strings.HasPrefix(clean, "/") {
+		return false
+	}
+	switch clean {
+	case "/dev/null", "/proc/mounts", "/proc/self/mounts",
+		"/etc/os-release", "/etc/lsb-release":
+		return true
+	}
+	if strings.HasPrefix(clean, "/proc/") && strings.HasSuffix(clean, "/mounts") {
+		mid := strings.TrimSuffix(strings.TrimPrefix(clean, "/proc/"), "/mounts")
+		if isAllDigits(mid) {
+			return true
+		}
+	}
+	for _, prefix := range linuxOSSystemPrefixes {
+		if strings.HasPrefix(clean, prefix) {
+			return true
+		}
+		if strings.HasSuffix(prefix, "/") && clean == strings.TrimSuffix(prefix, "/") {
+			return true
+		}
+	}
+	return false
 }
 
 // VerifyAudit checks the audit hash chain of one case and reports the result.

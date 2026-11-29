@@ -110,3 +110,69 @@ func TestParse_AFileOfAnotherFormatYieldsNothing(t *testing.T) {
 		t.Fatalf("an error-log line must not become a request: %d events", len(res.Events))
 	}
 }
+
+func TestDetectContent_LeadingBlankLinesAndBOM(t *testing.T) {
+	p := New()
+	entry := `192.0.2.10 - - [01/Apr/2025:11:37:17 +0000] "GET / HTTP/1.1" 200 8486 "-" "Mozilla/5.0 (X11; Linux x86_64)"` + "\n"
+
+	for _, tc := range []struct {
+		name   string
+		header []byte
+		want   bool
+	}{
+		{"single leading LF", []byte("\n" + entry), true},
+		{"multiple leading CRLF and spaces", []byte("\r\n   \r\n\t\n" + entry), true},
+		{"UTF-8 BOM directly before entry", append([]byte{0xEF, 0xBB, 0xBF}, []byte(entry)...), true},
+		{"UTF-8 BOM followed by blank lines", append([]byte{0xEF, 0xBB, 0xBF}, []byte("\r\n\n"+entry)...), true},
+		{"valid entry within first 10 non-empty lines", []byte("# rotated header\n# note\n" + entry), true},
+		{"valid entry after 10 non-empty non-matching lines", []byte("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n" + entry), false},
+		{"blank lines only", []byte("\n\r\n   \n\t\r\n"), false},
+		{"binary with NUL byte", append([]byte{0x7f, 'E', 'L', 'F', 0x00, '\n'}, []byte(entry)...), false},
+		{"non-access-log text", []byte("\n{\"level\":\"info\",\"msg\":\"started\"}\n<html><body>ok</body></html>\n"), false},
+		{"leading blank line then truncated entry without newline", []byte("\n" + entry[:len(entry)-1]), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := p.DetectContent(tc.header); got != tc.want {
+				t.Errorf("DetectContent(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+			if got := p.ConfirmContent(tc.header); got != tc.want {
+				t.Errorf("ConfirmContent(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParse_LeadingBlankLinesAndBOM(t *testing.T) {
+	p := New()
+	body := "\uFEFF\r\n\n" +
+		`192.0.2.10 - - [01/Apr/2025:11:37:17 +0000] "GET / HTTP/1.1" 200 8486 "-" "Mozilla/5.0"` + "\r\n" +
+		"\n" +
+		`192.0.2.11 - alice [01/Apr/2025:11:37:18 +0000] "POST /login HTTP/1.1" 302 0 "https://example.test/" "curl/8.5.0"` + "\n"
+
+	res, err := p.Parse(write(t, "access.log", body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Events) != 2 {
+		t.Fatalf("got %d events, want 2", len(res.Events))
+	}
+	if res.Events[0].NetworkSource != "192.0.2.10" {
+		t.Errorf("first NetworkSource = %q, want 192.0.2.10 (BOM must be stripped)", res.Events[0].NetworkSource)
+	}
+	if res.Events[0].SourceReference != "line:3" {
+		t.Errorf("first SourceReference = %q, want line:3", res.Events[0].SourceReference)
+	}
+	if res.Events[1].SourceReference != "line:5" || res.Events[1].User != "alice" {
+		t.Errorf("second event = %+v", res.Events[1])
+	}
+
+	// Also verify UTF-8 BOM directly attached to line 1 (no blank line) does not leak into NetworkSource.
+	bomDirect := "\uFEFF" + `192.0.2.12 - - [01/Apr/2025:11:37:19 +0000] "GET /ok HTTP/1.1" 200 10` + "\n"
+	res2, err := p.Parse(write(t, "bom-access.log", bomDirect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res2.Events) != 1 || res2.Events[0].NetworkSource != "192.0.2.12" {
+		t.Fatalf("BOM direct parse got %+v", res2.Events)
+	}
+}
