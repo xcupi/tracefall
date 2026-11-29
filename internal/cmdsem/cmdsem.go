@@ -136,15 +136,6 @@ var rules = []rule{
 	{ci(`\b(?:New-LocalUser|Set-LocalUser)\b`), Account, "user_added", "T1136.001", Medium, static("Local account created or changed (PowerShell)")},
 	{ci(`\bAdd-LocalGroupMember\b.*-Group\s+("[^"]+"|\S+)`), Account, "group_member_added", "T1098", Medium,
 		func(m []string) string { return "Member added to group " + unquote(m[1]) + " (PowerShell)" }},
-	{ci(`(?:^|[\s;&|/])(?:useradd|adduser)\s+(.*)`), Account, "user_added", "T1136.001", Medium,
-		func(m []string) string { return "Local account added" + lastToken(m[1], " ") }},
-	{ci(`(?:^|[\s;&|/])userdel\s+(?:-\w+\s+)*(\S+)`), Account, "user_deleted", "T1531", Low,
-		func(m []string) string { return "Local account deleted: " + m[1] }},
-	{ci(`(?:^|[\s;&|/])usermod\s+.*(?:-aG|-G|--append\s+--groups|--groups)\s+(\S+)`), Account, "group_member_added", "T1098", Medium,
-		func(m []string) string { return "User added to group(s) " + m[1] }},
-	{ci(`\bchpasswd\b`), Account, "password_set", "T1098", Low, static("Password set with chpasswd")},
-	{ci(`(?:^|[\s;&|/])gpasswd\s+(?:-a|--add)\s+(\S+)\s+(\S+)`), Account, "group_member_added", "T1098", Medium,
-		func(m []string) string { return "Added " + m[1] + " to group " + m[2] }},
 }
 
 // Analyze returns every semantic the command line carries, ordered by
@@ -178,6 +169,9 @@ func Analyze(cmdline string) []Semantic {
 		add(s)
 	}
 	for _, s := range iptablesSemantics(cmd) {
+		add(s)
+	}
+	for _, s := range linuxAccountSemantics(cmd) {
 		add(s)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -242,6 +236,325 @@ func iptablesSemantics(cmd string) []Semantic {
 		out = append(out, Semantic{Firewall, "rule_deleted", "iptables rule deleted from " + d[1], "T1562.004", Low})
 	}
 	return out
+}
+
+var (
+	uidZeroRe       = ci(`(?:^|\s)(?:-u\s+0\b|--uid\s+0\b)`)
+	usermodGroupsRe = ci(`(?:^|\s)(?:-aG|-G|--append\s+--groups|--groups)\s+(\S+)`)
+	gpasswdAddRe    = ci(`(?:^|\s)(?:-a|--add)\s+(\S+)\s+(\S+)`)
+	userdelTargetRe = regexp.MustCompile(`^(?:-\S+\s+)*([^\s-]\S*)`)
+)
+
+// linuxAccountSemantics extracts Linux local account/group modification intent
+// ONLY when useradd, adduser, userdel, usermod, gpasswd, or chpasswd is
+// actually invoked as the command of a shell segment (including via sudo/doas
+// or sh -c / bash -c wrappers). Package names passed as arguments to package
+// managers (e.g. "sudo apt-get install -y adduser libfontconfig1") are never
+// misclassified as account creation.
+func linuxAccountSemantics(cmd string) []Semantic {
+	var out []Semantic
+	for _, seg := range extractCommandSegments(cmd, 0) {
+		prog, rest := unwrapInvokedCommand(seg)
+		if prog == "" {
+			continue
+		}
+		switch prog {
+		case "useradd", "adduser":
+			if strings.TrimSpace(rest) == "" {
+				continue
+			}
+			s := Semantic{
+				Category:  Account,
+				Action:    "user_added",
+				Detail:    "Local account added" + lastToken(rest, " "),
+				Technique: "T1136.001",
+				Severity:  Medium,
+			}
+			if uidZeroRe.MatchString(rest) {
+				s.Severity = High
+				s.Detail += " with UID 0 (root-equivalent)"
+			}
+			out = append(out, s)
+		case "userdel":
+			if m := userdelTargetRe.FindStringSubmatch(strings.TrimSpace(rest)); m != nil {
+				out = append(out, Semantic{
+					Category:  Account,
+					Action:    "user_deleted",
+					Detail:    "Local account deleted: " + m[1],
+					Technique: "T1531",
+					Severity:  Low,
+				})
+			}
+		case "usermod":
+			if m := usermodGroupsRe.FindStringSubmatch(rest); m != nil {
+				s := Semantic{
+					Category:  Account,
+					Action:    "group_member_added",
+					Detail:    "User added to group(s) " + m[1],
+					Technique: "T1098",
+					Severity:  Medium,
+				}
+				out = append(out, escalateGroup(s, prog+" "+rest))
+			}
+		case "gpasswd":
+			if m := gpasswdAddRe.FindStringSubmatch(rest); m != nil {
+				s := Semantic{
+					Category:  Account,
+					Action:    "group_member_added",
+					Detail:    "Added " + m[1] + " to group " + m[2],
+					Technique: "T1098",
+					Severity:  Medium,
+				}
+				out = append(out, escalateGroup(s, prog+" "+rest))
+			}
+		case "chpasswd":
+			out = append(out, Semantic{
+				Category:  Account,
+				Action:    "password_set",
+				Detail:    "Password set with chpasswd",
+				Technique: "T1098",
+				Severity:  Low,
+			})
+		}
+	}
+	return out
+}
+
+// extractCommandSegments splits a shell command line into individual command
+// segments separated by ;, &&, ||, |, or newline, respecting single/double
+// quotes, and recursively descends into sh -c / bash -c / su -c payloads.
+func extractCommandSegments(cmd string, depth int) []string {
+	if depth > 3 {
+		return nil
+	}
+	var segs []string
+	var cur strings.Builder
+	var quote byte
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if quote != 0 {
+			if c == '\\' && quote == '"' && i+1 < len(cmd) {
+				cur.WriteByte(c)
+				i++
+				cur.WriteByte(cmd[i])
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			cur.WriteByte(c)
+			continue
+		}
+		if c == ';' || c == '\n' {
+			if s := strings.TrimSpace(cur.String()); s != "" {
+				segs = append(segs, s)
+			}
+			cur.Reset()
+			continue
+		}
+		if c == '|' {
+			if i+1 < len(cmd) && cmd[i+1] == '|' {
+				i++
+			}
+			if s := strings.TrimSpace(cur.String()); s != "" {
+				segs = append(segs, s)
+			}
+			cur.Reset()
+			continue
+		}
+		if c == '&' && i+1 < len(cmd) && cmd[i+1] == '&' {
+			i++
+			if s := strings.TrimSpace(cur.String()); s != "" {
+				segs = append(segs, s)
+			}
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	if s := strings.TrimSpace(cur.String()); s != "" {
+		segs = append(segs, s)
+	}
+
+	var expanded []string
+	for _, seg := range segs {
+		expanded = append(expanded, seg)
+		if inner := extractShellDashC(seg); inner != "" {
+			expanded = append(expanded, extractCommandSegments(inner, depth+1)...)
+		}
+	}
+	return expanded
+}
+
+// unwrapInvokedCommand strips leading environment assignments and command
+// wrappers (sudo, doas, env, nohup, command, exec, nice) and returns the
+// lowercased base name of the invoked program alongside its remaining args.
+func unwrapInvokedCommand(seg string) (string, string) {
+	s := strings.TrimSpace(seg)
+	for s != "" {
+		tok, rest := nextToken(s)
+		if tok == "" {
+			return "", ""
+		}
+		// Skip leading VAR=val assignments.
+		if isEnvAssign(tok) {
+			s = rest
+			continue
+		}
+		base := strings.ToLower(pathBase(tok))
+		switch base {
+		case "sudo", "doas":
+			s = skipWrapperFlags(rest, base)
+			continue
+		case "env":
+			s = skipEnvFlags(rest)
+			continue
+		case "nohup", "command", "exec":
+			s = rest
+			continue
+		case "nice":
+			s = skipWrapperFlags(rest, "nice")
+			continue
+		default:
+			return base, rest
+		}
+	}
+	return "", ""
+}
+
+func extractShellDashC(seg string) string {
+	prog, rest := unwrapInvokedCommand(seg)
+	switch prog {
+	case "sh", "bash", "dash", "zsh", "ash", "ksh", "su":
+	default:
+		return ""
+	}
+	s := rest
+	for s != "" {
+		tok, next := nextToken(s)
+		if tok == "" {
+			break
+		}
+		if tok == "-c" || (strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") && strings.Contains(tok, "c")) {
+			payload, _ := nextToken(next)
+			return unquote(payload)
+		}
+		s = next
+	}
+	return ""
+}
+
+func nextToken(s string) (string, string) {
+	s = strings.TrimLeft(s, " \t")
+	if s == "" {
+		return "", ""
+	}
+	var quote byte
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		if quote != 0 {
+			if c == '\\' && quote == '"' && i+1 < len(s) {
+				i += 2
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			i++
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			i++
+			continue
+		}
+		if c == ' ' || c == '\t' {
+			break
+		}
+		i++
+	}
+	return s[:i], strings.TrimLeft(s[i:], " \t")
+}
+
+func skipWrapperFlags(s, wrapper string) string {
+	for s != "" {
+		tok, rest := nextToken(s)
+		if tok == "--" {
+			return rest
+		}
+		if !strings.HasPrefix(tok, "-") || tok == "-" {
+			return s
+		}
+		// Flags that take a separate argument token.
+		takesArg := false
+		switch wrapper {
+		case "sudo":
+			switch tok {
+			case "-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U":
+				takesArg = true
+			}
+		case "doas":
+			if tok == "-u" || tok == "-C" {
+				takesArg = true
+			}
+		case "nice":
+			if tok == "-n" {
+				takesArg = true
+			}
+		}
+		s = rest
+		if takesArg {
+			_, s = nextToken(s)
+		}
+	}
+	return s
+}
+
+func skipEnvFlags(s string) string {
+	for s != "" {
+		tok, rest := nextToken(s)
+		if tok == "--" {
+			return rest
+		}
+		if tok == "-u" || tok == "-C" || tok == "-S" {
+			_, s = nextToken(rest)
+			continue
+		}
+		if strings.HasPrefix(tok, "-") || isEnvAssign(tok) {
+			s = rest
+			continue
+		}
+		return s
+	}
+	return s
+}
+
+func isEnvAssign(tok string) bool {
+	eq := strings.IndexByte(tok, '=')
+	if eq <= 0 {
+		return false
+	}
+	for i := 0; i < eq; i++ {
+		c := tok[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9' && i > 0) || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func pathBase(p string) string {
+	p = unquote(p)
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		return p[i+1:]
+	}
+	return p
 }
 
 func netshRuleDetail(rest string) string {

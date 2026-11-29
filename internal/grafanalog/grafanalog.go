@@ -40,8 +40,23 @@ func clip(s string, n int) string {
 // requestKeys are consumed by the web_request mapping and are not repeated as
 // grafana_* fields.
 var requestKeys = map[string]bool{
-	"logger": true, "t": true, "level": true, "msg": true, "method": true, "path": true, "status": true,
+	"logger": true, "t": true, "level": true, "lvl": true, "msg": true, "method": true, "path": true, "status": true,
 	"remote_addr": true, "size": true, "referer": true, "handler": true, "uname": true, "userId": true, "orgId": true,
+}
+
+func parseGrafanaTime(raw string) (time.Time, bool) {
+	if raw == "" {
+		return time.Time{}, false
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return ts.UTC(), true
+	}
+	// Grafana v8 and earlier write numeric timezone offsets without a colon
+	// (e.g. "2022-11-22T04:15:30+0000").
+	if ts, err := time.Parse("2006-01-02T15:04:05.999999999-0700", raw); err == nil {
+		return ts.UTC(), true
+	}
+	return time.Time{}, false
 }
 
 // ParseLine reads one logfmt line. It reports false for a line that is not a
@@ -52,20 +67,24 @@ func ParseLine(line string) (model.Event, bool) {
 		return model.Event{}, false
 	}
 	get := func(k string) string { v, _ := p.Get(k); return v }
-	ts, err := time.Parse(time.RFC3339Nano, get("t"))
-	if err != nil || get("logger") == "" {
+	ts, ok := parseGrafanaTime(get("t"))
+	if !ok || get("logger") == "" {
 		return model.Event{}, false
 	}
 	if _, has := p.Get("msg"); !has {
 		return model.Event{}, false
 	}
 	msg := get("msg")
-	e := model.Event{Timestamp: ts.UTC(), Extra: map[string]string{
+	lvl := get("level")
+	if lvl == "" {
+		lvl = get("lvl")
+	}
+	e := model.Event{Timestamp: ts, Extra: map[string]string{
 		"message":        clip(cmdsem.Redact(msg), maxValue),
-		"grafana_level":  get("level"),
+		"grafana_level":  lvl,
 		"grafana_logger": get("logger"),
 	}}
-	if msg == "Request Completed" {
+	if msg == "Request Completed" || (get("method") != "" && get("path") != "" && get("status") != "") {
 		e.EventType = model.EventWebRequest
 		e.NetworkSource = get("remote_addr")
 		e.User = get("uname")

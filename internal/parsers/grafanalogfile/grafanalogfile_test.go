@@ -31,14 +31,39 @@ func write(t *testing.T, name, body string) string {
 
 func TestDetect_Names(t *testing.T) {
 	p := New()
-	for _, n := range []string{"grafana.log", "var/log/grafana/grafana.log", "Grafana.LOG", "grafana.log.1", "grafana.log.2026-10-21", "grafana-2026-10-21.log", `x\grafana.log.12`} {
+	for _, n := range []string{
+		"grafana.log", "var/log/grafana/grafana.log", "Grafana.LOG",
+		"grafana.log.1", "grafana.log.2026-10-21", "grafana.log.2022-11-22.001",
+		"grafana-2026-10-21.log", "grafana-2022-11-22.001.log", "grafana-server.log",
+		`x\grafana.log.12`,
+	} {
 		if !p.Detect(n) {
 			t.Errorf("%q not detected", n)
 		}
 	}
-	for _, n := range []string{"grafana.db", "grafana.log.gz", "grafana.logx", "mygrafana.log", "grafana-2026.log", "grafana.log.abc", "grafana.ini", "log"} {
-		if p.Detect(n) {
-			t.Errorf("%q detected", n)
+	for _, no := range []string{"grafana.db", "grafana.log.gz", "grafana.logx", "mygrafana.log", "grafana-2026.log", "grafana.log.abc", "grafana.ini", "log"} {
+		if p.Detect(no) {
+			t.Errorf("%q detected", no)
+		}
+	}
+}
+
+func TestConfirmContent_Strict(t *testing.T) {
+	p := New()
+	v8 := `t=2022-11-22T04:15:30+0000 lvl=info msg="Request Completed" logger=context userId=0 orgId=0 uname= method=GET path=/public/plugins/alertlist/../../../../etc/passwd status=200 remote_addr=198.51.100.5` + "\n"
+	if !p.ConfirmContent([]byte(v8)) {
+		t.Error("ConfirmContent rejected valid Grafana v8 line")
+	}
+	if !p.ConfirmContent([]byte("\n" + lStart + "\n")) {
+		t.Error("ConfirmContent rejected valid Grafana log with leading blank line")
+	}
+	for _, bad := range [][]byte{
+		nil,
+		[]byte("ordinary text file\nnot grafana\n"),
+		{0x7f, 'E', 'L', 'F', 0x00},
+	} {
+		if p.ConfirmContent(bad) {
+			t.Errorf("ConfirmContent accepted non-Grafana content %q", string(bad))
 		}
 	}
 }

@@ -32,6 +32,7 @@ const (
 	AdminInterfaceProbe = "admin_interface_probe"
 	TemplateInjection   = "template_injection"
 	MiddlewareBypass    = "middleware_auth_bypass"
+	AuthBypassWebshell  = "auth_bypass_webshell"
 	Shellshock          = "shellshock"
 	PHPCGIExploit       = "php_cgi_exploitation"
 )
@@ -41,6 +42,8 @@ func Techniques(category string) []string {
 	switch category {
 	case WebShell:
 		return []string{"T1505.003"}
+	case AuthBypassWebshell:
+		return []string{"T1190", "T1505.003"}
 	case Scanner:
 		return []string{"T1595.002"}
 	case AdminInterfaceProbe:
@@ -77,9 +80,11 @@ func Label(category string) string {
 	case AdminInterfaceProbe:
 		return "administration interface probe"
 	case TemplateInjection:
-		return "server-side template injection or JNDI lookup"
+		return "server-side template injection / OGNL RCE"
 	case MiddlewareBypass:
 		return "middleware authentication bypass"
+	case AuthBypassWebshell:
+		return "authentication bypass / webshell upload"
 	case Shellshock:
 		return "Shellshock bash function injection"
 	case PHPCGIExploit:
@@ -114,7 +119,10 @@ var urlPatterns = []pattern{
 	p(SQLInjection, `0x[0-9a-f]{8,}`),
 	p(PathTraversal, `(?:\.\.[/\\]){2,}|(?:^|[/\\=])\.\.[/\\]`),
 	p(PathTraversal, `/etc/(?:passwd|shadow|group|hosts)\b|/proc/self/|boot\.ini|win\.ini|\\windows\\system32|c:[/\\]windows`),
+	p(PathTraversal, `/public/plugins/[^?#]*(?:\.\.|/(?:etc/passwd|conf/defaults\.ini|[^/?#]*\.ini)\b)`),
+	p(PathTraversal, `(?:^|[/\\])conf/(?:defaults|custom|grafana)\.ini\b`),
 	p(PathTraversal, `(?:php|expect|data|zip|phar|file|gopher)://`),
+	p(AuthBypassWebshell, `;\.jsp(?:[/?#&\s]|$)`),
 	p(CommandInjection, `[;|&]\s*(?:cat|ls|id|whoami|uname|wget|curl|nc|ncat|bash|sh|python|perl|powershell|cmd)(?:\s|$|[;|&<>])`),
 	p(CommandInjection, "`[^`]+`|\\$\\([^)]+\\)"),
 	p(CommandInjection, `(?:cmd|command|exec|execute|shell|run)=.*(?:/bin/(?:ba)?sh|cmd\.exe|powershell)`),
@@ -343,4 +351,53 @@ func IsSensitiveAdmin2xx(uri, status string) bool {
 		path = path[:i]
 	}
 	return sensitiveAdminPath.MatchString(path)
+}
+
+var (
+	textInlineTemplateRe = regexp.MustCompile(`(?i)/template/aui/text-inline\.vm(?:[/?#]|$)`)
+	velocityTemplateRe   = regexp.MustCompile(`(?i)/template/[^?#]*\.vm(?:[/?#]|$)`)
+	nonBrowserUARe       = regexp.MustCompile(`(?i)python-requests|python-urllib|curl/|wget/|go-http-client|java/|okhttp|httpie|libwww-perl|aiohttp|httpx|powershell|axios|node-fetch|ruby`)
+	pluginUploadRe       = regexp.MustCompile(`(?i)(?:^|/)pluginupload\.html(?:[/?#]|$)`)
+	pluginJSPRe          = regexp.MustCompile(`(?i)/plugins/[^?#]+\.jsp(?:[/?#]|$)`)
+)
+
+// IsTemplateEndpointExploit reports whether a POST request targets a known
+// Atlassian/Velocity OGNL template-injection endpoint (/template/aui/text-inline.vm)
+// or a /template/*.vm endpoint invoked by a scripted / non-browser client.
+func IsTemplateEndpointExploit(method, uri, userAgent string) bool {
+	if !strings.EqualFold(strings.TrimSpace(method), "POST") {
+		return false
+	}
+	decoded := Decode(uri)
+	if textInlineTemplateRe.MatchString(decoded) {
+		return true
+	}
+	if velocityTemplateRe.MatchString(decoded) {
+		ua := strings.TrimSpace(userAgent)
+		if ua == "" || nonBrowserUARe.MatchString(ua) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsVelocityTemplatePost200 reports whether a POST request to a /template/*.vm
+// endpoint received an HTTP 200 status (used for repeated-POST correlation).
+func IsVelocityTemplatePost200(method, uri, status string) bool {
+	if !strings.EqualFold(strings.TrimSpace(method), "POST") || status != "200" {
+		return false
+	}
+	return velocityTemplateRe.MatchString(Decode(uri))
+}
+
+// IsPluginUploadRequest reports whether a request targets a CI/CD plugin upload
+// endpoint (pluginUpload.html).
+func IsPluginUploadRequest(uri string) bool {
+	return pluginUploadRe.MatchString(Decode(uri))
+}
+
+// IsPluginJSPExecution reports whether a request invokes a JSP file under a
+// /plugins/ path, as observed after malicious plugin upload webshell deployment.
+func IsPluginJSPExecution(uri string) bool {
+	return pluginJSPRe.MatchString(Decode(uri))
 }

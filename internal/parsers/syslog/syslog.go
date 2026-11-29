@@ -49,14 +49,19 @@
 package syslog
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"tracefall/internal/model"
 	"tracefall/internal/normalize"
@@ -66,7 +71,13 @@ import (
 
 const parserName = "syslog@1"
 
-const maxFileBytes = 256 << 20
+const (
+	maxLineBytes       = 1 << 20 // 1 MiB per line
+	maxRawBytes        = 16 << 10
+	batchEvents        = 256
+	batchByteLimit     = 1 << 20
+	maxEventsNonStream = 2_000_000
+)
 
 // syslogFacilityLevel matches an optional BusyBox/Alpine "<facility>.<level> "
 // token between host and program (e.g. "auth.info sshd-session[4852]: ...").
@@ -107,7 +118,7 @@ var (
 )
 
 // Parser implements parsers.ArtifactParser, parsers.ContextualParser,
-// parsers.ContentDetector, and parsers.ContentConfirmer.
+// parsers.ContentDetector, parsers.ContentConfirmer, and parsers.StreamingParser.
 type Parser struct{}
 
 var (
@@ -115,6 +126,7 @@ var (
 	_ parsers.ContextualParser = Parser{}
 	_ parsers.ContentDetector  = Parser{}
 	_ parsers.ContentConfirmer = Parser{}
+	_ parsers.StreamingParser  = Parser{}
 )
 
 func New() *Parser { return &Parser{} }
@@ -169,46 +181,142 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 	return p.ParseWithContext(absPath, parsers.ParseContext{})
 }
 
-// ParseWithContext reads the file in file order.
-func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (parsers.ParseResult, error) {
-	info, err := os.Stat(absPath)
+// ParseWithContext reads the file in file order by delegating to ParseStream.
+func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parsers.ParseResult, error) {
+	var out parsers.ParseResult
+	cov, err := p.ParseStream(context.Background(), absPath, pc, func(batch parsers.ParseResult) error {
+		if len(out.Events)+len(batch.Events) > maxEventsNonStream {
+			return fmt.Errorf("syslog: exceeded non-streaming cap of %d events", maxEventsNonStream)
+		}
+		out.Events = append(out.Events, batch.Events...)
+		out.Raw = append(out.Raw, batch.Raw...)
+		return nil
+	})
+	out.Coverage = cov
 	if err != nil {
-		return parsers.ParseResult{}, err
+		return parsers.ParseResult{Coverage: cov}, err
 	}
-	if info.Size() > maxFileBytes {
-		return parsers.ParseResult{}, fmt.Errorf("syslog: file exceeds %d bytes", maxFileBytes)
+	return out, nil
+}
+
+// ParseStream streams a system log line-by-line in bounded batches with O(1)
+// memory usage, supporting arbitrarily large files (including multi-hundred-MB
+// Sysmon-for-Linux syslogs) and long lines up to 1 MiB.
+func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.ParseContext, sink parsers.RecordSink) (*model.ParseCoverage, error) {
+	cov := &model.ParseCoverage{}
+	if sink == nil {
+		return cov, errors.New("syslog: nil record sink")
 	}
-	raw, err := os.ReadFile(absPath)
+	f, err := os.Open(absPath)
 	if err != nil {
-		return parsers.ParseResult{}, err
+		cov.RecordsFailed++
+		return cov, err
 	}
-	text := strings.ToValidUTF8(string(raw), "\uFFFD")
+	defer f.Close()
+
+	cal := partialtime.CalendarCommon
+	if hasLeapDay(f) {
+		cal = partialtime.CalendarLeap
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		cov.RecordsFailed++
+		return cov, err
+	}
 
 	sourceName := filepath.Base(absPath)
-	var out parsers.ParseResult
-	var stamps []string
-	for i, line := range strings.Split(text, "\n") {
+	rd := bufio.NewReaderSize(f, 64<<10)
+
+	var (
+		batch                parsers.ParseResult
+		pending              int
+		lineNo               int
+		oversized            int
+		sysmonEmitted        int
+		sysmonRoutineDropped int
+		sysmonCapHit         bool
+	)
+
+	flushBatch := func() error {
+		if len(batch.Events) == 0 {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			cov.LimitReached = true
+			return err
+		}
+		if err := sink(batch); err != nil {
+			return err
+		}
+		batch = parsers.ParseResult{}
+		pending = 0
+		return nil
+	}
+
+	for {
+		if lineNo%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				cov.LimitReached = true
+				return cov, err
+			}
+		}
+		line, tooLong, readErr := readStreamLine(rd, maxLineBytes)
+		if readErr == io.EOF && line == "" && !tooLong {
+			break
+		}
+		if readErr != nil && readErr != io.EOF {
+			cov.RecordsFailed++
+			return cov, readErr
+		}
+		lineNo++
+		if tooLong {
+			oversized++
+			cov.RecordsRead++
+			cov.Unmapped++
+			if readErr == io.EOF {
+				break
+			}
+			continue
+		}
+		if !utf8.ValidString(line) {
+			line = strings.ToValidUTF8(line, "\uFFFD")
+		}
 		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			if readErr == io.EOF {
+				break
+			}
+			continue
+		}
+		cov.RecordsRead++
+
 		var stamp, host, program, pid, msg string
 		var parsedTS time.Time
 		isISO := false
 		if m := header.FindStringSubmatch(line); m != nil {
 			stamp, host, program, pid, msg = m[1], m[2], m[3], m[4], m[5]
-			stamps = append(stamps, stamp)
 		} else if m := isoHeader.FindStringSubmatch(line); m != nil {
 			stamp, host, program, pid, msg = m[1], m[2], m[3], m[4], m[5]
 			if ts, ok := parseISOSyslogTime(stamp); ok {
 				parsedTS = ts
 				isISO = true
 			} else {
+				cov.Unmapped++
+				if readErr == io.EOF {
+					break
+				}
 				continue
 			}
 		} else {
+			cov.Unmapped++
+			if readErr == io.EOF {
+				break
+			}
 			continue
 		}
-		ref := "line:" + strconv.Itoa(i+1)
+
+		ref := "line:" + strconv.Itoa(lineNo)
 		extra := map[string]string{
-			"line_number":  strconv.Itoa(i + 1),
+			"line_number":  strconv.Itoa(lineNo),
 			"history_file": sourceName,
 		}
 		if isISO {
@@ -219,13 +327,16 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 			extra["timestamp_partial"] = stamp
 			extra["timestamp_basis"] = "syslog lines carry no year; month, day and time are kept as written, and the year is deliberately not inferred"
 		}
+
 		var ev model.Event
+		isSysmon := false
 		baseProg := baseProgram(program)
 		switch baseProg {
 		case "CRON":
 			c := cronCmd.FindStringSubmatch(msg)
 			if c == nil {
-				continue
+				cov.Unmapped++
+				goto nextLine
 			}
 			extra["cron_pid"] = pid
 			extra["records_execution"] = "false: cron records that it started the job, not its result"
@@ -238,13 +349,15 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		case "sshd", "sshd-session":
 			parsed, ok := parseSSHEvent(baseProg, msg, extra)
 			if !ok {
-				continue
+				cov.Unmapped++
+				goto nextLine
 			}
 			ev = parsed
 		case "passwd":
 			m := passwdChange.FindStringSubmatch(msg)
 			if m == nil {
-				continue
+				cov.Unmapped++
+				goto nextLine
 			}
 			extra["action"] = "password_changed"
 			extra["object_type"] = "user"
@@ -258,7 +371,8 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		case "sudo":
 			m := sudoCmd.FindStringSubmatch(msg)
 			if m == nil {
-				continue
+				cov.Unmapped++
+				goto nextLine
 			}
 			extra["target_user"] = m[4]
 			extra["tty"] = m[2]
@@ -291,53 +405,166 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 					Confidence:  0.9,
 				}
 			} else {
-				continue
+				cov.Unmapped++
+				goto nextLine
 			}
 		default:
-			rule, ok := matchServiceRule(program, msg)
-			if !ok {
-				continue
-			}
-			extra["category"] = rule.category
-			extra["program"] = baseProg
-			extra["message"] = clip(msg, 500)
-			extra["meaning"] = rule.meaning
-			if em := embeddedStamp.FindString(msg); em != "" {
-				extra["embedded_stamp"] = em
-			}
-			ev = model.Event{
-				EventType:   model.EventServiceMessage,
-				ProcessName: baseProg,
-				Confidence:  0.9,
-			}
-			if rule.category == "kernel_firewall_block" {
-				populateFirewallFields(&ev, msg, extra)
+			if strings.EqualFold(baseProg, "sysmon") && isLinuxSysmonXML(msg) {
+				if sysmonEmitted >= sysmonHardCap {
+					sysmonCapHit = true
+					cov.Unmapped++
+					goto nextLine
+				}
+				parsed, mapped, dropped := parseLinuxSysmonEvent(msg, host, pid, extra, sysmonEmitted)
+				if !mapped {
+					if dropped {
+						sysmonRoutineDropped++
+					}
+					cov.Unmapped++
+					goto nextLine
+				}
+				ev = parsed
+				isSysmon = true
+				sysmonEmitted++
+			} else {
+				rule, ok := matchServiceRule(program, msg)
+				if !ok {
+					cov.Unmapped++
+					goto nextLine
+				}
+				extra["category"] = rule.category
+				extra["program"] = baseProg
+				extra["message"] = clip(msg, 500)
+				extra["meaning"] = rule.meaning
+				if em := embeddedStamp.FindString(msg); em != "" {
+					extra["embedded_stamp"] = em
+				}
+				ev = model.Event{
+					EventType:   model.EventServiceMessage,
+					ProcessName: baseProg,
+					Confidence:  0.9,
+				}
+				if rule.category == "kernel_firewall_block" {
+					populateFirewallFields(&ev, msg, extra)
+				}
 			}
 		}
-		if isISO {
+
+		if isISO && ev.Timestamp.IsZero() {
 			ev.Timestamp = parsedTS
 		}
-		ev.Host = normalize.Host(host)
-		ev.FilePath = sourceName
+		if ev.Host == "" {
+			ev.Host = normalize.Host(host)
+		}
+		if ev.FilePath == "" {
+			ev.FilePath = sourceName
+		}
 		ev.ArtifactType = model.ArtifactSyslog
 		ev.Parser = parserName
 		ev.SourceReference = ref
 		ev.Extra = extra
-		if pidNum, err := strconv.ParseInt(pid, 10, 64); err == nil {
-			ev.PID = pidNum
-		}
-		out.Events = append(out.Events, ev)
-		out.Raw = append(out.Raw, model.RawEvidence{SourceReference: ref, Raw: line})
-	}
-	if len(stamps) > 0 {
-		cal := partialtime.CalendarFor(stamps)
-		for i := range out.Events {
-			if tp := out.Events[i].Extra["timestamp_partial"]; tp != "" {
-				partialtime.Annotate(out.Events[i].Extra, tp, cal)
+		if !isSysmon {
+			if pidNum, err := strconv.ParseInt(pid, 10, 64); err == nil {
+				ev.PID = pidNum
 			}
 		}
+		if tp := ev.Extra["timestamp_partial"]; tp != "" {
+			partialtime.Annotate(ev.Extra, tp, cal)
+		}
+
+		{
+			rawLine := clip(line, maxRawBytes)
+			batch.Events = append(batch.Events, ev)
+			batch.Raw = append(batch.Raw, model.RawEvidence{SourceReference: ref, Raw: rawLine})
+			cov.Mapped++
+			pending += len(rawLine) + len(ev.CommandLine)
+			if len(batch.Events) >= batchEvents || pending >= batchByteLimit {
+				if err := flushBatch(); err != nil {
+					return cov, err
+				}
+			}
+		}
+
+	nextLine:
+		if readErr == io.EOF {
+			break
+		}
 	}
-	return out, nil
+
+	if err := flushBatch(); err != nil {
+		return cov, err
+	}
+	if oversized > 0 {
+		cov.Notes = append(cov.Notes, fmt.Sprintf("%d line(s) longer than %d bytes were skipped", oversized, maxLineBytes))
+	}
+	if sysmonRoutineDropped > 0 {
+		cov.Notes = append(cov.Notes, fmt.Sprintf("forensic priority cap engaged after %d Sysmon-for-Linux events: skipped %d routine FileCreate/FileDelete records while retaining all process, network, config, and high-value file events", sysmonPriorityThreshold, sysmonRoutineDropped))
+	}
+	if sysmonCapHit {
+		cov.LimitReached = true
+		cov.Notes = append(cov.Notes, fmt.Sprintf("Sysmon-for-Linux hard event limit of %d reached", sysmonHardCap))
+	}
+	return cov, nil
+}
+
+// hasLeapDay performs an O(1)-memory streaming scan for BSD syslog "Feb 29 "
+// stamps so partialtime chooses the leap calendar when appropriate.
+func hasLeapDay(r io.Reader) bool {
+	buf := make([]byte, 64<<10)
+	var tail []byte
+	needle := []byte("Feb 29 ")
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if bytes.Contains(chunk, needle) {
+				return true
+			}
+			if len(tail) > 0 {
+				var join [32]byte
+				m := copy(join[:], tail)
+				m += copy(join[m:], chunk[:min(len(chunk), len(needle))])
+				if bytes.Contains(join[:m], needle) {
+					return true
+				}
+			}
+			keep := min(n, len(needle))
+			tail = append(tail[:0], chunk[n-keep:n]...)
+		}
+		if err != nil {
+			break
+		}
+	}
+	return false
+}
+
+// readStreamLine reads one line delimited by '\n' from rd without allocating
+// unbounded memory. If a line exceeds limit bytes, the remainder of the line is
+// discarded and tooLong is returned as true.
+func readStreamLine(rd *bufio.Reader, limit int) (string, bool, error) {
+	var buf []byte
+	tooLong := false
+	for {
+		chunk, err := rd.ReadSlice('\n')
+		if !tooLong {
+			if len(buf)+len(chunk) > limit+2 {
+				tooLong = true
+				buf = nil
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if tooLong {
+			return "", true, err
+		}
+		if len(buf) > 0 && buf[len(buf)-1] == '\n' {
+			buf = buf[:len(buf)-1]
+		}
+		return string(buf), false, err
+	}
 }
 
 func parseISOSyslogTime(s string) (time.Time, bool) {

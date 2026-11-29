@@ -308,6 +308,12 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.Extra["key_fingerprint_sha256"], e.Extra["key_options"], e.Extra["source_path"])
 	case ArtifactMongoDBLog:
 		parts = append(parts, e.SourceReference, e.NetworkSource, e.Extra["category"], e.Extra["connection_count"])
+	case ArtifactPostgreSQLLog:
+		parts = append(parts, e.SourceReference, e.CommandLine, e.Extra["level"], e.Extra["message"])
+	case ArtifactSyslog:
+		if e.Extra["sysmon_event_id"] != "" {
+			parts = append(parts, e.Extra["event_record_id"], e.CommandLine, e.NetworkSource, e.Extra["source_port"])
+		}
 	case ArtifactWindowsNotification:
 		parts = append(parts, e.SourceReference, e.Extra["handler_id"], e.Extra["notification_type"], e.Extra["payload_text"])
 	case ArtifactNotepadPP:

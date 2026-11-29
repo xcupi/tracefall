@@ -135,6 +135,53 @@ func TestNextJSProbeAndAdminHelpers(t *testing.T) {
 	}
 }
 
+func TestWebCVEAndExploitIndicators(t *testing.T) {
+	// 1. Atlassian / Velocity OGNL template endpoint
+	if !IsTemplateEndpointExploit("POST", "/template/aui/text-inline.vm", "Mozilla/5.0") {
+		t.Error("POST /template/aui/text-inline.vm must match")
+	}
+	if IsTemplateEndpointExploit("GET", "/template/aui/text-inline.vm", "Mozilla/5.0") {
+		t.Error("GET /template/aui/text-inline.vm must not match")
+	}
+	if !IsTemplateEndpointExploit("POST", "/template/custom/render.vm", "python-requests/2.28.2") {
+		t.Error("POST /template/*.vm with scripted UA must match")
+	}
+	if IsTemplateEndpointExploit("POST", "/template/custom/render.vm", "Mozilla/5.0 (X11; Linux x86_64)") {
+		t.Error("single browser POST to generic .vm template must not match without repetition")
+	}
+	if !IsVelocityTemplatePost200("POST", "/template/custom/render.vm", "200") {
+		t.Error("POST 200 to /template/*.vm should be tracked for repetition")
+	}
+
+	// 2. CI/CD auth bypass (;jsp) and pluginUpload.html + /plugins/.../*.jsp
+	if got := Classify("/hax?jsp=/app/rest/users;.jsp", ""); !contains(got, AuthBypassWebshell) {
+		t.Errorf(";.jsp auth bypass got %v, want %s", got, AuthBypassWebshell)
+	}
+	if got := Classify("/app/rest/server;.jsp", ""); !contains(got, AuthBypassWebshell) {
+		t.Errorf("direct ;.jsp path bypass got %v, want %s", got, AuthBypassWebshell)
+	}
+	if !IsPluginUploadRequest("/admin/pluginUpload.html") || !IsPluginJSPExecution("/plugins/shell/cmd.jsp") {
+		t.Error("pluginUpload.html and /plugins/.../*.jsp helpers must match")
+	}
+	if IsPluginJSPExecution("/plugins/alertlist/module.js") {
+		t.Error("non-JSP plugin static JS asset must not match")
+	}
+
+	// 3. Grafana plugin/static path traversal (raw and URL-encoded)
+	for _, uri := range []string{
+		"/public/plugins/alertlist/../../../../../../../../etc/passwd",
+		"/public/plugins/alertlist/%2e%2e/%2e%2e/conf/defaults.ini",
+		"/public/plugins/text/..%2f..%2f..%2fetc%2fgrafana%2fgrafana.ini",
+	} {
+		if got := Classify(uri, ""); !contains(got, PathTraversal) {
+			t.Errorf("%q got %v, want %s", uri, got, PathTraversal)
+		}
+	}
+	if got := Classify("/public/plugins/alertlist/module.js", "Mozilla/5.0"); len(got) != 0 {
+		t.Errorf("benign Grafana plugin JS flagged: %v", got)
+	}
+}
+
 func contains(l []string, s string) bool {
 	for _, x := range l {
 		if x == s {

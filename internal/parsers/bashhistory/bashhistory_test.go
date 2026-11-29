@@ -29,6 +29,8 @@ func TestDetect_OnlyTheShellHistoryName(t *testing.T) {
 		".ash_history", "root/.ash_history",
 		".zsh_history", "root/.zsh_history",
 		".sh_history", "root/.sh_history",
+		".psql_history", "var/lib/postgresql/.psql_history",
+		".mysql_history", "root/.mysql_history",
 	} {
 		if !p.Detect(ok) {
 			t.Errorf("Detect(%q) = false, want true", ok)
@@ -262,5 +264,28 @@ func TestParse_AshZshAndShHistoryVariants(t *testing.T) {
 	}
 	if len(shRes.Events) != 1 || shRes.Events[0].ProcessName != "sh" {
 		t.Errorf("sh event = %+v", shRes.Events)
+	}
+
+	// Database CLI histories (.psql_history and .mysql_history)
+	psqlRes, err := New().ParseWithContext(
+		writeFile(t, ".psql_history", "ALTER USER app WITH SUPERUSER;\nCOPY cmd FROM PROGRAM 'id';\n"),
+		parsers.ParseContext{EvidencePath: "var/lib/postgresql/.psql_history"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(psqlRes.Events) != 2 || psqlRes.Events[0].ProcessName != "psql" || psqlRes.Events[0].Extra["history_shell"] != "psql" || psqlRes.Events[0].User != "postgres" {
+		t.Errorf("psql events = %+v", psqlRes.Events)
+	}
+
+	mysqlRes, err := New().ParseWithContext(
+		writeFile(t, ".mysql_history", "SHOW DATABASES;\nSELECT user FROM mysql.user;\n"),
+		parsers.ParseContext{EvidencePath: "root/.mysql_history"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mysqlRes.Events) != 2 || mysqlRes.Events[0].ProcessName != "mysql" || mysqlRes.Events[0].Extra["history_shell"] != "mysql" || mysqlRes.Events[0].User != "root" {
+		t.Errorf("mysql events = %+v", mysqlRes.Events)
 	}
 }

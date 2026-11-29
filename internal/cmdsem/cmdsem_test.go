@@ -111,6 +111,42 @@ func TestAnalyze_Accounts(t *testing.T) {
 	if m, ok := has(Analyze(`usermod -aG sudo dave`), Account, "group_member_added"); !ok || m.Severity != High {
 		t.Errorf("usermod -aG sudo: %+v", m)
 	}
+	if u, ok := has(Analyze(`sudo -u root /usr/sbin/adduser alice`), Account, "user_added"); !ok || u.Detail != "Local account added: alice" {
+		t.Errorf("sudo adduser: %+v", u)
+	}
+	if u, ok := has(Analyze(`bash -c "useradd -m bob && usermod -aG wheel bob"`), Account, "user_added"); !ok || u.Detail != "Local account added: bob" {
+		t.Errorf("bash -c useradd: %+v", u)
+	}
+	if m, ok := has(Analyze(`bash -c "useradd -m bob && usermod -aG wheel bob"`), Account, "group_member_added"); !ok || m.Severity != High {
+		t.Errorf("bash -c usermod: %+v", m)
+	}
+	if _, ok := has(Analyze(`echo "alice:Secret123" | sudo chpasswd`), Account, "password_set"); !ok {
+		t.Error("piped sudo chpasswd must match")
+	}
+	if u, ok := has(Analyze(`apt-get update && useradd -m charlie`), Account, "user_added"); !ok || u.Detail != "Local account added: charlie" {
+		t.Errorf("chained useradd after apt-get: %+v", u)
+	}
+}
+
+func TestAnalyze_PackageManagerArgumentsNotMistakenForAccountChange(t *testing.T) {
+	for _, cmd := range []string{
+		"sudo apt-get install -y adduser libfontconfig1",
+		"sudo apt-get install -y --no-install-recommends adduser ca-certificates libfontconfig1",
+		"apt install -y adduser passwd",
+		"dpkg -l adduser",
+		"yum install -y shadow-utils adduser",
+		"dnf install -y adduser usermod",
+		"apk add adduser",
+		"pacman -S adduser",
+		"pip install adduser-helper",
+		"npm install adduser-cli",
+		"grep adduser /var/log/dpkg.log",
+		"man useradd",
+	} {
+		if got := Analyze(cmd); len(got) != 0 {
+			t.Errorf("%q must NOT trigger account semantics, got %+v", cmd, got)
+		}
+	}
 }
 
 func TestAnalyze_ListingAndNoiseHaveNoSemantic(t *testing.T) {

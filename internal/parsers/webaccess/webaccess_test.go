@@ -20,12 +20,17 @@ func write(t *testing.T, name, body string) string {
 
 func TestDetect_ByName(t *testing.T) {
 	p := New()
-	for _, ok := range []string{"access.log", "access_log", "site-access.log", "other_vhosts_access.log", "access.log.1", "ACCESS.LOG", `[root]\var\log\apache2\access.log`} {
+	for _, ok := range []string{
+		"access.log", "access_log", "site-access.log", "other_vhosts_access.log",
+		"access.log.1", "ACCESS.LOG", `[root]\var\log\apache2\access.log`,
+		"conf_access_log.2024-01-25.log", "localhost_access_log.2024-01-25.txt",
+		"tomcat_access_log.txt",
+	} {
 		if !p.Detect(ok) {
 			t.Errorf("Detect(%q) = false", ok)
 		}
 	}
-	for _, no := range []string{"access", "access.log.gz", "error.log", "accessibility.log", "access.log.bak", "auth.log"} {
+	for _, no := range []string{"access", "access.log.gz", "access.log.bz2", "error.log", "accessibility.log", "access.log.bak", "auth.log"} {
 		if p.Detect(no) {
 			t.Errorf("Detect(%q) = true", no)
 		}
@@ -174,5 +179,57 @@ func TestParse_LeadingBlankLinesAndBOM(t *testing.T) {
 	}
 	if len(res2.Events) != 1 || res2.Events[0].NetworkSource != "192.0.2.12" {
 		t.Fatalf("BOM direct parse got %+v", res2.Events)
+	}
+}
+
+func TestParse_ISO8601NodeAndTomcatAtlassianFormats(t *testing.T) {
+	p := New()
+
+	isoBody := "" +
+		`2025-03-01T03:43:36.169Z ::ffff:172.18.10.1 302 "GET /common/signin" - "Mozilla/5.0 (X11; Linux x86_64)"` + "\n" +
+		`2025-03-01T03:44:10.500+00:00 ::FFFF:198.51.100.7 200 "POST /api/login HTTP/1.1" 512 "https://app.example/signin" "curl/8.5.0"` + "\n"
+
+	if !p.DetectContent([]byte(isoBody)) || !p.ConfirmContent([]byte(isoBody)) {
+		t.Fatal("ISO-8601 access log failed content detection/confirmation")
+	}
+	resISO, err := p.Parse(write(t, "access.log", isoBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resISO.Events) != 2 {
+		t.Fatalf("ISO events = %d, want 2", len(resISO.Events))
+	}
+	e0 := resISO.Events[0]
+	wantTS0 := time.Date(2025, 3, 1, 3, 43, 36, 169000000, time.UTC)
+	if !e0.Timestamp.Equal(wantTS0) || e0.NetworkSource != "172.18.10.1" || e0.Extra["status"] != "302" || e0.Extra["method"] != "GET" || e0.Extra["uri"] != "/common/signin" || e0.Extra["protocol"] != "" || e0.Extra["referrer"] != "" || e0.Extra["user_agent"] != "Mozilla/5.0 (X11; Linux x86_64)" {
+		t.Errorf("ISO event 0 = %+v", e0)
+	}
+	e1 := resISO.Events[1]
+	if e1.NetworkSource != "198.51.100.7" || e1.Extra["method"] != "POST" || e1.Extra["uri"] != "/api/login" || e1.Extra["protocol"] != "HTTP/1.1" || e1.Extra["bytes"] != "512" || e1.Extra["referrer"] != "https://app.example/signin" || e1.Extra["user_agent"] != "curl/8.5.0" {
+		t.Errorf("ISO event 1 = %+v", e1)
+	}
+
+	tomcatBody := "" +
+		`[25/Jan/2024:11:41:26 +0000] - http-nio-8090-exec-8 198.51.100.42 POST /template/aui/text-inline.vm HTTP/1.1 200 260ms 6909 - python-requests/2.28.2` + "\n" +
+		`[25/Jan/2024:11:42:00 +0000] admin http-nio-8090-exec-9 ::ffff:203.0.113.15 GET /admin/pluginUpload.html HTTP/1.1 200 1234 https://ci.example/ Mozilla/5.0 (Windows NT 10.0)` + "\n"
+
+	if !p.DetectContent([]byte(tomcatBody)) || !p.ConfirmContent([]byte(tomcatBody)) {
+		t.Fatal("Tomcat/Atlassian access log failed content detection/confirmation")
+	}
+	resTC, err := p.Parse(write(t, "conf_access_log.2024-01-25.log", tomcatBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resTC.Events) != 2 {
+		t.Fatalf("Tomcat events = %d, want 2", len(resTC.Events))
+	}
+	t0 := resTC.Events[0]
+	wantTC0 := time.Date(2024, 1, 25, 11, 41, 26, 0, time.UTC)
+	if !t0.Timestamp.Equal(wantTC0) || t0.User != "" || t0.NetworkSource != "198.51.100.42" || t0.Extra["method"] != "POST" || t0.Extra["uri"] != "/template/aui/text-inline.vm" || t0.Extra["protocol"] != "HTTP/1.1" || t0.Extra["status"] != "200" || t0.Extra["duration"] != "260ms" || t0.Extra["bytes"] != "6909" || t0.Extra["referrer"] != "" || t0.Extra["user_agent"] != "python-requests/2.28.2" {
+		t.Errorf("Tomcat event 0 = %+v", t0)
+	}
+	t1 := resTC.Events[1]
+	if t1.User != "admin" || t1.NetworkSource != "203.0.113.15" || t1.Extra["method"] != "GET" || t1.Extra["uri"] != "/admin/pluginUpload.html" || t1.Extra["bytes"] != "1234" || t1.Extra["referrer"] != "https://ci.example/" || t1.Extra["user_agent"] != "Mozilla/5.0 (Windows NT 10.0)" {
+		t.Errorf("Tomcat event 1 = %+v", t1)
 	}
 }
