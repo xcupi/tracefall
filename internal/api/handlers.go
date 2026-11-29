@@ -168,6 +168,7 @@ func NewRouterWithAuth(svc *Service, logger *slog.Logger, maxUploadBytes int64, 
 	mux.HandleFunc("GET /api/cases/{id}/events/facets", h.eventFacets)
 	mux.HandleFunc("POST /api/cases/{id}/events/lookup", h.eventsLookup)
 	mux.HandleFunc("GET /api/cases/{id}/events/{eventID}", h.eventProvenance)
+	mux.HandleFunc("GET /api/cases/{id}/search", h.caseSearch)
 	// Phase 21: the Photo Map. geo/photos is a second VIEW of the
 	// image_gps events the EXIF parser already produced -- it creates no
 	// event and parses no image. The two image routes are the only place

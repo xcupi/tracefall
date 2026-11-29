@@ -11,6 +11,11 @@
   <header class="topbar">
     <a href="#/" class="brand">Tracefall <span class="brand-sub">forensic triage</span></a>
     <div class="topbar-right">
+      <button type="button" id="global-search-trigger" class="global-search-trigger" aria-label="Quick search" aria-haspopup="dialog" aria-controls="global-search-modal" title="Quick search (Ctrl+K or /)">
+        <svg class="global-search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.8"/><path d="M13.5 13.5L17.5 17.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span class="global-search-trigger-label">Search case...</span>
+        <kbd class="global-search-kbd">Ctrl K</kbd>
+      </button>
       <button type="button" id="theme-toggle" class="theme-toggle" title="Switch between Auto, Light and Dark">Theme</button>
       <span id="timezone-control" class="timezone-control"></span>
       <span id="user-bar" class="user-bar"></span>
@@ -21,6 +26,18 @@
     Reachable from other machines on this network. Authentication is required for a non-loopback bind, but traffic is plain HTTP unless you terminate TLS in front of Tracefall &mdash; keep this on a trusted network and never port-forward it to the public internet.
   </div>
   <main id="app" class="app"></main>
+  <div id="global-search-modal" class="global-search-backdrop hidden" role="dialog" aria-modal="true" aria-label="Search case" aria-hidden="true">
+    <div class="global-search-dialog">
+      <div class="global-search-header">
+        <svg class="global-search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.8"/><path d="M13.5 13.5L17.5 17.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <input id="global-search-input" class="global-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="Search IP, user, file, command, hash, GUID, rule, IOC..." aria-label="Search query" />
+        <button type="button" id="global-search-close" class="global-search-close secondary small" aria-label="Close search">Esc</button>
+      </div>
+      <div id="global-search-tabs" class="global-search-tabs" role="tablist" aria-label="Search categories"></div>
+      <div id="global-search-results" class="global-search-results" role="listbox" aria-label="Search results"></div>
+      <div id="global-search-footer" class="global-search-footer"></div>
+    </div>
+  </div>
   <script src="/static/app.js"></script>
 </body>
 </html>

@@ -3598,7 +3598,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   // being sent to the login form.
   await loadSession();
   renderUserBar();
+  initGlobalSearch();
   if (authState.enabled && !authState.authenticated) {
+    updateGlobalSearchTrigger();
     renderLogin(authState.setupRequired
       ? "No accounts exist yet. Sign in with the administrator account printed in the server's startup output."
       : "");
@@ -3607,6 +3609,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   // A gated account goes straight to the change-password screen, on this
   // load and on every subsequent one until the change is made.
   if (authState.enabled && authState.mustChangePassword) {
+    updateGlobalSearchTrigger();
     renderPasswordChange();
     return;
   }
@@ -3631,6 +3634,7 @@ async function checkHealth() {
 
 function route() {
   const hash = window.location.hash.replace(/^#/, "") || "/";
+  updateGlobalSearchTrigger();
   if (hash === "/settings/integrations") {
     renderedCaseId = null;
     renderedTab = null;
@@ -9305,6 +9309,7 @@ function renderTimelinePage(caseId, page) {
 
   wireDetailCells(body);
   wireTimelineRowClicks(caseId, body);
+  applyPendingTimelineJump(caseId, body);
 }
 
 // partialDateTerm reports when a search term looks like a DATE but is
@@ -9411,6 +9416,7 @@ function renderTimelineRows(caseId, events, eventFindingIdx, eventCorrIdx, filte
   `;
   wireDetailCells(body);
   wireTimelineRowClicks(caseId, body);
+  applyPendingTimelineJump(caseId, body);
 }
 
 // eventMatchesFilters is shared predicate logic: severity/technique are
@@ -10732,6 +10738,7 @@ function renderFindingCards(caseId, findings, eventsById, eventCorrIdx, filters,
     return;
   }
 
+  preparePendingFindingPage(caseId, filtered);
   const page = paginate("fd", filtered);
   page.items.forEach((f) => {
     const longDesc = f.description && f.description.length > 280;
@@ -10761,7 +10768,7 @@ function renderFindingCards(caseId, findings, eventsById, eventCorrIdx, filters,
       : "";
 
     const card = h(`
-      <div class="finding-card">
+      <div class="finding-card" data-finding-id="${esc(f.finding_id)}">
         <div class="row between">
           <div class="row">${severityBadge(f.severity)} ${confBadge(f.confidence)}</div>
           <span class="muted small mono">${esc(f.detection_rule)}</span>
@@ -10787,6 +10794,7 @@ function renderFindingCards(caseId, findings, eventsById, eventCorrIdx, filters,
 
   container.insertAdjacentHTML("beforeend",
     renderPager("fd", page, { noun: "findings", label: "Findings pagination" }));
+  applyPendingFindingJump(caseId, container);
 }
 
 async function toggleFindingDetail(card, caseId, findingId) {
@@ -11261,6 +11269,7 @@ async function renderCorrelationsTab(content, caseId) {
     const container = document.getElementById("other-correlations");
     others.forEach((c) => container.appendChild(renderCorrelationCard(c, eventsById, eventFindingIdx, caseId)));
   }
+  applyPendingCorrelationJump(caseId, content);
 }
 
 function renderCorrelationCard(c, eventsById, eventFindingIdx, caseId) {
@@ -11271,7 +11280,7 @@ function renderCorrelationCard(c, eventsById, eventFindingIdx, caseId) {
   const collIds = new Set(c.event_ids.map((id) => eventsById[id] && eventsById[id].collection_id).filter(Boolean));
   const collectionsLine = collIds.size > 1 ? `<div class="muted small" style="margin-top:6px">Spans ${[...collIds].map(collectionLabel).join(", ")}</div>` : "";
   const card = h(`
-    <div class="finding-card" style="cursor:default">
+    <div class="finding-card" style="cursor:default" data-correlation-id="${esc(c.correlation_id)}">
       <div class="row between">
         <span class="badge conf">${esc(CORR_LABELS[c.correlation_type] || c.correlation_type)}</span>
         <span class="muted small" title="Underlying events in this reconstructed correlation">${fmtCount(c.event_ids.length)} underlying event(s)</span>
@@ -11419,7 +11428,7 @@ function mountCorrelationEventDetail(host, c, eventsById, eventFindingIdx, caseI
 function renderActivityChain(caseId, c, eventsById, eventFindingIdx) {
   const steps = c.event_ids.map((id) => eventsById[id]).filter(Boolean);
   const wrap = h(`
-    <div class="finding-card activity-chain-card" style="cursor:default">
+    <div class="finding-card activity-chain-card" style="cursor:default" data-correlation-id="${esc(c.correlation_id)}">
       <div class="row between">
         <span class="badge conf">Activity chain</span>
         <span class="muted small">${esc(fmtTime(c.first_seen))} &rarr; ${esc(fmtTime(c.last_seen))}</span>
@@ -11592,6 +11601,9 @@ async function renderEvidenceTab(content, caseId, collections) {
     ${renderAddEvidenceForm(caseId, false)}
     <div id="memory-watch-list"></div>
     <div id="evidence-bulk-bar" class="bulk-bar-host"></div>
+    <div class="evidence-tab-search-bar">
+      <input type="search" id="ev-search" class="evidence-search" placeholder="Filter evidence files by name, path, artifact..." aria-label="Filter evidence files" autocomplete="off" />
+    </div>
     <div id="evidence-collections-detail"></div>
   `;
   wireEvidenceHeader(caseId);
@@ -11599,11 +11611,33 @@ async function renderEvidenceTab(content, caseId, collections) {
   wireMemoryWatch(caseId, watchListEl);
   wireMemoryWatchForm(caseId, document.getElementById("memory-watch-panel"), watchListEl);
   applyTabLifecycleLocks();
+  const evSearchInput = document.getElementById("ev-search");
+  const pendingEvJump = consumePendingEvidenceJump(caseId);
+  if (pendingEvJump && evSearchInput) {
+    evSearchInput.value = pendingEvJump.query || "";
+  }
   const container = document.getElementById("evidence-collections-detail");
+  const reloaders = [];
   for (const [i, col] of collections.entries()) {
     const card = h(`<div class="finding-card" style="cursor:default" data-collection="${esc(col.collection_id)}"><p class="empty">Loading files...</p></div>`);
     container.appendChild(card);
-    await mountCollectionFileList(card, caseId, col, i);
+    const reload = await mountCollectionFileList(card, caseId, col, i, {
+      getQuery: () => (evSearchInput ? evSearchInput.value.trim() : ""),
+      initialStatus: pendingEvJump ? "" : "imported",
+    });
+    if (reload) reloaders.push(reload);
+  }
+  if (evSearchInput) {
+    let evSearchTimer = null;
+    evSearchInput.addEventListener("input", () => {
+      clearTimeout(evSearchTimer);
+      evSearchTimer = setTimeout(() => {
+        reloaders.forEach((fn) => fn(true));
+      }, 200);
+    });
+  }
+  if (pendingEvJump && pendingEvJump.id) {
+    highlightEvidenceFileRow(container, pendingEvJump.id);
   }
   wireEvidenceFileSelection(caseId, container);
 }
@@ -11616,7 +11650,7 @@ async function renderEvidenceTab(content, caseId, collections) {
 // 7,074-file image that was a megabyte of markup in one card -- the
 // exact "renders a large number of evidence rows at once" problem, just
 // on a different screen from the one usually blamed for it.
-async function mountCollectionFileList(card, caseId, col, index) {
+async function mountCollectionFileList(card, caseId, col, index, opts = {}) {
   // A pager per collection: two collections on screen page independently.
   const prefix = `evc${index}`;
   pagerFor(prefix, { scope: col.collection_id, sizes: [10, 25, 50, 100, 250], defaultSize: 10 });
@@ -11624,12 +11658,16 @@ async function mountCollectionFileList(card, caseId, col, index) {
   // Imported files are the default view -- this screen is about evidence
   // actually in the case. Everything else stays one control away rather
   // than padding the list.
-  let status = "imported";
+  let status = opts.initialStatus !== undefined ? opts.initialStatus : "imported";
+  const getQuery = typeof opts.getQuery === "function" ? opts.getQuery : () => "";
 
-  async function load() {
+  async function load(reset = false) {
+    if (reset) resetPage(prefix);
     const st = pagerStates.get(prefix);
     const q = new URLSearchParams({ page: String(st.page), page_size: String(st.pageSize) });
     if (status) q.set("status", status);
+    const term = getQuery();
+    if (term) q.set("q", term);
     try {
       const page = await api(`/cases/${caseId}/evidence/${col.collection_id}/files?${q}`);
       card.innerHTML = renderEvidenceCollectionCard(index, col, page, status, prefix);
@@ -11645,8 +11683,9 @@ async function mountCollectionFileList(card, caseId, col, index) {
     resetPage(prefix);
     load();
   });
-  wirePager(prefix, card, load);
-  await load();
+  wirePager(prefix, card, () => load(false));
+  await load(false);
+  return load;
 }
 
 // renderEvidenceCollectionCard shows one page of a collection's files.
@@ -11875,4 +11914,746 @@ async function confirmAndDeleteEvidence(caseId, ids) {
   } catch (e) {
     window.alert("Failed to delete evidence: " + (e.message || e));
   }
+}
+
+// ============================================================================
+// Global Case Quick Search (Ctrl+K / Command Palette)
+// ============================================================================
+
+const GLOBAL_SEARCH_DEBOUNCE_MS = 180;
+const GLOBAL_SEARCH_LIMIT = 8;
+
+const GLOBAL_SEARCH_CATEGORIES = [
+  { key: "all", label: "All" },
+  { key: "findings", label: "Findings" },
+  { key: "events", label: "Events" },
+  { key: "correlations", label: "Correlations" },
+  { key: "files", label: "Files" },
+  { key: "iocs", label: "IOCs" },
+];
+
+const globalSearchState = {
+  initialized: false,
+  open: false,
+  mode: "case", // "case" | "cases"
+  caseId: "",
+  query: "",
+  category: "all",
+  activeIndex: 0,
+  loading: false,
+  error: "",
+  data: null,
+  casesCache: null,
+  flatItems: [],
+  debounceTimer: null,
+  abortController: null,
+  lastFocused: null,
+};
+
+let pendingSearchJump = null;
+
+function globalSearchEscapeSelector(id) {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(String(id || ""));
+  }
+  return String(id || "").replace(/["\\]/g, "\\$&");
+}
+
+function globalSearchIsEditableTarget(target) {
+  if (!target) return false;
+  const tag = (target.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if (target.isContentEditable) return true;
+  return false;
+}
+
+function globalSearchCanOpen() {
+  if (typeof deleteInFlight !== "undefined" && deleteInFlight) return false;
+  if (typeof authState !== "undefined" && authState.enabled) {
+    if (!authState.authenticated || authState.mustChangePassword) return false;
+  }
+  return true;
+}
+
+function globalSearchHighlight(text, query) {
+  const raw = String(text == null ? "" : text);
+  const q = String(query == null ? "" : query).trim();
+  if (!raw || !q) return esc(raw);
+  const lower = raw.toLowerCase();
+  const needle = q.toLowerCase();
+  let out = "";
+  let pos = 0;
+  while (pos < raw.length) {
+    const idx = lower.indexOf(needle, pos);
+    if (idx === -1) {
+      out += esc(raw.slice(pos));
+      break;
+    }
+    if (idx > pos) {
+      out += esc(raw.slice(pos, idx));
+    }
+    out += `<mark class="global-search-mark">${esc(raw.slice(idx, idx + needle.length))}</mark>`;
+    pos = idx + needle.length;
+  }
+  return out;
+}
+
+function globalSearchFilterCases(cases, query) {
+  const list = Array.isArray(cases) ? cases : [];
+  const q = String(query == null ? "" : query).trim().toLowerCase();
+  if (!q) return list.slice(0, 20);
+  return list
+    .filter((c) => {
+      const hay = [c.name, c.description, c.id, c.case_status, c.priority]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    })
+    .slice(0, 20);
+}
+
+function globalSearchFlattenResults(data, category) {
+  if (!data) return [];
+  const cat = category || "all";
+  const items = [];
+  const pushBucket = (type, list) => {
+    if (cat !== "all" && cat !== type) return;
+    (list || []).forEach((entry) => items.push({ kind: type, entry }));
+  };
+  pushBucket("findings", data.findings);
+  pushBucket("events", data.events);
+  pushBucket("correlations", data.correlations);
+  pushBucket("files", data.files);
+  pushBucket("iocs", data.iocs);
+  return items;
+}
+
+function globalSearchBuildTabsData(data, activeCategory) {
+  const counts = (data && data.counts) || {};
+  return GLOBAL_SEARCH_CATEGORIES.map((c) => ({
+    key: c.key,
+    label: c.label,
+    count: c.key === "all" ? Number(counts.total || 0) : Number(counts[c.key] || 0),
+    selected: (activeCategory || "all") === c.key,
+  }));
+}
+
+function globalSearchRenderTabs(data, activeCategory) {
+  const tabs = globalSearchBuildTabsData(data, activeCategory);
+  return tabs
+    .map(
+      (t) => `<button type="button" class="global-search-tab${t.selected ? " is-selected" : ""}" role="tab" aria-selected="${t.selected ? "true" : "false"}" data-search-cat="${esc(t.key)}">${esc(t.label)} <span class="global-search-tab-count">${esc(String(t.count))}</span></button>`
+    )
+    .join("");
+}
+
+function globalSearchRenderResultItem(item, index, activeIndex, query) {
+  const active = index === activeIndex;
+  const e = item.entry || {};
+  let badge = "";
+  let title = "";
+  let meta = "";
+  let snippet = "";
+
+  switch (item.kind) {
+    case "findings":
+      badge = `<span class="badge ${esc((e.severity || "low").toLowerCase())}">${esc(e.severity || "finding")}</span>`;
+      title = globalSearchHighlight(e.title || e.rule_id || e.id, query);
+      meta = e.rule_id ? esc(e.rule_id) : "";
+      snippet = e.snippet ? globalSearchHighlight(e.snippet, query) : "";
+      break;
+    case "events":
+      badge = `<span class="badge conf">${esc(e.artifact_type ? artifactLabel(e.artifact_type) : e.event_type || "event")}</span>`;
+      title = globalSearchHighlight(
+        [e.event_type ? eventTypeLabel(e.event_type) : "Event", e.process_name, e.host, e.user].filter(Boolean).join(" · "),
+        query
+      );
+      meta = e.timestamp ? esc(fmtTime(e.timestamp)) : "";
+      snippet = e.snippet ? globalSearchHighlight(e.snippet, query) : "";
+      break;
+    case "correlations":
+      badge = `<span class="badge conf">${esc((typeof CORR_LABELS !== "undefined" && CORR_LABELS[e.type]) || e.type || "correlation")}</span>`;
+      title = globalSearchHighlight(e.title || e.id, query);
+      meta = e.first_seen ? esc(fmtTime(e.first_seen)) : "";
+      snippet = e.snippet ? globalSearchHighlight(e.snippet, query) : "";
+      break;
+    case "files":
+      badge = `<span class="badge status">${esc(e.import_status || "file")}</span>`;
+      title = globalSearchHighlight(e.original_filename || e.path || e.id, query);
+      meta = `${esc(String(e.event_count || 0))} events`;
+      snippet = globalSearchHighlight(e.path || e.artifact_type || "", query);
+      break;
+    case "iocs":
+      badge = `<span class="badge ${esc((e.max_severity || "medium").toLowerCase())}">${esc(e.type || "ioc")}</span>`;
+      title = globalSearchHighlight(e.defanged || e.value || "", query);
+      meta = `${esc(String(e.count || 0))} hit(s)`;
+      snippet = e.value && e.defanged && e.value !== e.defanged ? globalSearchHighlight(e.value, query) : "";
+      break;
+    case "case":
+      badge = `<span class="badge status">${esc(e.case_status || "open")}</span>`;
+      title = globalSearchHighlight(e.name || e.id, query);
+      meta = e.priority ? esc(e.priority) : "";
+      snippet = e.description ? globalSearchHighlight(e.description, query) : globalSearchHighlight(e.id || "", query);
+      break;
+    default:
+      title = globalSearchHighlight(e.title || e.id || "", query);
+  }
+
+  return `<button type="button" class="global-search-item${active ? " is-active" : ""}" role="option" aria-selected="${active ? "true" : "false"}" data-search-index="${index}">
+    <div class="global-search-item-top">
+      ${badge}
+      <span class="global-search-item-title">${title}</span>
+      ${meta ? `<span class="global-search-item-meta mono">${meta}</span>` : ""}
+    </div>
+    ${snippet ? `<div class="global-search-item-snippet">${snippet}</div>` : ""}
+  </button>`;
+}
+
+function updateGlobalSearchTrigger() {
+  const btn = document.getElementById("global-search-trigger");
+  if (!btn) return;
+  const visible = globalSearchCanOpen();
+  btn.classList.toggle("hidden", !visible);
+  const label = btn.querySelector(".global-search-trigger-label");
+  const cid = currentCaseId();
+  if (label) {
+    label.textContent = cid ? "Search case..." : "Search cases...";
+  }
+  btn.setAttribute("aria-label", cid ? "Search current case (Ctrl+K)" : "Search cases (Ctrl+K)");
+}
+
+function initGlobalSearch() {
+  if (globalSearchState.initialized) return;
+  globalSearchState.initialized = true;
+
+  const trigger = document.getElementById("global-search-trigger");
+  const modal = document.getElementById("global-search-modal");
+  const input = document.getElementById("global-search-input");
+  const closeBtn = document.getElementById("global-search-close");
+  const tabsHost = document.getElementById("global-search-tabs");
+  const resultsHost = document.getElementById("global-search-results");
+  const footerHost = document.getElementById("global-search-footer");
+
+  if (!modal || !input || !resultsHost) return;
+
+  updateGlobalSearchTrigger();
+
+  if (trigger) {
+    trigger.addEventListener("click", () => openGlobalSearch());
+  }
+  if (closeBtn) {
+    closeBtn.addEventListener("click", () => closeGlobalSearch());
+  }
+  modal.addEventListener("click", (ev) => {
+    if (ev.target === modal) closeGlobalSearch();
+  });
+
+  input.addEventListener("input", () => {
+    globalSearchState.query = input.value;
+    globalSearchState.activeIndex = 0;
+    scheduleGlobalSearchFetch();
+  });
+
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      moveGlobalSearchActive(1);
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      moveGlobalSearchActive(-1);
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      activateGlobalSearchIndex(globalSearchState.activeIndex);
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeGlobalSearch();
+    }
+  });
+
+  if (tabsHost) {
+    tabsHost.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-search-cat]");
+      if (!btn) return;
+      globalSearchState.category = btn.dataset.searchCat || "all";
+      globalSearchState.activeIndex = 0;
+      renderGlobalSearchBody();
+      input.focus();
+    });
+  }
+
+  resultsHost.addEventListener("click", (ev) => {
+    const item = ev.target.closest("[data-search-index]");
+    if (!item) return;
+    const idx = Number(item.dataset.searchIndex);
+    if (!Number.isNaN(idx)) activateGlobalSearchIndex(idx);
+  });
+
+  if (footerHost) {
+    footerHost.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("#global-search-all-events");
+      if (!btn) return;
+      const cid = globalSearchState.caseId;
+      const q = globalSearchState.query.trim();
+      closeGlobalSearch();
+      if (cid && q) {
+        jumpToCaseTimeline(cid, q, null);
+      }
+    });
+  }
+
+  document.addEventListener("keydown", (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "k") {
+      if (!globalSearchCanOpen()) return;
+      ev.preventDefault();
+      if (globalSearchState.open) closeGlobalSearch();
+      else openGlobalSearch();
+      return;
+    }
+    if (ev.key === "Escape" && globalSearchState.open) {
+      ev.preventDefault();
+      closeGlobalSearch();
+      return;
+    }
+    if (
+      ev.key === "/" &&
+      !ev.ctrlKey &&
+      !ev.metaKey &&
+      !ev.altKey &&
+      !globalSearchState.open &&
+      !globalSearchIsEditableTarget(ev.target) &&
+      !document.querySelector("dialog[open]")
+    ) {
+      if (!globalSearchCanOpen()) return;
+      ev.preventDefault();
+      openGlobalSearch();
+    }
+  });
+}
+
+function openGlobalSearch() {
+  if (!globalSearchCanOpen()) return;
+  const modal = document.getElementById("global-search-modal");
+  const input = document.getElementById("global-search-input");
+  if (!modal || !input) return;
+
+  const cid = currentCaseId();
+  const modeChanged = globalSearchState.caseId !== cid || globalSearchState.mode !== (cid ? "case" : "cases");
+  globalSearchState.lastFocused = document.activeElement;
+  globalSearchState.open = true;
+  globalSearchState.caseId = cid;
+  globalSearchState.mode = cid ? "case" : "cases";
+  if (modeChanged) {
+    globalSearchState.data = null;
+    globalSearchState.error = "";
+    globalSearchState.category = "all";
+    globalSearchState.activeIndex = 0;
+  }
+
+  modal.setAttribute("aria-label", cid ? "Search case" : "Search cases");
+  input.placeholder = cid
+    ? "Search IP, user, file, command, hash, GUID, rule, IOC..."
+    : "Jump to a case by name, description, or ID...";
+
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+  input.value = globalSearchState.query;
+  renderGlobalSearchBody();
+  requestAnimationFrame(() => {
+    input.focus();
+    input.select();
+  });
+
+  if (globalSearchState.mode === "cases") {
+    loadGlobalSearchCases();
+  } else if (globalSearchState.query.trim()) {
+    scheduleGlobalSearchFetch(true);
+  }
+}
+
+function closeGlobalSearch() {
+  const modal = document.getElementById("global-search-modal");
+  if (globalSearchState.debounceTimer) {
+    clearTimeout(globalSearchState.debounceTimer);
+    globalSearchState.debounceTimer = null;
+  }
+  if (globalSearchState.abortController) {
+    globalSearchState.abortController.abort();
+    globalSearchState.abortController = null;
+  }
+  globalSearchState.open = false;
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.setAttribute("aria-hidden", "true");
+  }
+  const prev = globalSearchState.lastFocused;
+  globalSearchState.lastFocused = null;
+  if (prev && typeof prev.focus === "function" && document.contains(prev)) {
+    prev.focus();
+  }
+}
+
+function scheduleGlobalSearchFetch(immediate = false) {
+  if (globalSearchState.debounceTimer) {
+    clearTimeout(globalSearchState.debounceTimer);
+    globalSearchState.debounceTimer = null;
+  }
+  if (globalSearchState.mode === "cases") {
+    renderGlobalSearchBody();
+    return;
+  }
+  const q = globalSearchState.query.trim();
+  if (!q) {
+    if (globalSearchState.abortController) {
+      globalSearchState.abortController.abort();
+      globalSearchState.abortController = null;
+    }
+    globalSearchState.loading = false;
+    globalSearchState.error = "";
+    globalSearchState.data = null;
+    globalSearchState.flatItems = [];
+    renderGlobalSearchBody();
+    return;
+  }
+  const run = () => executeGlobalCaseSearch(globalSearchState.caseId, q);
+  if (immediate) run();
+  else globalSearchState.debounceTimer = setTimeout(run, GLOBAL_SEARCH_DEBOUNCE_MS);
+}
+
+async function loadGlobalSearchCases() {
+  globalSearchState.loading = true;
+  globalSearchState.error = "";
+  renderGlobalSearchBody();
+  try {
+    const cases = await api("/cases");
+    globalSearchState.casesCache = Array.isArray(cases) ? cases : [];
+    globalSearchState.loading = false;
+    renderGlobalSearchBody();
+  } catch (e) {
+    globalSearchState.loading = false;
+    globalSearchState.error = e.message || String(e);
+    renderGlobalSearchBody();
+  }
+}
+
+async function executeGlobalCaseSearch(caseId, q) {
+  if (!caseId || !q) return;
+  if (globalSearchState.abortController) {
+    globalSearchState.abortController.abort();
+  }
+  const controller = new AbortController();
+  globalSearchState.abortController = controller;
+  globalSearchState.loading = true;
+  globalSearchState.error = "";
+  renderGlobalSearchBody();
+
+  try {
+    const params = new URLSearchParams({ q, limit: String(GLOBAL_SEARCH_LIMIT) });
+    const data = await api(`/cases/${encodeURIComponent(caseId)}/search?${params.toString()}`, {
+      signal: controller.signal,
+    });
+    if (globalSearchState.abortController !== controller) return;
+    globalSearchState.loading = false;
+    globalSearchState.data = data;
+    globalSearchState.activeIndex = 0;
+    renderGlobalSearchBody();
+  } catch (e) {
+    if (e && e.name === "AbortError") return;
+    if (globalSearchState.abortController !== controller) return;
+    globalSearchState.loading = false;
+    globalSearchState.error = (e && e.message) || "Search failed";
+    globalSearchState.data = null;
+    renderGlobalSearchBody();
+  }
+}
+
+function renderGlobalSearchBody() {
+  const tabsHost = document.getElementById("global-search-tabs");
+  const resultsHost = document.getElementById("global-search-results");
+  const footerHost = document.getElementById("global-search-footer");
+  if (!resultsHost) return;
+
+  const q = globalSearchState.query.trim();
+
+  if (globalSearchState.mode === "cases") {
+    if (tabsHost) tabsHost.innerHTML = "";
+    if (globalSearchState.loading && !globalSearchState.casesCache) {
+      resultsHost.innerHTML = `<div class="global-search-state">Loading cases...</div>`;
+    } else if (globalSearchState.error) {
+      resultsHost.innerHTML = `<div class="global-search-state">${esc(globalSearchState.error)}</div>`;
+    } else {
+      const matched = globalSearchFilterCases(globalSearchState.casesCache || [], q);
+      globalSearchState.flatItems = matched.map((c) => ({ kind: "case", entry: c }));
+      if (globalSearchState.activeIndex >= globalSearchState.flatItems.length) {
+        globalSearchState.activeIndex = 0;
+      }
+      if (globalSearchState.flatItems.length === 0) {
+        resultsHost.innerHTML = `<div class="global-search-state">No matching cases found.</div>`;
+      } else {
+        const heading = `<div class="global-search-group-title"><span>Cases</span><span>${esc(String(globalSearchState.flatItems.length))}</span></div>`;
+        resultsHost.innerHTML =
+          heading +
+          globalSearchState.flatItems
+            .map((item, idx) => globalSearchRenderResultItem(item, idx, globalSearchState.activeIndex, q))
+            .join("");
+      }
+    }
+    if (footerHost) {
+      footerHost.innerHTML = `<span class="global-search-hints"><kbd class="global-search-kbd">&uarr;&darr;</kbd> navigate &middot; <kbd class="global-search-kbd">Enter</kbd> open case &middot; <kbd class="global-search-kbd">Esc</kbd> close</span>`;
+    }
+    return;
+  }
+
+  // Case search mode
+  if (tabsHost) {
+    tabsHost.innerHTML = globalSearchState.data
+      ? globalSearchRenderTabs(globalSearchState.data, globalSearchState.category)
+      : "";
+  }
+
+  if (!q) {
+    globalSearchState.flatItems = [];
+    resultsHost.innerHTML = `<div class="global-search-state">Type a keyword, IP, user, filename, command, SHA-256, rule ID, or ATT&amp;CK technique to search across this case.</div>`;
+  } else if (globalSearchState.loading && !globalSearchState.data) {
+    resultsHost.innerHTML = `<div class="global-search-state">Searching case...</div>`;
+  } else if (globalSearchState.error) {
+    globalSearchState.flatItems = [];
+    resultsHost.innerHTML = `<div class="global-search-state">${esc(globalSearchState.error)}</div>`;
+  } else if (globalSearchState.data) {
+    const flat = globalSearchFlattenResults(globalSearchState.data, globalSearchState.category);
+    globalSearchState.flatItems = flat;
+    if (globalSearchState.activeIndex >= flat.length) {
+      globalSearchState.activeIndex = 0;
+    }
+    if (flat.length === 0) {
+      resultsHost.innerHTML = `<div class="global-search-state">No matches for &ldquo;${esc(q)}&rdquo;${globalSearchState.category !== "all" ? ` in ${esc(globalSearchState.category)}` : ""}.</div>`;
+    } else {
+      const counts = globalSearchState.data.counts || {};
+      const groupLabels = {
+        findings: "Findings",
+        events: "Events",
+        correlations: "Correlations",
+        files: "Source Files",
+        iocs: "IOCs",
+      };
+      let html = "";
+      let lastKind = "";
+      flat.forEach((item, idx) => {
+        if (item.kind !== lastKind) {
+          lastKind = item.kind;
+          const total = Number(counts[item.kind] || 0);
+          html += `<div class="global-search-group-title"><span>${esc(groupLabels[item.kind] || item.kind)}</span><span>${esc(String(total))}</span></div>`;
+        }
+        html += globalSearchRenderResultItem(item, idx, globalSearchState.activeIndex, q);
+      });
+      resultsHost.innerHTML = html;
+    }
+  }
+
+  if (footerHost) {
+    const evCount = Number((globalSearchState.data && globalSearchState.data.counts && globalSearchState.data.counts.events) || 0);
+    const evShortcut =
+      evCount > 0 && q
+        ? `<button type="button" id="global-search-all-events" class="global-search-footer-btn">View all ${esc(fmtCount(evCount))} matching event${evCount === 1 ? "" : "s"} in Timeline &rarr;</button>`
+        : "";
+    footerHost.innerHTML = `<span class="global-search-hints"><kbd class="global-search-kbd">&uarr;&darr;</kbd> navigate &middot; <kbd class="global-search-kbd">Enter</kbd> jump &middot; <kbd class="global-search-kbd">Esc</kbd> close</span>${evShortcut}`;
+  }
+}
+
+function moveGlobalSearchActive(delta) {
+  const total = globalSearchState.flatItems.length;
+  if (total === 0) return;
+  globalSearchState.activeIndex = (globalSearchState.activeIndex + delta + total) % total;
+  const resultsHost = document.getElementById("global-search-results");
+  if (!resultsHost) return;
+  resultsHost.querySelectorAll(".global-search-item").forEach((el) => {
+    const isActive = Number(el.dataset.searchIndex) === globalSearchState.activeIndex;
+    el.classList.toggle("is-active", isActive);
+    el.setAttribute("aria-selected", isActive ? "true" : "false");
+    if (isActive && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  });
+}
+
+function activateGlobalSearchIndex(index) {
+  const item = globalSearchState.flatItems[index];
+  if (!item) return;
+  const caseId = globalSearchState.caseId;
+  const query = globalSearchState.query.trim();
+  closeGlobalSearch();
+
+  switch (item.kind) {
+    case "case":
+      if (item.entry && item.entry.id) {
+        window.location.hash = `#/cases/${item.entry.id}/overview`;
+      }
+      break;
+    case "findings":
+      jumpToCaseFinding(caseId, item.entry.id);
+      break;
+    case "events":
+      jumpToCaseTimeline(caseId, query, item.entry.id);
+      break;
+    case "correlations":
+      jumpToCaseCorrelation(caseId, item.entry.id);
+      break;
+    case "files":
+      jumpToCaseEvidenceFile(caseId, item.entry.id, item.entry.original_filename || item.entry.path || query);
+      break;
+    case "iocs":
+      jumpToCaseTimeline(caseId, item.entry.value || query, null);
+      break;
+  }
+}
+
+function navigateCaseTabForSearch(caseId, tab) {
+  const targetHash = `#/cases/${caseId}/${tab}`;
+  if (renderedCaseId === caseId && renderedTab === tab) {
+    switchTab(caseId, tab);
+    return;
+  }
+  window.location.hash = targetHash;
+}
+
+function pulseSearchHighlight(el) {
+  if (!el) return;
+  el.classList.add("search-jump-highlight");
+  if (typeof el.scrollIntoView === "function") {
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  setTimeout(() => el.classList.remove("search-jump-highlight"), 2800);
+}
+
+function jumpToCaseTimeline(caseId, query, eventId) {
+  filterStates.set("tl", {
+    fields: [],
+    scope: caseId,
+    sel: {},
+    from: null,
+    to: null,
+    raw: {},
+    timeRange: true,
+    hasSearch: true,
+    q: query || "",
+    searchFields: TIMELINE_SEARCH_FIELDS,
+    qField: "",
+    searchDebounceMs: 300,
+  });
+  resetPage("tl");
+  pendingSearchJump = eventId ? { caseId, type: "event", id: eventId, query } : null;
+  navigateCaseTabForSearch(caseId, "timeline");
+}
+
+function applyPendingTimelineJump(caseId, body) {
+  if (!pendingSearchJump || pendingSearchJump.type !== "event" || pendingSearchJump.caseId !== caseId) {
+    return;
+  }
+  const eventId = pendingSearchJump.id;
+  pendingSearchJump = null;
+  if (!eventId || !body) return;
+
+  const escId = globalSearchEscapeSelector(eventId);
+  const row = body.querySelector(`.timeline-row[data-event="${escId}"]`);
+  if (row) {
+    const raw = body.querySelector(`.raw-row[data-for="${escId}"]`);
+    if (raw) {
+      raw.style.display = "table-row";
+      row.classList.add("selected");
+      const box = raw.querySelector(".evidence-box");
+      if (box) loadProvenanceInto(caseId, eventId, box);
+    }
+    pulseSearchHighlight(row);
+    return;
+  }
+
+  // Event is outside the current page: show its provenance panel right above the table.
+  const panel = h(`
+    <div class="search-event-jump-panel search-jump-highlight">
+      <div class="search-event-jump-head">
+        <strong>Selected Event Provenance</strong>
+        <button type="button" class="secondary small" id="dismiss-event-jump-btn">Dismiss</button>
+      </div>
+      <div class="evidence-box"></div>
+    </div>
+  `);
+  panel.querySelector("#dismiss-event-jump-btn").addEventListener("click", () => panel.remove());
+  body.prepend(panel);
+  loadProvenanceInto(caseId, eventId, panel.querySelector(".evidence-box"));
+  if (typeof panel.scrollIntoView === "function") {
+    panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
+function jumpToCaseFinding(caseId, findingId) {
+  filterStates.delete("fd");
+  resetPage("fd");
+  pendingSearchJump = { caseId, type: "finding", id: findingId };
+  navigateCaseTabForSearch(caseId, "findings");
+}
+
+function preparePendingFindingPage(caseId, filteredFindings) {
+  if (!pendingSearchJump || pendingSearchJump.type !== "finding" || pendingSearchJump.caseId !== caseId) {
+    return;
+  }
+  const idx = (filteredFindings || []).findIndex((f) => f.finding_id === pendingSearchJump.id);
+  if (idx < 0) return;
+  const st = pagerStates.get("fd");
+  if (st && st.pageSize > 0) {
+    st.page = Math.floor(idx / st.pageSize) + 1;
+  }
+}
+
+function applyPendingFindingJump(caseId, container) {
+  if (!pendingSearchJump || pendingSearchJump.type !== "finding" || pendingSearchJump.caseId !== caseId) {
+    return;
+  }
+  const findingId = pendingSearchJump.id;
+  pendingSearchJump = null;
+  if (!container || !findingId) return;
+
+  const card = container.querySelector(`.finding-card[data-finding-id="${globalSearchEscapeSelector(findingId)}"]`);
+  if (!card) return;
+  pulseSearchHighlight(card);
+  const detail = card.querySelector(".finding-detail");
+  if (detail && !detail.classList.contains("open")) {
+    toggleFindingDetail(card, caseId, findingId);
+  }
+}
+
+function jumpToCaseCorrelation(caseId, correlationId) {
+  pendingSearchJump = { caseId, type: "correlation", id: correlationId };
+  navigateCaseTabForSearch(caseId, "correlations");
+}
+
+function applyPendingCorrelationJump(caseId, content) {
+  if (!pendingSearchJump || pendingSearchJump.type !== "correlation" || pendingSearchJump.caseId !== caseId) {
+    return;
+  }
+  const corrId = pendingSearchJump.id;
+  pendingSearchJump = null;
+  if (!content || !corrId) return;
+
+  const card = content.querySelector(`[data-correlation-id="${globalSearchEscapeSelector(corrId)}"]`);
+  if (card) pulseSearchHighlight(card);
+}
+
+function jumpToCaseEvidenceFile(caseId, fileId, searchTerm) {
+  pendingSearchJump = { caseId, type: "file", id: fileId, query: searchTerm || "" };
+  navigateCaseTabForSearch(caseId, "evidence");
+}
+
+function consumePendingEvidenceJump(caseId) {
+  if (!pendingSearchJump || pendingSearchJump.type !== "file" || pendingSearchJump.caseId !== caseId) {
+    return null;
+  }
+  const jump = pendingSearchJump;
+  pendingSearchJump = null;
+  return jump;
+}
+
+function highlightEvidenceFileRow(container, fileId) {
+  if (!container || !fileId) return;
+  const row = container.querySelector(`.evidence-file-row[data-file-id="${globalSearchEscapeSelector(fileId)}"]`);
+  if (row) pulseSearchHighlight(row);
 }
