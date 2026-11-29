@@ -255,6 +255,14 @@ func (e Event) ComputeDedupHash() string {
 	if e.ArtifactType == ArtifactMSSQLExtendedEvents || e.ArtifactType == ArtifactMSSQLAudit {
 		parts = append(parts, e.SourceReference, e.Extra["sql_source_sha256"], e.Extra["sql_record_sha256"])
 	}
+	// Shimcache (AppCompatCache) entries can share the same LastModified
+	// timestamp or repeat the same file path at different cache positions or
+	// across control sets. Include cache position, recorded file path, and
+	// control set so distinct slots never collapse while a recollection of the
+	// same hive still deduplicates.
+	if e.EventType == EventShimcacheEntry {
+		parts = append(parts, e.Extra["cache_position"], e.Extra["file_path"], e.Extra["control_set"])
+	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, unitSep)))
 	return hex.EncodeToString(sum[:])
 }

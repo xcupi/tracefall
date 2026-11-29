@@ -526,6 +526,12 @@ const (
 	// reason as ArtifactUserAssist: the FILE is a hive, but the analyst
 	// filters a timeline by what the observation IS.
 	ArtifactAmcache = "amcache"
+	// ArtifactShimcache is a Windows Shimcache (AppCompatCache) entry,
+	// read out of a SYSTEM hive's ControlSetNNN\Control\Session Manager\
+	// AppCompatCache value. Separate from ArtifactRegistryHive for the
+	// same reason as ArtifactAmcache: the FILE is a hive, but the
+	// observation is an application-compatibility cache record.
+	ArtifactShimcache = "shimcache"
 	// ArtifactRecentDocs is a Windows RecentDocs MRU entry: a document
 	// name Explorer recorded as recently opened.
 	ArtifactRecentDocs = "recent_docs"
@@ -830,6 +836,15 @@ const (
 	// metadata (path, SHA-1, publisher, size), not a process-creation
 	// record. Security 4688 is what records that.
 	EventAmcacheApplication = "amcache_application"
+
+	// EventShimcacheEntry is one Windows Shimcache (AppCompatCache) entry
+	// from a SYSTEM hive.
+	//
+	// Presence in AppCompatCache records that Windows' application
+	// compatibility subsystem observed the file path; presence alone does
+	// not prove execution, and the recorded timestamp is the file's NTFS
+	// LastModified timestamp at cache-write time, not execution time.
+	EventShimcacheEntry = "shimcache_entry"
 
 	// EventSAMLocalAccount is one Windows LOCAL ACCOUNT record read from
 	// a SAM hive: the account's name, its RID, its account-control

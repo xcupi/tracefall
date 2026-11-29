@@ -60,7 +60,7 @@ func (Parser) ArtifactType() string { return model.ArtifactRegistryHive }
 func (Parser) EventArtifactTypes() []string {
 	return []string{
 		model.ArtifactUserAssist, model.ArtifactShellBags,
-		model.ArtifactAmcache, model.ArtifactRecentDocs, model.ArtifactRunMRU,
+		model.ArtifactAmcache, model.ArtifactShimcache, model.ArtifactRecentDocs, model.ArtifactRunMRU,
 		model.ArtifactTypedPaths, model.ArtifactOpenSaveMRU, model.ArtifactMUICache,
 		model.ArtifactSAM, model.ArtifactSQLInstance,
 	}
@@ -247,6 +247,12 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	out.Events = append(out.Events, bam.Events...)
 	out.Raw = append(out.Raw, bam.Raw...)
 	bam.annotate(&out)
+	// Shimcache (AppCompatCache) entries live in a SYSTEM hive under
+	// ControlSetNNN\Control\Session Manager\AppCompatCache.
+	shim := p.shimcacheEvents(h, hiveType, host)
+	out.Events = append(out.Events, shim.Events...)
+	out.Raw = append(out.Raw, shim.Raw...)
+	shim.annotate(&out)
 	if hiveType == HiveSystem {
 		cs, reason := selectedControlSet(h)
 		for i := range out.Events {

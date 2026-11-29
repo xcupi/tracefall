@@ -919,6 +919,7 @@ const ARTIFACT_TYPE_LABELS = {
   userassist: "UserAssist",
   shellbags: "ShellBags",
   amcache: "Amcache",
+  shimcache: "Shimcache (AppCompatCache)",
   recent_docs: "RecentDocs",
   run_mru: "Run dialog (RunMRU)",
   typed_paths: "TypedPaths",
@@ -1118,6 +1119,10 @@ const EVENT_CATEGORIES = {
   // scanning the Category column nothing at all.
   userassist_activity: "execution",
   amcache_application: "execution",
+  // Shimcache (AppCompatCache) sits beside Amcache as application-compatibility
+  // evidence; its evidence_meaning states explicitly that presence alone does
+  // not prove execution and the timestamp is NTFS LastModified, not run time.
+  shimcache_entry: "execution",
   // BAM/DAM record an application path's last-execution time. Like
   // UserAssist and Amcache that is recorded application activity -- not a
   // process-creation record (see model/bam.go), and not a persistence claim.

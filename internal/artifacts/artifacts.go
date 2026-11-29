@@ -298,6 +298,13 @@ var supportedTypeInfo = map[string]typeInfo{
 			"an entry is application-presence evidence with strong identifying metadata -- not a process-creation " +
 			"record, and the key's write time is not an execution time.",
 	},
+	model.ArtifactShimcache: {
+		label: "Shimcache (AppCompatCache)", family: FamilyExecution, priority: PriorityHigh,
+		why: "Records file paths and their NTFS last-modified timestamps in cache-write order, surviving deletion of the binary itself.",
+		note: "Windows AppCompatCache records file paths on lookup, compatibility checks, and execution alike; " +
+			"presence alone does not prove execution, and the recorded timestamp is the file's NTFS LastModified " +
+			"time at cache-write time, not execution time.",
+	},
 	model.ArtifactRecentDocs: {
 		label: "RecentDocs", family: FamilyRegistry, priority: PriorityHigh,
 		why: "Names the documents a user opened through the shell, per file type, in most-recent-first order.",
