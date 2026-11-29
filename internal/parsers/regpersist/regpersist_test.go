@@ -20,6 +20,19 @@ func TestClassify(t *testing.T) {
 		{"service other value", `System\CurrentControlSet\Services\WeirdSvc`, "Start", KindNone},
 		{"unrelated key", `Software\Microsoft\Office\16.0\Word\Security`, "VBAWarnings", KindNone},
 		{"case insensitive", `SOFTWARE\MICROSOFT\WINDOWS\CURRENTVERSION\RUN`, "x", KindRunKey},
+		// UAC auto-elevation hijack locations
+		{"uac fodhelper default", `HKCU\Software\Classes\ms-settings\Shell\Open\command`, "", KindUACBypass},
+		{"uac fodhelper delegate execute", `HKCU\Software\Classes\ms-settings\Shell\Open\command`, "DelegateExecute", KindUACBypass},
+		{"uac fodhelper sysmon 12 createkey", `HKU\S-1-5-21-1001\Software\Classes\ms-settings\Shell\Open`, "command", KindUACBypass},
+		{"uac fodhelper usrclass classes suffix", `\Registry\User\S-1-5-21-1001_Classes\ms-settings\Shell\Open\command`, "(Default)", KindUACBypass},
+		{"uac eventvwr mscfile", `Software\Classes\mscfile\Shell\Open\command`, "(Default)", KindUACBypass},
+		{"uac sdclt exefile", `HKCU\Software\Classes\exefile\Shell\Open\command`, "", KindUACBypass},
+		{"uac sdclt folder", `HKCU\Software\Classes\Folder\Shell\Open\command`, "DelegateExecute", KindUACBypass},
+		{"uac wsreset appx", `HKCU\Software\Classes\AppX82a6gwre4fdg3bt635tn5ctqjf8msdd2\Shell\open\command`, "", KindUACBypass},
+		{"uac hklm exefile excluded", `HKLM\SOFTWARE\Classes\exefile\Shell\Open\command`, "", KindNone},
+		{"uac hklm folder excluded", `HKEY_LOCAL_MACHINE\Software\Classes\Folder\Shell\Open\command`, "(Default)", KindNone},
+		{"uac hklm mscfile excluded", `\Registry\Machine\Software\Classes\mscfile\Shell\Open\command`, "", KindNone},
+		{"uac unrelated value excluded", `HKCU\Software\Classes\ms-settings\Shell\Open\command`, "FriendlyName", KindNone},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

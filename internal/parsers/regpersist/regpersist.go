@@ -25,6 +25,7 @@ const (
 	KindIFEO             Kind = "ifeo"
 	KindAppInitDLLs      Kind = "appinit_dlls"
 	KindServiceImagePath Kind = "service_image_path"
+	KindUACBypass        Kind = "uac_bypass"
 )
 
 // Classify inspects a registry key path (and, for the service ImagePath
@@ -78,9 +79,67 @@ func Classify(keyPath, valueName string) Kind {
 	case strings.EqualFold(valueName, "ImagePath") && isServiceKey(lower):
 		return KindServiceImagePath
 
+	case isUACBypassLocation(lower, valueName):
+		return KindUACBypass
+
 	default:
 		return KindNone
 	}
+}
+
+var uacBypassCommandSuffixes = []string{
+	`ms-settings\shell\open\command`,
+	`mscfile\shell\open\command`,
+	`exefile\shell\open\command`,
+	`folder\shell\open\command`,
+	`appx82a6gwre4fdg3bt635tn5ctqjf8msdd2\shell\open\command`,
+}
+
+var uacBypassValues = map[string]bool{
+	"":                true,
+	"(default)":       true,
+	"default":         true,
+	"delegateexecute": true,
+	"isolatedcommand": true,
+}
+
+// isUACBypassLocation reports whether keyPath/valueName targets one of the
+// per-user Software\Classes auto-elevation hijack keys (fodhelper/
+// ComputerDefaults, eventvwr, sdclt, wsreset). Machine-wide HKLM\SOFTWARE\Classes
+// entries are excluded because stock Windows populates exefile, Folder, and
+// mscfile handlers there by default.
+func isUACBypassLocation(lowerKey, valueName string) bool {
+	normKey := strings.TrimRight(strings.ReplaceAll(lowerKey, "/", `\`), `\`)
+	if normKey == "" {
+		return false
+	}
+	if strings.HasPrefix(normKey, `hklm\`) ||
+		strings.HasPrefix(normKey, `hkey_local_machine\`) ||
+		strings.HasPrefix(normKey, `\registry\machine\`) {
+		return false
+	}
+	lowerVal := strings.ToLower(strings.TrimSpace(valueName))
+	if matchesUACBypassKey(normKey) && uacBypassValues[lowerVal] {
+		return true
+	}
+	// Sysmon Event 12 (CreateKey) splits "...\Shell\Open\command" into
+	// keyPath="...\Shell\Open" and valueName="command".
+	if lowerVal == "command" && matchesUACBypassKey(normKey+`\`+lowerVal) {
+		return true
+	}
+	return false
+}
+
+func matchesUACBypassKey(normKey string) bool {
+	for _, suffix := range uacBypassCommandSuffixes {
+		if normKey == suffix ||
+			strings.HasSuffix(normKey, `\software\classes\`+suffix) ||
+			normKey == `software\classes\`+suffix ||
+			strings.HasSuffix(normKey, `_classes\`+suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // isServiceKey reports whether lower is a service's own key,

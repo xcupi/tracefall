@@ -242,6 +242,10 @@ func Normalize(ev *model.Event, in Input) bool {
 		}
 		ev.Extra["actor_known"] = "true: Security records the account that made the change"
 		if objType == "computer" {
+			setExtra(ev, "password_last_set", payload["PasswordLastSet"])
+			setExtra(ev, "user_account_control", payload["UserAccountControl"])
+			setExtra(ev, "service_principal_names", truncateExtra(payload["ServicePrincipalNames"], winServerURLBytes))
+			setExtra(ev, "allowed_to_delegate_to", truncateExtra(payload["AllowedToDelegateTo"], winServerURLBytes))
 			ev.Extra["outcome"] = "success"
 			ev.Extra["evidence_meaning"] = "Security auditing recorded a computer-account directory change by the subject account."
 			ev.Extra["limitations"] = "Does not establish authorization, a machine joining the domain, successful authentication, or activity on that computer."

@@ -634,3 +634,188 @@ func TestESENTNTDSMappings(t *testing.T) {
 		g02Distinct(t, a, b)
 	})
 }
+
+func TestADCSTemplateAndSerialMappings(t *testing.T) {
+	t.Run("4887 extracts SerialNumber", func(t *testing.T) {
+		in := winevent.Input{
+			Channel:  "Security",
+			Provider: securityProvider,
+			EventID:  4887,
+			Data: map[string]string{
+				"RequestId":    "501",
+				"Requester":    `CORP\carol`,
+				"Subject":      "CN=carol,CN=Users,DC=corp,DC=local",
+				"Template":     "User",
+				"SerialNumber": "1f00000008a2b3c4d5e6f700000008",
+				"Disposition":  "Issued",
+			},
+		}
+		e, ok := g02Direct(in)
+		if !ok {
+			t.Fatal("4887 not mapped")
+		}
+		g02Expect(t, e, model.EventCertificateService, `CORP\carol`, "", map[string]string{
+			"action":        "certificate_issued",
+			"serial_number": "1f00000008a2b3c4d5e6f700000008",
+			"template":      "User",
+		})
+	})
+
+	t.Run("4898 template loaded", func(t *testing.T) {
+		in := winevent.Input{
+			Channel:  "Security",
+			Provider: securityProvider,
+			EventID:  4898,
+			Data: map[string]string{
+				"TemplateName":    "SubCA-Custom",
+				"TemplateOID":     "1.3.6.1.4.1.311.21.8.12345.1",
+				"TemplateContent": "msPKI-Certificate-Name-Flag: 0x1",
+			},
+		}
+		e, ok := g02Direct(in)
+		if !ok {
+			t.Fatal("4898 not mapped")
+		}
+		g02Expect(t, e, model.EventCertificateService, "", "", map[string]string{
+			"action":           "certificate_template_loaded",
+			"template_name":    "SubCA-Custom",
+			"template":         "SubCA-Custom",
+			"template_oid":     "1.3.6.1.4.1.311.21.8.12345.1",
+			"template_content": "msPKI-Certificate-Name-Flag: 0x1",
+		})
+		g02Gate(t, in)
+	})
+
+	t.Run("4899 template updated", func(t *testing.T) {
+		in := winevent.Input{
+			Channel:  "Security",
+			Provider: securityProvider,
+			EventID:  4899,
+			Data: map[string]string{
+				"SubjectUserName":    "pkiadmin",
+				"TemplateName":       "WorkstationAuth",
+				"TemplateOID":        "1.3.6.1.4.1.311.21.8.99999.2",
+				"OldTemplateContent": "msPKI-Certificate-Name-Flag: 0x10000000",
+				"NewTemplateContent": "msPKI-Certificate-Name-Flag: 0x1 (CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT)",
+			},
+		}
+		e, ok := g02Direct(in)
+		if !ok {
+			t.Fatal("4899 not mapped")
+		}
+		g02Expect(t, e, model.EventCertificateService, "pkiadmin", "", map[string]string{
+			"action":               "certificate_template_updated",
+			"template_name":        "WorkstationAuth",
+			"old_template_content": "msPKI-Certificate-Name-Flag: 0x10000000",
+			"new_template_content": "msPKI-Certificate-Name-Flag: 0x1 (CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT)",
+		})
+		g02Gate(t, in)
+	})
+
+	t.Run("4900 template security updated on CA channel", func(t *testing.T) {
+		in := winevent.Input{
+			Channel:  adcsChannel,
+			Provider: adcsProvider,
+			EventID:  4900,
+			Data: map[string]string{
+				"SubjectUserName":       "pkiadmin",
+				"TemplateName":          "UserTemplate",
+				"TemplateOID":           "1.3.6.1.4.1.311.21.8.99999.3",
+				"OldSecurityDescriptor": "D:(A;;RPWP;;;DA)",
+				"NewSecurityDescriptor": "D:(A;;RPWPCR;;;AU)",
+			},
+		}
+		e, ok := g02Direct(in)
+		if !ok {
+			t.Fatal("4900 not mapped")
+		}
+		g02Expect(t, e, model.EventCertificateService, "pkiadmin", "", map[string]string{
+			"action":                  "certificate_template_security_updated",
+			"template_name":           "UserTemplate",
+			"old_security_descriptor": "D:(A;;RPWP;;;DA)",
+			"new_security_descriptor": "D:(A;;RPWPCR;;;AU)",
+		})
+		g02Gate(t, in)
+	})
+}
+
+func TestNetlogonAndComputerAccountMappings(t *testing.T) {
+	t.Run("System NETLOGON 5805/5827/5828/5829", func(t *testing.T) {
+		cases := []struct {
+			id     int
+			action string
+			data   map[string]string
+			user   string
+			src    string
+		}{
+			{
+				id: 5805, action: "netlogon_session_setup_failed",
+				data: map[string]string{"ComputerName": "DC01", "AccountName": "DC01$", "Status": "0xc0000022"},
+				user: "DC01$",
+			},
+			{
+				id: 5827, action: "netlogon_vulnerable_channel_denied",
+				data: map[string]string{"MachineSamAccountName": "DC01$", "DomainName": "CORP", "AccountType": "Machine Account", "ClientIPAddress": "10.0.0.50"},
+				user: "DC01$",
+				src:  "10.0.0.50",
+			},
+			{
+				id: 5828, action: "netlogon_vulnerable_trust_channel_denied",
+				data: map[string]string{"AccountName": "PARTNER$", "DomainName": "PARTNER", "AccountType": "Trust Account"},
+				user: "PARTNER$",
+			},
+			{
+				id: 5829, action: "netlogon_vulnerable_channel_allowed",
+				data: map[string]string{"MachineSamAccountName": "LEGACY01$", "DomainName": "CORP", "AccountType": "Machine Account"},
+				user: "LEGACY01$",
+			},
+		}
+		for _, tc := range cases {
+			in := winevent.Input{
+				Channel:  "System",
+				Provider: "NETLOGON",
+				EventID:  tc.id,
+				Data:     tc.data,
+			}
+			e, ok := g02Direct(in)
+			if !ok {
+				t.Fatalf("NETLOGON %d not mapped", tc.id)
+			}
+			g02Expect(t, e, model.EventServiceMessage, tc.user, tc.src, map[string]string{
+				"category": "netlogon_secure_channel",
+				"action":   tc.action,
+			})
+			g02Gate(t, in)
+		}
+	})
+
+	t.Run("Security 4742 extracts Zerologon and delegation fields", func(t *testing.T) {
+		in := winevent.Input{
+			Channel:  "Security",
+			Provider: securityProvider,
+			EventID:  4742,
+			Data: map[string]string{
+				"SubjectUserName":       "ANONYMOUS LOGON",
+				"SubjectDomainName":     "NT AUTHORITY",
+				"TargetUserName":        "DC01$",
+				"TargetDomainName":      "CORP",
+				"PasswordLastSet":       "2026-04-15 10:00:00",
+				"UserAccountControl":    "%%2080",
+				"ServicePrincipalNames": "HOST/DC01.corp.local",
+				"AllowedToDelegateTo":   "ldap/DC01.corp.local",
+			},
+		}
+		e, ok := g02Direct(in)
+		if !ok {
+			t.Fatal("4742 not mapped")
+		}
+		g02Expect(t, e, model.EventAccountChange, "ANONYMOUS LOGON", "", map[string]string{
+			"action":                  "computer_modified",
+			"object_name":             "DC01$",
+			"password_last_set":       "2026-04-15 10:00:00",
+			"user_account_control":    "%%2080",
+			"service_principal_names": "HOST/DC01.corp.local",
+			"allowed_to_delegate_to":  "ldap/DC01.corp.local",
+		})
+	})
+}
