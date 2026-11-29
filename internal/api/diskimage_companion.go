@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"tracefall/internal/ad1"
 	"tracefall/internal/fsvol"
 	"tracefall/internal/image"
 	"tracefall/internal/model"
@@ -48,7 +49,7 @@ func companionFailureClass(err error) string {
 	switch {
 	case errors.Is(err, fs.ErrPermission):
 		return "permission"
-	case errors.Is(err, fsvol.ErrCorrupt), errors.Is(err, image.ErrCorrupt):
+	case errors.Is(err, fsvol.ErrCorrupt), errors.Is(err, image.ErrCorrupt), errors.Is(err, ad1.ErrCorrupt):
 		return "corrupt"
 	default:
 		return "io"
@@ -179,11 +180,14 @@ func (x *diskExtractor) extractCompanion(hive model.SourceFile, c companionLog) 
 //   - information, for a cleanly written hive: its logs were not consulted, so
 //     nothing is missing from the result. It goes to Reason only.
 func (x *diskExtractor) mergeHiveReplay(sf *model.SourceFile, events []model.Event) {
+	mergeHiveReplayStatus(sf, events, x.companions[sf.Path], x.logsTruncated, x.companionIndexLimit, "disk image")
+}
+
+func mergeHiveReplayStatus(sf *model.SourceFile, events []model.Event, comps []model.HiveCompanion, logsTruncated bool, indexLimit int, sourceDesc string) {
 	if sf.ArtifactType != model.ArtifactRegistryHive || sf.ParseCoverage == nil || sf.ParseCoverage.HiveReplay == nil {
 		return
 	}
 	hr := sf.ParseCoverage.HiveReplay
-	comps := x.companions[sf.Path]
 	hr.Companions = append([]model.HiveCompanion(nil), comps...)
 
 	dirty := hr.State != string(regf.RecoveryClean)
@@ -195,14 +199,14 @@ func (x *diskExtractor) mergeHiveReplay(sf *model.SourceFile, events []model.Eve
 	}
 	noLogs := len(comps) == 0 && hr.State == string(regf.RecoveryNoLogs)
 	switch {
-	case noLogs && !x.logsTruncated:
-		hr.Reason += "; the disk image holds no .LOG1, .LOG2 or .LOG file in this hive's directory, so there was nothing to extract"
+	case noLogs && !logsTruncated:
+		hr.Reason += fmt.Sprintf("; the %s holds no .LOG1, .LOG2 or .LOG file in this hive's directory, so there was nothing to extract", sourceDesc)
 	case noLogs:
-		statements = append(statements, fmt.Sprintf("none found in the (truncated) index of log files in the image, which reached its limit of %d entries; a log of this hive may exist that was never seen, so replay may be incomplete", x.companionIndexLimit))
-	case x.logsTruncated && dirty:
-		statements = append(statements, fmt.Sprintf("the index of log files in the image is truncated (limit %d entries), so a log of this hive may have gone unseen and replay may be incomplete", x.companionIndexLimit))
-	case x.logsTruncated:
-		statements = append(statements, fmt.Sprintf("the index of log files in the image is truncated (limit %d entries); this hive was cleanly written, so a log that went unseen would not have been used", x.companionIndexLimit))
+		statements = append(statements, fmt.Sprintf("none found in the (truncated) index of log files in the image, which reached its limit of %d entries; a log of this hive may exist that was never seen, so replay may be incomplete", indexLimit))
+	case logsTruncated && dirty:
+		statements = append(statements, fmt.Sprintf("the index of log files in the image is truncated (limit %d entries), so a log of this hive may have gone unseen and replay may be incomplete", indexLimit))
+	case logsTruncated:
+		statements = append(statements, fmt.Sprintf("the index of log files in the image is truncated (limit %d entries); this hive was cleanly written, so a log that went unseen would not have been used", indexLimit))
 	}
 	if len(statements) == 0 {
 		return
