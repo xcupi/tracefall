@@ -376,6 +376,15 @@ tr:hover td { background: rgba(var(--w),0.02); }
 .badge.low { background: rgba(111,179,255,0.15); color: var(--low); }
 .badge.status { background: rgba(var(--w),0.08); color: var(--text); }
 .badge.status.analyzed { background: rgba(77,219,155,0.15); color: var(--ok); }
+/* A source whose final record was cut short. ADDITIVE: it sits beside the
+   raw import status, never in place of it -- "imported" still means the
+   complete records were imported, and this says the tail was not read.
+   Amber rather than red: the readable prefix is valid evidence. */
+.badge.partial {
+  background: rgba(255,210,77,0.18);
+  color: var(--medium);
+  border: 1px solid rgba(255,210,77,0.45);
+}
 .badge.conf { background: rgba(var(--w),0.06); color: var(--text-dim); }
 
 .tech-chip {
@@ -993,6 +1002,22 @@ tr:hover td { background: rgba(var(--w),0.02); }
   background: var(--bg-panel-2);
 }
 .collection-badge { text-transform: none; letter-spacing: normal; }
+
+/* Native memory provenance badges (timeline Type column) and the coverage
+   warning on a memory collection card -- see app.js's
+   memoryProvenanceBadges and renderCollectionCoverageWarning. A badge is
+   provenance, not a severity. The warning states a limit of the
+   acquisition, so it is a bordered note rather than a finding colour. */
+.badge.memory-badge { background: rgba(111,179,255,0.12); color: var(--low); text-transform: none; letter-spacing: normal; }
+.badge.carved-badge { background: rgba(245,196,81,0.12); color: var(--medium); text-transform: none; letter-spacing: normal; }
+.collection-coverage-warning {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--medium);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: rgba(245,196,81,0.08);
+  color: var(--text);
+}
 .collection-sources { display: none; margin-top: 10px; }
 .collection-sources.open { display: block; }
 

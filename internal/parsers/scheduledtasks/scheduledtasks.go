@@ -40,7 +40,17 @@ func (Parser) Detect(relPath string) bool {
 	if ext := filepath.Ext(lower); ext != "" && ext != ".xml" && isFileExtension(ext) {
 		return false
 	}
-	return strings.HasPrefix(lower, "tasks/") || strings.Contains(lower, "/tasks/")
+	if strings.HasPrefix(lower, "tasks/") {
+		return true // a collection rooted at the task store itself
+	}
+	// Only the Windows task store holds scheduled tasks. Any other folder
+	// named Tasks (SQL Server DTS\Tasks, a user's Documents\Tasks) does not.
+	for _, store := range []string{"windows/system32/tasks/", "windows/syswow64/tasks/", "windows/tasks/"} {
+		if strings.HasPrefix(lower, store) || strings.Contains(lower, "/"+store) {
+			return true
+		}
+	}
+	return false
 }
 
 // taskXML mirrors the subset of the Task Scheduler XML schema

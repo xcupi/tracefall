@@ -223,6 +223,9 @@ type Service struct {
 	// operation that is queued gives up when its client does. Nil outside a
 	// request (the pipeline), where there is nothing to cancel.
 	reqCtx context.Context
+	// memoryWatch runs the durable memory-image watches; see
+	// memory_watch.go. Shared by every request-scoped copy (a pointer).
+	memoryWatch *memoryWatchRuntime
 }
 
 // DefaultHeavyOps is how many report builds or analyses may run at once. Each
@@ -282,11 +285,12 @@ func NewService(s *store.Store, files *casefiles.Store) *Service {
 		jobs: newImportJobs(), throttle: newLoginGuard(),
 		deletions: newDeletionTracker(), pipe: newPipelineManager(),
 		heavy: gate.New(DefaultHeavyOps), imports: gate.New(DefaultImports),
-		enrich:  newEnrichManager(),
-		narr:    newNarrativeManager(),
-		review:  newNarrativeManager(),
-		batches: newBatchManager(),
-		llm:     newLLMConfiguration(),
+		enrich:      newEnrichManager(),
+		narr:        newNarrativeManager(),
+		review:      newNarrativeManager(),
+		batches:     newBatchManager(),
+		llm:         newLLMConfiguration(),
+		memoryWatch: newMemoryWatchRuntime(),
 	}
 }
 
@@ -445,6 +449,12 @@ type Summary struct {
 	// and calling it "stale" would be worse -- stale means results still
 	// describe evidence that exists.
 	AnalysisInvalidated bool `json:"analysis_invalidated"`
+
+	// PartialSourceFiles counts active source files whose parser recorded a
+	// truncated final record. They stay included in ImportedSourceFiles --
+	// every complete record is evidence -- so old counts keep their meaning.
+	// Omitted when none, which keeps a case without a tail byte-identical.
+	PartialSourceFiles int `json:"partial_source_files,omitempty"`
 }
 
 func (s *Service) CaseSummary(id string) (Summary, error) {
@@ -480,10 +490,13 @@ func (s *Service) CaseSummary(id string) (Summary, error) {
 			techniques[t] = true
 		}
 	}
-	imported := 0
+	imported, partial := 0, 0
 	for _, sf := range sources {
 		if sf.ImportStatus == model.SourceFileImported {
 			imported++
+		}
+		if sf.ParseCoverage != nil && sf.ParseCoverage.TruncatedTail != nil {
+			partial++
 		}
 	}
 
@@ -513,6 +526,7 @@ func (s *Service) CaseSummary(id string) (Summary, error) {
 		Investigations:              len(investigations),
 		InvestigationSeverityCounts: invSevCounts,
 		AnalysisInvalidated:         invalidated,
+		PartialSourceFiles:          partial,
 	}, nil
 }
 
@@ -534,6 +548,13 @@ type ParserCoverage struct {
 	ArtifactType string `json:"artifact_type"`
 	FileCount    int    `json:"file_count"`
 	EventCount   int    `json:"event_count"`
+
+	// PartialFileCount counts this parser/artifact group's source files
+	// whose parser recorded a truncated final record. PartialSources states
+	// each claim in words. Both are omitted for a group with no partial
+	// source; FileCount/EventCount keep their historical meaning.
+	PartialFileCount int             `json:"partial_file_count,omitempty"`
+	PartialSources   []PartialSource `json:"partial_sources,omitempty"`
 }
 
 // CollectionDetail is a Collection plus everything Phase 6 section 4
@@ -593,10 +614,26 @@ func (s *Service) CollectionDetail(caseID, collectionID string) (CollectionDetai
 		}
 		entry.FileCount++
 		entry.EventCount += sf.EventCount
+		if sf.ParseCoverage != nil && sf.ParseCoverage.TruncatedTail != nil {
+			t := sf.ParseCoverage.TruncatedTail
+			entry.PartialFileCount++
+			entry.PartialSources = append(entry.PartialSources, PartialSource{
+				SourceFileID: sf.ID,
+				Path:         sf.Path,
+				Records:      t.Records,
+				StartOffset:  t.StartOffset,
+				BytesUnread:  t.BytesUnread,
+				Statement:    sf.ParseCoverage.TailSummary(),
+			})
+		}
 	}
 	parserCoverage := make([]ParserCoverage, 0, len(coverageOrder))
 	for _, k := range coverageOrder {
-		parserCoverage = append(parserCoverage, *coverage[k])
+		entry := *coverage[k]
+		sort.Slice(entry.PartialSources, func(i, j int) bool {
+			return entry.PartialSources[i].Path < entry.PartialSources[j].Path
+		})
+		parserCoverage = append(parserCoverage, entry)
 	}
 
 	triaged := triageAll(sources)
@@ -1063,10 +1100,17 @@ type ImportResult struct {
 	// EventCount is how many records the imported files parsed to,
 	// including ones that turned out to already be known (see
 	// DuplicateEventCount).
-	EventCount          int          `json:"event_count"`
-	NewEventCount       int          `json:"new_event_count"`
-	DuplicateEventCount int          `json:"duplicate_event_count"`
-	Skipped             []ImportSkip `json:"skipped,omitempty"`
+	EventCount          int `json:"event_count"`
+	NewEventCount       int `json:"new_event_count"`
+	DuplicateEventCount int `json:"duplicate_event_count"`
+	// NativeEventCount is how many events the native memory analysis wrote
+	// for this import: the memory_image_coverage row plus everything the
+	// native scanner emitted and that survived deduplication. It is
+	// separate from EventCount on purpose -- these events are not parser
+	// records, they are things a scanner recovered from the image -- so a
+	// reader of EventCount alone is not misled about parser output.
+	NativeEventCount int          `json:"native_event_count"`
+	Skipped          []ImportSkip `json:"skipped,omitempty"`
 	// Errors is the pre-existing one-line-per-failure list, retained so
 	// existing consumers keep working. ParseFailures carries the same
 	// failures structured, which is what the dashboard renders.
@@ -1311,6 +1355,10 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 	var errs []string
 	var failures []ParseFailure
 	var totalNew, totalDup int
+	// nativeEvents counts what the native memory pass wrote for this import
+	// (the coverage row plus the scanner's events). It is reported in its own
+	// field, not in EventCount: those events are not parser output.
+	var nativeEvents int
 
 	// Phase 1: parse every selected file, persisting nothing yet. Host
 	// resolution (phase 2) needs the whole batch in hand before any event
@@ -1320,7 +1368,18 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 	// failures are recorded exactly as before and don't abort the batch.
 	pending := make([]pendingImport, 0, len(sourceFileIDs))
 	var segQueue []segmentedJob
-	staging := &stagingBudget{limit: 1 << 30}
+	// One staging budget per SOURCE, never one per job. Phase 1 parses every
+	// selected file before phase 3 persists the first one (host resolution
+	// needs the whole batch in hand), so a shared budget charged each source
+	// for the bytes of the sources before it: an ERRORLOG that imported fine
+	// alone failed next to a larger one, and a 59-file selection failed on
+	// accumulation. Each source must now fit the per-source ceiling by
+	// itself; TRACEFALL_STAGING_LIMIT_BYTES raises that ceiling. See
+	// import_stream.go.
+	stagingLimit, err := stagingLimitFromEnv()
+	if err != nil {
+		return ImportResult{}, err
+	}
 	defer func() {
 		for _, pf := range pending {
 			pf.spool.close()
@@ -1431,6 +1490,10 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 
 		prog.startFile(sf.Path)
 
+		// nativeForSource is what the native memory pass wrote for THIS
+		// source; it feeds the job's counter and the source's admitted event
+		// count. It stays 0 for every non-memory source.
+		nativeForSource := 0
 		p := findParserFor(registry, sf.Parser)
 		if p == nil {
 			_ = s.store.MarkSourceFileFailed(id)
@@ -1443,13 +1506,24 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			// The analysis is produced here, not at discovery: running
 			// the plugin set is the expensive step, and discovery only
 			// had to prove Volatility can read the image.
-			if err := s.extractMemoryAnalysis(caseID, collectionID, sf); err != nil {
+			//
+			// The events the native pass writes are counted separately:
+			// they are not parser records, so folding them into
+			// EventCount would change what that count has always meant.
+			saved, err := s.extractMemoryAnalysis(caseID, collectionID, sf)
+			if err != nil {
 				_ = s.store.MarkSourceFileFailed(id)
 				errs = append(errs, fmt.Sprintf("%s: %v", sf.Path, err))
 				failures = append(failures, parseFailure(sf, ParseStageExtract, err))
 				prog.fileParsed(0, true)
 				continue
 			}
+			nativeEvents += saved
+			nativeForSource = saved
+			// The job's counter includes these rows: they were written by
+			// this import and are in the database, so a counter that omits
+			// them says "nothing happened" about a successful import.
+			prog.nativeEvents(saved)
 		}
 		if collection.SourceType == model.SourceTypeAD1 || collection.SourceType == model.SourceTypeDiskImage {
 			// AD1 entries and disk-image files aren't extracted during
@@ -1494,7 +1568,7 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			continue
 		}
 
-		fileCtx := parseCtx
+		fileCtx := diskExtractor.withAllocation(parseCtx, sf.Path) // sparse runlist; see diskimage_sparse.go
 		if sf.ArtifactType == model.ArtifactWMIRepository {
 			fileCtx.BundleFiles, err = s.repositoryBundle(sf, extractor, diskExtractor)
 			if err != nil {
@@ -1513,12 +1587,26 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			continue
 		}
 		if _, streaming := p.(parsers.StreamingParser); streaming {
-			pf, err := s.stageStream(caseID, collectionID, sf, collection.EvidenceDirectory, p, fileCtx, prog, staging)
+			// Fresh budget for this source: it is released when the spool
+			// is closed after persistence, so no byte of one source is ever
+			// charged to the next one.
+			budget := &stagingBudget{limit: stagingLimit}
+			pf, err := s.stageStream(caseID, collectionID, sf, collection.EvidenceDirectory, p, fileCtx, prog, budget)
 			if err != nil {
 				if prog.cancelled() {
 					cancelled = true
 					unprocessed = len(sourceFileIDs) - i
 					break
+				}
+				// The whole-file read produced more than the one-pass path
+				// can hold (the runner's result bound or this source's
+				// staging ceiling). Nothing of this source was written, and
+				// the segmented path neither stages nor holds more than one
+				// parsed batch, so the same source is read again in segments
+				// instead of being reported failed. See import_segmented.go.
+				if s.segmentedFallback(p, err) {
+					segQueue = append(segQueue, segmentedJob{sf: sf, p: p, pc: fileCtx})
+					continue
 				}
 				s.markStagedFailure(id, err)
 				errs = append(errs, fmt.Sprintf("%s: %v", sf.Path, err))
@@ -1544,7 +1632,7 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			// parser's own account of replaying it.
 			diskExtractor.mergeHiveReplay(&sf, parsed.Events)
 		}
-		pending = append(pending, pendingImport{sourceFile: sf, events: parsed.Events, raw: parsed.Raw})
+		pending = append(pending, pendingImport{sourceFile: sf, events: parsed.Events, raw: parsed.Raw, nativeEvents: nativeForSource})
 		prog.fileParsed(len(parsed.Events), false)
 	}
 
@@ -1581,6 +1669,11 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 		prog.startFile(sf.Path)
 
 		newCount, applied, err := s.persistSource(context.Background(), pf, caseID, collectionID, prog.cancelled)
+		// The staged copy is no longer needed once this source's rows are
+		// durable (or its outcome is decided): release it now, so a job does
+		// not hold every earlier source's staging until the loop ends. The
+		// deferred cleanup above closes anything still pending.
+		pf.spool.close()
 		if errors.Is(err, context.Canceled) && prog.cancelled() {
 			cancelled = true
 			unprocessed += len(pending) - i
@@ -1685,6 +1778,14 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 		}
 	}
 
+	// Persist why each failed source failed, so the reason outlives this
+	// result (the pipeline job, the evidence listing and later reports all
+	// read it from the source). A failure to record a reason never turns a
+	// recorded import outcome into an error.
+	for _, f := range failures {
+		_ = s.store.RecordSourceFailure(f.SourceFileID, model.SourceFailure{Stage: f.Stage, Category: f.Category, Message: f.Message})
+	}
+
 	prog.phase(PhaseFinalizing)
 	if err := s.store.ReconcileCollectionImports(caseID, collectionID); err != nil {
 		return ImportResult{}, fmt.Errorf("reconciling collection imports: %w", err)
@@ -1710,10 +1811,34 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			fmt.Sprintf("%d file(s) imported, %d new event(s), %d already-known", len(imported), totalNew, totalDup))
 	}
 
+	// ---- a memory collection is analysed as part of its import.
+	//
+	// A disk or archive import is NOT analysed here: the pipeline job calls
+	// analysis explicitly (see pipeline.go) and the dashboard's upload flow
+	// asks for it from the browser, so the server-side import leaves the case
+	// unanalysed on purpose. A memory image is the whole collection -- one
+	// source, one pass, and the analyst's next question is what was found --
+	// and on the real case the answer stayed "nothing" until someone sent
+	// POST /api/cases/{id}/analyze by hand. So the import runs it here, and
+	// the job stays unfinished (phase "analyzing") until the findings exist.
+	//
+	// A cancelled import is not analysed: the analyst stopped it, and an
+	// analysis of the part that was written would look like a complete
+	// result. A failed analysis does not fail the import -- the evidence is
+	// imported and valid -- but it is reported in Errors so it cannot be
+	// mistaken for a silent success.
+	if collection.SourceType == model.SourceTypeMemoryImage && len(imported) > 0 && !cancelled {
+		prog.phase(PhaseAnalyzing)
+		if _, aerr := s.AnalyzeCase(caseID); aerr != nil {
+			errs = append(errs, "the memory import finished, but the automatic analysis failed ("+aerr.Error()+"); the imported evidence is retained -- run analysis from the case dashboard")
+		}
+	}
+
 	return ImportResult{
 		Collection: full, Imported: imported,
 		EventCount: totalNew + totalDup, NewEventCount: totalNew, DuplicateEventCount: totalDup,
-		Skipped: skipped, Errors: errs, ParseFailures: failures,
+		NativeEventCount: nativeEvents,
+		Skipped:          skipped, Errors: errs, ParseFailures: failures,
 		Cancelled: cancelled, Unprocessed: unprocessed,
 	}, nil
 }
@@ -2693,6 +2818,16 @@ func (s *Service) analyzeCase(caseID string) (AnalyzeResultSummary, error) {
 		if !hadEvidence {
 			return AnalyzeResultSummary{}, ErrNotIngested
 		}
+	}
+
+	// Host-zone enrichment before detection. SQL text-log records stored by
+	// an earlier Tracefall version still carry a local wall-clock reading and
+	// a zero timestamp; a rule cannot correlate what it cannot place in time.
+	// The step is idempotent, and events imported by this version were
+	// already converted by the parsers, so an ordinary re-analysis changes
+	// nothing. A collection with no recorded zone is left exactly as stored.
+	if _, err := s.convertStoredSQLLocalTimes(caseID); err != nil {
+		return AnalyzeResultSummary{}, fmt.Errorf("converting stored SQL local times with the host zone: %w", err)
 	}
 
 	// Phase 11: record the run BEFORE any work, so an analysis that dies

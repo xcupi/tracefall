@@ -68,7 +68,12 @@ type WalkStats struct {
 	InUse        int
 	Deleted      int
 	CorruptCount int
-	Corrupt      []uint64 // the first records that could not be read
+	// CorruptNotInUse is how many of CorruptCount were records whose header
+	// did not mark them in use (deleted entries whose metadata could not be
+	// resolved, typically because their extension records were reused).
+	// Readers that cannot tell leave it 0.
+	CorruptNotInUse int
+	Corrupt         []uint64 // the first records that could not be read
 }
 
 // Reader reads the content of one file. It is read-only.

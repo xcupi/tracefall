@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -113,10 +114,15 @@ type PipelineResult struct {
 	FilesImported int    `json:"files_imported"`
 	FilesSkipped  int    `json:"files_skipped"`
 	FilesFailed   int    `json:"files_failed"`
-	Events        int    `json:"events"`
-	Analyzed      bool   `json:"analyzed"`
-	Findings      int    `json:"findings"`
-	Correlations  int    `json:"correlations"`
+	// FilesFailedByCategory breaks FilesFailed down by the persisted failure
+	// category of the collection's failed sources (e.g. corrupt_or_truncated,
+	// optional_reader_unavailable, empty), so "succeeded" with failures says
+	// which failures are damaged evidence and which are tool limits.
+	FilesFailedByCategory map[string]int `json:"files_failed_by_category,omitempty"`
+	Events                int            `json:"events"`
+	Analyzed              bool           `json:"analyzed"`
+	Findings              int            `json:"findings"`
+	Correlations          int            `json:"correlations"`
 	// ReportFile and ReportSHA256 name the report bundle the analysis
 	// produced. Empty when analysis was not requested.
 	ReportFile   string `json:"report_file,omitempty"`
@@ -181,7 +187,10 @@ func (s *Service) GetPipelineJob(caseID, jobID string) (model.PipelineJob, error
 
 // ListPipelineJobs lists a case's jobs, newest first.
 func (s *Service) ListPipelineJobs(caseID string) ([]model.PipelineJob, error) {
-	if _, err := s.GetCase(caseID); err != nil {
+	if _, err := s.store.GetCase(caseID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrCaseNotFound
+		}
 		return nil, err
 	}
 	return s.store.ListPipelineJobs(caseID)
@@ -421,6 +430,9 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 	}
 	if failedCount > res.FilesFailed {
 		res.FilesFailed = failedCount
+	}
+	if byCat, err := svc.store.CountFailedSourceFilesByCategory(collectionID); err == nil && len(byCat) > 0 {
+		res.FilesFailedByCategory = byCat
 	}
 	// A memory image found inside the folder is its own collection; import it
 	// like the folder so an unattended run does not leave it unanalysed. The

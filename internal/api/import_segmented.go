@@ -30,6 +30,10 @@ import (
 //   - Progress is reported per file, not per segment, while a segmented import
 //     runs.
 //   - It reduces neither the database size nor the total parse time.
+//   - A source below the size threshold is still admitted in segments when its
+//     whole-file read fails because the parsed result does not fit the one-pass
+//     path (see segmentedFallback): that costs one failed whole-file read of the
+//     source before it is read again in segments.
 //
 // errSegmentedPending wraps ErrImportInProgress (so the existing HTTP mapping
 // applies): a segmented import is pending in the case, so evidence deletion and
@@ -88,17 +92,73 @@ func (s *Service) SetSegmentedImport(minBytes int64, segmentEvents int) {
 // source read beforehand. These parsers never name a host, so only the
 // collection scope applies and it is known before the first segment.
 // A source of another type keeps the single-transaction path.
-var segmentedArtifacts = map[string]bool{model.ArtifactMSSQLLog: true}
+//
+// Both SQL Server text logs are read by that same hostless streaming parser,
+// and an ERRORLOG or a SQLAGENT.OUT imports to the same rows either way -- see
+// TestSegmentedSQLAgentImportMatchesTheWholeFileImport.
+var segmentedArtifacts = map[string]bool{
+	model.ArtifactMSSQLLog:    true,
+	model.ArtifactSQLAgentLog: true,
+}
+
+// segmentedEligible: this parser's artifact type is verified for segmented
+// admission and the parser can stream, so the source can be re-read in bounded
+// segments at ANY size. Size only decides whether it is admitted in segments
+// from the start (see wantsSegmented).
+func segmentedEligible(p parsers.ArtifactParser) bool {
+	if !segmentedArtifacts[p.ArtifactType()] {
+		return false
+	}
+	_, ok := p.(parsers.StreamingParser)
+	return ok
+}
 
 // wantsSegmented: only a streaming parser of a verified artifact type can be
 // admitted in segments, and only when the source is large enough that one
 // transaction is the wrong shape.
 func (s *Service) wantsSegmented(size int64, p parsers.ArtifactParser) bool {
-	if s.seg.minBytes <= 0 || size < s.seg.minBytes || !segmentedArtifacts[p.ArtifactType()] {
+	if s.seg.minBytes <= 0 || size < s.seg.minBytes {
 		return false
 	}
-	_, ok := p.(parsers.StreamingParser)
-	return ok
+	return segmentedEligible(p)
+}
+
+// resultExceedsOnePass reports the two failures that mean "this source's parsed
+// result does not fit the one-pass path": the runner's own output bound (one
+// run returned more bytes than it may) and the per-source staging ceiling (the
+// staged result was larger than one source may stage). Neither is a statement
+// about the evidence or the parser.
+//
+// Why these and not a size estimate: a text log's result is not a function of
+// its size. Every record costs a fixed event envelope plus its own line and
+// message, so short lines expand by more than long ones -- measured on a
+// synthetic UTF-16 ERRORLOG at ~2.9x, and the real 428 MB ERRORLOG at 1.96
+// million events from 428,837,600 bytes -- and a log of very short lines
+// expands further. Any fixed ratio either misses the failure this exists to
+// prevent or routes ordinary logs into segments for no reason. These limits are
+// exact, and the segmented path reaches neither: it never holds more than one
+// parsed batch and stages nothing.
+//
+// Any other failure -- a time limit, a dead worker, a classified parse error --
+// is a statement about the evidence or the parser and is reported as one; it is
+// never re-run through a second mechanism.
+func resultExceedsOnePass(err error) bool {
+	var staged *stagingLimitFailure
+	if errors.As(err, &staged) {
+		return true
+	}
+	var failed *ingest.ProcessFailure
+	return errors.As(err, &failed) && failed.ResultBound
+}
+
+// segmentedFallback: this failed whole-file read may be re-admitted in
+// segments. The answer costs one failed whole-file read of the source, which is
+// the price of not guessing from its size.
+func (s *Service) segmentedFallback(p parsers.ArtifactParser, err error) bool {
+	if s.seg.minBytes <= 0 || !segmentedEligible(p) {
+		return false
+	}
+	return resultExceedsOnePass(err)
 }
 
 // refuseIfSegmentedPending fails when a segmented import is pending in the case.

@@ -1,0 +1,46 @@
+.{### FALCON NEST ###
+# Zip and Encrypt LOADING...
+
+function Error-And-Stop($errorMessage){
+    echo "********`n[ERROR] $errorMessage`n********"
+    Exit
+}
+
+function Output-Header($Header){
+    echo "`n$Header`n"
+}
+
+function Create-FC-Folder($FCFolder){
+    New-Item -ItemType Directory -Path $FCFolder | Out-Null
+}
+
+function Zip-Encrypt-Nest($NestFolder) {
+    # REDACTED body: compress the nest folder and encrypt it to .zip.AES
+    Remove-Item -Recurse -Force $NestFolder
+}
+
+# Variables
+$MalFiles = "C:\Users\svc-placeholder\AppData\Local\Temp\a.bat","C:\Users\svc-placeholder\AppData\Local\Temp\\b.txt","C:\Windows\Temp\tool1.exe","C:\Windows\Temp\out1.txt","C:\Windows\Temp\scan.cfg","C:\Windows\Temp\wc.txt","C:\Windows\tempnc1.zip"
+
+$Today = (Get-Date).ToUniversalTime().ToString("yyyyMMdd")
+$FCFolder = $Env:SystemDrive + "\FalconComplete\"
+$NestName = "20260115"
+$NestFolder = $FCFolder + $NestName
+$NestFile = $NestFolder + "\fcnest.json"
+
+$UseSequential = $true
+if($UseSequential){
+    $NestName = Generate-Sequential-Name $FCFolder $NestName ".zip.AES"
+    $NestFolder = $FCFolder + $NestName
+}
+
+Output-Header "-= Move Files & Folders =-"
+$MoveCount = 0
+$Indicators = @()
+ForEach ($MalPath in $MalFiles) {
+    Move-Item -Path $MalPath -Destination $NestFolder
+    $MoveCount++
+}
+Zip-Encrypt-Nest $NestFolder
+Output-Header "--== FALCON NESTED ==--"
+}

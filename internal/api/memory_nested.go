@@ -112,6 +112,12 @@ func (s *Service) discoverNestedMemoryImages(caseID, root string) []RelatedColle
 		switch {
 		case err == nil:
 			rc.Status, rc.CollectionID = "discovered", res.Collection.ID
+			// A memory image Volatility could not identify is still
+			// evidence: it is recorded, and the note says what will (and
+			// will not) be said about it.
+			if rep, ok := s.loadMemoryReport(caseID, res.Collection.ID); ok && rep.AnalysisMode == memoryModeNativeOnly {
+				rc.Note = "recorded for native analysis only: " + rep.AnalysisReason
+			}
 		case errors.Is(err, ErrMemoryNotConfigured):
 			rc.Status, rc.Note = "not_analyzed", err.Error()
 		case errors.Is(err, memory.ErrSymbols), errors.Is(err, memory.ErrUnrecognised), errors.Is(err, memory.ErrTimeout):

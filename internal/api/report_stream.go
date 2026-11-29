@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"sort"
 	"time"
@@ -58,7 +59,11 @@ func (s *Service) streamTimeline(caseID string, w io.Writer) (*timelineAgg, erro
 // done. The store query in flight is not cancellable (ForEachEvent takes no
 // context); the walk and the writer stop at the next row.
 func (s *Service) streamTimelineCtx(ctx context.Context, caseID string, w io.Writer) (*timelineAgg, error) {
-	tw, err := newTimelineCSVWriter(w)
+	sources, err := s.store.ListSourceFiles(caseID)
+	if err != nil {
+		return nil, fmt.Errorf("loading source files: %w", err)
+	}
+	tw, err := newTimelineCSVWriter(w, sourceFileIndex(sources))
 	if err != nil {
 		return nil, err
 	}

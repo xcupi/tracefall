@@ -39,6 +39,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -135,7 +136,18 @@ func (Parser) ArtifactType() string { return model.ArtifactJournal }
 // claimed by DetectContent instead, because their first bytes carry the same
 // signature and they read correctly, so they are claimed.
 func (Parser) Detect(relPath string) bool {
-	return strings.EqualFold(filepath.Ext(strings.ReplaceAll(relPath, `\`, "/")), ".journal")
+	p := strings.ToLower(strings.ReplaceAll(relPath, `\`, "/"))
+	if filepath.Ext(p) != ".journal" {
+		return false
+	}
+	// ".journal" alone is not systemd: Chromium/Dawn caches name their
+	// bookkeeping file cache.journal. systemd keeps journals under
+	// .../log/journal/ and names them system*.journal or user-<uid>*.journal.
+	if strings.Contains(p, "log/journal/") {
+		return true
+	}
+	base := path.Base(p)
+	return strings.HasPrefix(base, "system.") || strings.HasPrefix(base, "system@") || strings.HasPrefix(base, "user-")
 }
 
 // DetectContent claims a file whose first bytes are the journal signature.

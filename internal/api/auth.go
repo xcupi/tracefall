@@ -313,7 +313,10 @@ func (s *Service) ResolveSession(token string) (Principal, error) {
 	}
 	u, _, err := s.store.SessionUser(auth.HashSessionToken(token), time.Now().UTC())
 	if err != nil {
-		return Principal{}, ErrNotAuthenticated
+		if errors.Is(err, store.ErrSessionNotFound) {
+			return Principal{}, ErrNotAuthenticated
+		}
+		return Principal{}, err
 	}
 	return Principal{
 		UserID: u.ID, Username: u.Username, Role: u.Role, Authenticated: true,

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -206,32 +205,42 @@ func TestMemory_APluginThatFailsIsRecordedNotFatal(t *testing.T) {
 	}
 }
 
-func TestMemory_WithoutVolatilityConfiguredTheAnalystIsToldWhatToDo(t *testing.T) {
+func TestMemory_WithoutVolatilityConfiguredTheImageIsRecordedForNativeAnalysis(t *testing.T) {
+	waitForMemoryScanGrace(t, 60*time.Second)
 	svc := newTestService(t) // no runner
 	c, _ := svc.CreateCase("no vol", "")
 	img := filepath.Join(t.TempDir(), "host.vmem")
 	os.WriteFile(img, []byte("{}"), 0o644)
-	_, err := svc.DiscoverEvidenceFromPath(c.ID, img)
-	if !errors.Is(err, ErrMemoryNotConfigured) {
-		t.Fatalf("err = %v, want ErrMemoryNotConfigured", err)
+	res, err := svc.DiscoverEvidenceFromPath(c.ID, img)
+	if err != nil {
+		t.Fatalf("an image with no Volatility configured must still be recorded: %v", err)
 	}
-	if !strings.Contains(err.Error(), "TRACEFALL_VOLATILITY") {
-		t.Errorf("the error does not say how to configure it: %v", err)
+	rep, ok := svc.loadMemoryReport(c.ID, res.Collection.ID)
+	if !ok || rep.AnalysisMode != memoryModeNativeOnly {
+		t.Fatalf("report = %+v (found %v), want analysis_mode %q", rep, ok, memoryModeNativeOnly)
 	}
-	if cols, _ := svc.store.ListCollections(c.ID); len(cols) != 0 {
-		t.Error("a collection was left behind")
+	if !strings.Contains(rep.AnalysisReason, "TRACEFALL_VOLATILITY") {
+		t.Errorf("the reason does not say how to configure Volatility: %q", rep.AnalysisReason)
+	}
+	if cols, _ := svc.store.ListCollections(c.ID); len(cols) != 1 {
+		t.Errorf("%d collections, want the image recorded", len(cols))
 	}
 }
 
-func TestMemory_AnImageVolatilityCannotIdentifyLeavesNothingBehind(t *testing.T) {
+func TestMemory_AnImageVolatilityCannotIdentifyIsRecordedForNativeAnalysis(t *testing.T) {
+	waitForMemoryScanGrace(t, 60*time.Second)
 	doc := map[string]any{"windows.info.Info": map[string]any{"__error": "Unable to validate the plugin requirements: ['plugins.Info.kernel.layer_name', 'plugins.Info.kernel.symbol_table_name']"}}
 	svc, c, img := memFixture(t, doc, "host.vmem")
-	_, err := svc.DiscoverEvidenceFromPath(c.ID, img)
-	if !errors.Is(err, memory.ErrSymbols) {
-		t.Fatalf("err = %v", err)
+	res, err := svc.DiscoverEvidenceFromPath(c.ID, img)
+	if err != nil {
+		t.Fatalf("an image Volatility cannot identify must be recorded, not refused: %v", err)
 	}
-	if cols, _ := svc.store.ListCollections(c.ID); len(cols) != 0 {
-		t.Error("a collection was left behind")
+	rep, _ := svc.loadMemoryReport(c.ID, res.Collection.ID)
+	if rep.AnalysisMode != memoryModeNativeOnly || !strings.Contains(rep.AnalysisReason, "symbol table") {
+		t.Fatalf("report = %+v", rep)
+	}
+	if cols, _ := svc.store.ListCollections(c.ID); len(cols) != 1 {
+		t.Errorf("%d collections, want exactly the recorded image", len(cols))
 	}
 }
 
@@ -342,7 +351,8 @@ func TestMemory_TheReportStatesHowTheMemoryWasAnalysed(t *testing.T) {
 	}
 }
 
-func TestMemory_HTTPWithoutVolatilityIs501NotAnOpaque500(t *testing.T) {
+func TestMemory_HTTPWithoutVolatilityRecordsTheImageInsteadOf501(t *testing.T) {
+	waitForMemoryScanGrace(t, 60*time.Second)
 	svc := newTestService(t)
 	mux := routerFor(svc)
 	c := mustCreateCase(t, mux, "http mem")
@@ -350,8 +360,11 @@ func TestMemory_HTTPWithoutVolatilityIs501NotAnOpaque500(t *testing.T) {
 	os.WriteFile(img, []byte("{}"), 0o644)
 	body, _ := json.Marshal(map[string]string{"path": img})
 	rec := do(t, mux, http.MethodPost, "/api/cases/"+c.ID+"/ingest", body, nil)
-	if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), "TRACEFALL_VOLATILITY") {
-		t.Errorf("status %d body %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s, want the image recorded", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), model.SourceTypeMemoryImage) {
+		t.Errorf("the response does not describe a memory-image collection: %s", rec.Body.String())
 	}
 }
 

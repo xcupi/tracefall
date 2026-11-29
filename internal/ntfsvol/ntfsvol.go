@@ -896,6 +896,9 @@ func (v *Volume) forEachRecord(stats *WalkStats, fn func(n uint64, f *file) erro
 			}
 			if err != nil {
 				stats.CorruptCount++
+				if string(rb[:4]) == "FILE" && u16(rb, 22)&recInUse == 0 {
+					stats.CorruptNotInUse++
+				}
 				if len(stats.Corrupt) < maxCorruptKept {
 					stats.Corrupt = append(stats.Corrupt, n)
 				}
@@ -910,6 +913,9 @@ func (v *Volume) forEachRecord(stats *WalkStats, fn func(n uint64, f *file) erro
 					full, err := v.loadFile(n)
 					if err != nil {
 						stats.CorruptCount++
+						if rec.flags&recInUse == 0 {
+							stats.CorruptNotInUse++
+						}
 						if len(stats.Corrupt) < maxCorruptKept {
 							stats.Corrupt = append(stats.Corrupt, n)
 						}

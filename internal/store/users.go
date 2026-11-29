@@ -103,7 +103,7 @@ func (s *Store) ListUsers() ([]model.User, error) {
 // deployment has been initialized at all.
 func (s *Store) CountUsers() (int, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	err := s.db.QueryRowContext(s.readContext(), `SELECT COUNT(*) FROM users`).Scan(&n)
 	return n, err
 }
 
@@ -206,7 +206,7 @@ func (s *Store) CreateSession(sess model.Session) error {
 // Expiry is enforced in the WHERE clause, so an expired row can never be
 // returned by accident regardless of what the caller remembers to check.
 func (s *Store) SessionUser(tokenHash string, now time.Time) (model.User, model.Session, error) {
-	row := s.db.QueryRow(`
+	row := s.db.QueryRowContext(s.readContext(), `
 		SELECT `+prefixed("u", userCols)+`, s.id, s.user_id, s.created_at, s.expires_at
 		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.id = ? AND s.expires_at > ? AND u.disabled = 0`,

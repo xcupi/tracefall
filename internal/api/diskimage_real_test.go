@@ -51,7 +51,7 @@ func TestReal_ContentOnlyArtifactsAreCandidates(t *testing.T) {
 			if mirrorOfMFT(e.Rel) {
 				t.Errorf("%s was cataloged; it mirrors $MFT and must not be", e.Rel)
 			}
-			if e.Sniff != nil && sniffSkipped(e.Rel) {
+			if e.Sniff != nil && sniffSkipped(e.Rel) && !nameNeedsConfirmation(e.Rel, registry) {
 				t.Errorf("%s was sniffed by content inside a skipped folder", e.Rel)
 			}
 			if w, tracked := expect[canonicalUserPath(e.Rel)]; tracked {

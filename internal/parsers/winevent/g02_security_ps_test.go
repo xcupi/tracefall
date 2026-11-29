@@ -262,9 +262,12 @@ func TestPowerShell4100_BoundedRedactedAndPartial(t *testing.T) {
 	g02Distinct(t, psIn(ps4100()), psIn(other))
 }
 
-// Lifecycle noise is deliberately not mapped, nor is 4100 under another provider/channel.
-func TestPowerShellLifecycleIDsStayUnmapped(t *testing.T) {
-	for _, id := range []int{8196, 12039, 40961, 40962, 53504} {
+// ETW transfer bookkeeping (8196/12039) is deliberately not mapped, nor is
+// 4100 under another provider/channel. The console lifecycle IDs
+// (40961/40962/53504) are mapped by psoperational_events.go and are covered by
+// its own tests.
+func TestPowerShellBookkeepingIDsStayUnmapped(t *testing.T) {
+	for _, id := range []int{8196, 12039} {
 		if e, ok := g02Direct(winevent.Input{Channel: psOpChannel, Provider: psOpProvider, EventID: id, Data: map[string]string{"param1": "a", "param2": "b"}}); ok || e.EventType != "" {
 			t.Errorf("%d mapped", id)
 		}

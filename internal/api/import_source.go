@@ -42,7 +42,7 @@ func (s *Service) persistSource(ctx context.Context, pf pendingImport, caseID, c
 			return context.Canceled
 		}
 		var err error
-		applied, err = st.MarkSourceFileImported(pf.sourceFile.ID, pf.eventCount(), time.Now().UTC(), pf.sourceFile.ParseCoverage)
+		applied, err = st.MarkSourceFileImported(pf.sourceFile.ID, pf.eventCount()+pf.nativeEvents, time.Now().UTC(), pf.sourceFile.ParseCoverage)
 		if err != nil {
 			return err
 		}

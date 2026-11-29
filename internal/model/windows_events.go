@@ -37,6 +37,11 @@ const (
 	EventProcessExit        = "process_exit"
 	// PowerShell 4100: an error raised while a pipeline executed.
 	EventPowerShellPipelineError = "powershell_pipeline_error"
+	// Remote Desktop CLIENT Operational records (1024/1026): a connection
+	// attempt and a disconnection notification observed by the client. The
+	// client writes what it did, not what the server accepted, so this is
+	// never authentication success, connectivity success, logon, or logoff.
+	EventRDPClientActivity = "rdp_client_activity"
 )
 
 // windowsIdentityExtras returns the Extra keys that distinguish two records of

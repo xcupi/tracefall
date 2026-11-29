@@ -12,6 +12,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
+	"sort"
 	"time"
 
 	"tracefall/internal/model"
@@ -51,6 +52,49 @@ type CaseExport struct {
 	// analysis_run_id, so a reader can attribute each finding to the run
 	// that produced it -- or see that it predates run tracking.
 	AnalysisRuns []model.AnalysisRun `json:"analysis_runs"`
+
+	// PartialSources names the active source files whose final record was
+	// cut short. The source_files[] entries above already carry the raw
+	// parse_coverage.truncated_tail claim (model.SourceFile is unchanged);
+	// this list states it once, in words, so a consumer does not have to
+	// infer "partial" from nested counters. Omitted for a case with no
+	// tail claim, which keeps the historical response byte-identical.
+	PartialSources []PartialSource `json:"partial_sources,omitempty"`
+}
+
+// PartialSource is one source file a parser declared partial: every record
+// before StartOffset was read in full, and BytesUnread bytes at the end were
+// not. Statement is derived from the numbers, never stored separately.
+type PartialSource struct {
+	SourceFileID string `json:"source_file_id"`
+	Path         string `json:"path"`
+	Records      int    `json:"records"`
+	StartOffset  int64  `json:"start_offset"`
+	BytesUnread  int64  `json:"bytes_unread"`
+	Statement    string `json:"statement"`
+}
+
+// partialSources lists a case's active partial sources, sorted by path so the
+// export is deterministic. A source without a TruncatedTail claim is not
+// listed: nil means "no claim", not "complete".
+func partialSources(files []model.SourceFile) []PartialSource {
+	var out []PartialSource
+	for _, sf := range files {
+		if sf.DeletedAt != nil || sf.ParseCoverage == nil || sf.ParseCoverage.TruncatedTail == nil {
+			continue
+		}
+		t := sf.ParseCoverage.TruncatedTail
+		out = append(out, PartialSource{
+			SourceFileID: sf.ID,
+			Path:         sf.Path,
+			Records:      t.Records,
+			StartOffset:  t.StartOffset,
+			BytesUnread:  t.BytesUnread,
+			Statement:    sf.ParseCoverage.TailSummary(),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
 }
 
 // ExportCase assembles the full Case JSON export.
@@ -127,6 +171,7 @@ func (s *Service) ExportCase(caseID string) (CaseExport, error) {
 		Tags:             tags,
 		AuditLog:         auditLog,
 		ExportedAt:       time.Now().UTC(),
+		PartialSources:   partialSources(sourceFiles),
 	}, nil
 }
 
@@ -151,11 +196,22 @@ var timelineCSVHeader = []string{
 	"parent_process", "pid", "ppid", "command_line", "file_path", "registry_path",
 	"network_source", "network_dest", "network_dest_port", "artifact_type",
 	"collection_id", "source_file_id", "parser", "event_id",
+	// Appended after the historical columns, never inserted or renamed, so an
+	// existing positional consumer keeps working. source_coverage_status is
+	// "partial" for a source whose final record was cut short, "recorded" when
+	// counters exist and no tail claim was made, and "not_recorded" when the
+	// parser recorded no measurement. Empty means the source row was not
+	// available. None of these values asserts that a source is complete.
+	"source_import_status", "source_coverage_status", "source_truncated_tail",
 }
 
 // ExportTimelineCSV writes the case's full unified timeline as CSV to w.
 func (s *Service) ExportTimelineCSV(caseID string, w io.Writer) error {
-	tw, err := newTimelineCSVWriter(w)
+	sources, err := s.store.ListSourceFiles(caseID)
+	if err != nil {
+		return fmt.Errorf("loading source files: %w", err)
+	}
+	tw, err := newTimelineCSVWriter(w, sourceFileIndex(sources))
 	if err != nil {
 		return err
 	}
@@ -179,7 +235,7 @@ func (s *Service) ExportTimelineCSV(caseID string, w io.Writer) error {
 // file in a report bundle and the file from the export endpoint must be
 // the same bytes by construction rather than by two copies agreeing.
 func writeTimelineCSV(events []model.Event, w io.Writer) error {
-	tw, err := newTimelineCSVWriter(w)
+	tw, err := newTimelineCSVWriter(w, nil)
 	if err != nil {
 		return err
 	}
@@ -191,24 +247,53 @@ func writeTimelineCSV(events []model.Event, w io.Writer) error {
 	return tw.close()
 }
 
+// sourceFileIndex indexes sources by ID for the timeline writer. It never
+// invents a status for an unknown source: a missing entry leaves the source
+// columns empty.
+func sourceFileIndex(files []model.SourceFile) map[string]model.SourceFile {
+	idx := make(map[string]model.SourceFile, len(files))
+	for _, sf := range files {
+		idx[sf.ID] = sf
+	}
+	return idx
+}
+
 // timelineCSVWriter writes the timeline one event at a time, so a case's
 // timeline never has to be held in memory to be written.
-type timelineCSVWriter struct{ cw *csv.Writer }
+type timelineCSVWriter struct {
+	cw      *csv.Writer
+	sources map[string]model.SourceFile
+}
 
-func newTimelineCSVWriter(w io.Writer) (*timelineCSVWriter, error) {
+func newTimelineCSVWriter(w io.Writer, sources map[string]model.SourceFile) (*timelineCSVWriter, error) {
 	cw := csv.NewWriter(w)
 	if err := cw.Write(timelineCSVHeader); err != nil {
 		return nil, err
 	}
-	return &timelineCSVWriter{cw: cw}, nil
+	return &timelineCSVWriter{cw: cw, sources: sources}, nil
 }
 
 func (t *timelineCSVWriter) add(e model.Event) error {
+	status, coverage, tail := "", "", ""
+	if sf, ok := t.sources[e.SourceFileID]; ok {
+		status = sf.ImportStatus
+		switch {
+		case sf.ParseCoverage == nil || !sf.ParseCoverage.Measured():
+			coverage = "not_recorded"
+		case sf.ParseCoverage.TruncatedTail != nil:
+			coverage = "partial"
+			tr := sf.ParseCoverage.TruncatedTail
+			tail = fmt.Sprintf("records=%d;start_offset=%d;bytes_unread=%d", tr.Records, tr.StartOffset, tr.BytesUnread)
+		default:
+			coverage = "recorded"
+		}
+	}
 	row := []string{
 		e.Timestamp.UTC().Format(time.RFC3339Nano), e.EventType, e.Host, e.User, e.ProcessName, e.ProcessPath,
 		e.ParentProcessName, fmt.Sprint(e.PID), fmt.Sprint(e.PPID), e.CommandLine, e.FilePath, e.RegistryPath,
 		e.NetworkSource, e.NetworkDest, fmt.Sprint(e.NetworkDestPort), e.ArtifactType,
 		e.CollectionID, e.SourceFileID, e.Parser, fmt.Sprint(e.EventID),
+		status, coverage, tail,
 	}
 	return t.cw.Write(csvSafeRow(row))
 }

@@ -155,6 +155,10 @@ type Coverage struct {
 	// are still part of Discovered and Unsupported (no parser reads them on their
 	// own); this says how many of those are not gaps.
 	Companions int `json:"companions,omitempty"`
+	// PartialSources counts catalog sources whose parser recorded a truncated
+	// final record. They remain included in Imported: the readable records are
+	// evidence. Omitted when none, so a full catalog keeps its old bytes.
+	PartialSources int `json:"partial_sources,omitempty"`
 	// ByType breaks the catalog down by artifact class, most valuable
 	// first, so the highest-priority evidence is what an investigator
 	// reads first.
@@ -190,6 +194,9 @@ func computeCoverage(files []TriagedSourceFile) Coverage {
 		}
 		if f.Recommended {
 			cov.Recommended++
+		}
+		if f.ParseCoverage != nil && f.ParseCoverage.TruncatedTail != nil {
+			cov.PartialSources++
 		}
 
 		k := key{f.TypeLabel, f.Priority}

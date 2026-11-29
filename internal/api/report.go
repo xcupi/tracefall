@@ -363,8 +363,12 @@ func (s *Service) assembleReportData(in reportInputs) report.Data {
 		d.Summary.Severity = append(d.Summary.Severity, report.Count{Name: sev, N: in.summary.SeverityCounts[sev]})
 	}
 
+	timelineDescription := "Normalized timeline, one row per stored event, UTC."
+	if len(partialSources(in.sourceFiles)) > 0 {
+		timelineDescription += " Events in an unread source tail are not present; see source coverage."
+	}
 	d.Attachments = []report.Attachment{
-		{Name: in.timelineCSV.Name, Description: "Complete normalized timeline, one row per event, UTC.",
+		{Name: in.timelineCSV.Name, Description: timelineDescription,
 			SHA256: in.timelineCSV.SHA256, Bytes: in.timelineCSV.Size, Rows: in.eventTotal},
 		{Name: in.findingsCSV.Name, Description: "All findings with analyst review status.",
 			SHA256: reportSHA256(in.findingsCSV.Data), Bytes: int64(len(in.findingsCSV.Data)), Rows: len(in.findings)},
@@ -373,8 +377,34 @@ func (s *Service) assembleReportData(in reportInputs) report.Data {
 	d.External = in.external
 	d.Audit, d.AuditOmitted = reportAudit(in.audit)
 	d.TimeZones = reportTimeZones(in.collections)
-	d.Limitations = reportLimitations(d, in)
+	d.Limitations = s.caseLimitations(d, in)
 	return d
+}
+
+// memoryReportSignals answers the two questions the native-memory caveats ask:
+// did this case get events from a native memory scan, and is any of its memory
+// images less than fully readable? Both are read from the per-collection
+// memory.json, the same record the card and the coverage event use.
+//
+// An image with no coverage record at all counts as incomplete: the report
+// must not imply the whole image was examined when nothing measured it.
+func (s *Service) memoryReportSignals(collections []model.Collection) (nativeEvents int, incomplete bool) {
+	for _, col := range collections {
+		if col.SourceType != model.SourceTypeMemoryImage {
+			continue
+		}
+		rep, ok := s.loadMemoryReport(col.CaseID, col.ID)
+		if !ok {
+			continue
+		}
+		if rep.Native != nil {
+			nativeEvents += countNativeEvents(rep.Native)
+		}
+		if rep.CoverageWarning != "" || rep.Coverage == nil || rep.Coverage.ScanStatus != "complete" {
+			incomplete = true
+		}
+	}
+	return nativeEvents, incomplete
 }
 
 // reportTimeZones states, per collection, the host time zone its SYSTEM hive
@@ -603,6 +633,18 @@ func reportTimeline(a *timelineAgg, events []model.Event, cited map[string]bool,
 	return timelineFromAgg(a, key, srcByID)
 }
 
+// partialSourceSentence is the analyst-facing sentence for a source whose
+// final record was cut short. It is derived only from the coverage fields, so
+// a parser that records a truncated tail without also writing a free-text note
+// is still reported truthfully. Empty means the source makes no tail claim;
+// it never means "complete".
+func partialSourceSentence(c *model.ParseCoverage) string {
+	if c == nil || c.TruncatedTail == nil {
+		return ""
+	}
+	return c.TailSummary() + ". The records before the cut are valid evidence; the unread tail is not evidence of no activity, and this source is partial, not complete."
+}
+
 func reportCoverage(files []model.SourceFile) report.Coverage {
 	triaged := triageAll(files)
 	cov := computeCoverage(triaged)
@@ -685,6 +727,19 @@ func reportCoverage(files []model.SourceFile) report.Coverage {
 				// Imported before the replay status was recorded: unknown, not clean.
 				summary += "; hive transaction logs: not recorded"
 			}
+			if tail := partialSourceSentence(c); tail != "" {
+				// The claim opens the row: it must not be buried behind a
+				// parser's per-record notes or behind the counter text.
+				rest := summary
+				if t := c.TailSummary(); t != "" {
+					rest = strings.Replace(rest, t, "", 1)
+				}
+				rest = strings.TrimSpace(strings.Trim(rest, "; "))
+				summary = "PARTIAL SOURCE — " + tail
+				if rest != "" {
+					summary += "; " + rest
+				}
+			}
 			out.ParserDiagnostics = append(out.ParserDiagnostics, report.KV{Key: sf.Path, Value: summary})
 		}
 	}
@@ -694,7 +749,16 @@ func reportCoverage(files []model.SourceFile) report.Coverage {
 			out.ParserDiagnostics = append(out.ParserDiagnostics, report.KV{Key: sf.Path, Value: model.NtfsFailedWithoutDetail})
 		}
 	}
-	sort.Slice(out.ParserDiagnostics, func(i, j int) bool { return out.ParserDiagnostics[i].Key < out.ParserDiagnostics[j].Key })
+	// Partial sources sort first: the cap below must not hide a source whose
+	// tail was never read behind ordinary per-record diagnostics.
+	sort.Slice(out.ParserDiagnostics, func(i, j int) bool {
+		pi := strings.HasPrefix(out.ParserDiagnostics[i].Value, "PARTIAL SOURCE")
+		pj := strings.HasPrefix(out.ParserDiagnostics[j].Value, "PARTIAL SOURCE")
+		if pi != pj {
+			return pi
+		}
+		return out.ParserDiagnostics[i].Key < out.ParserDiagnostics[j].Key
+	})
 	if len(out.ParserDiagnostics) > maxFailedListed {
 		out.DiagnosticsOmitted = len(out.ParserDiagnostics) - maxFailedListed
 		out.ParserDiagnostics = out.ParserDiagnostics[:maxFailedListed]
@@ -780,7 +844,23 @@ func redactLocalPath(summary string) string {
 
 // reportLimitations states the caveats specific to THIS case's data.
 // The fixed ones are in the template.
+//
+// This entry point applies no memory caveats: those need the per-collection
+// memory.json, which only a Service can read. assembleReportData calls
+// caseLimitations, which supplies them; the function is kept for the callers
+// and tests that only exercise the other caveats.
 func reportLimitations(d report.Data, in reportInputs) []string {
+	return limitationsWithMemory(d, in, 0, false)
+}
+
+// caseLimitations is the report's limitation list with the native-memory
+// caveats this case's evidence earns.
+func (s *Service) caseLimitations(d report.Data, in reportInputs) []string {
+	nativeEvents, incomplete := s.memoryReportSignals(in.collections)
+	return limitationsWithMemory(d, in, nativeEvents, incomplete)
+}
+
+func limitationsWithMemory(d report.Data, in reportInputs, nativeMemoryEvents int, memoryCoverageIncomplete bool) []string {
 	lim := append([]string(nil), d.Limitations...)
 	hasCapture, hasMemory := false, false
 	for _, sf := range in.sourceFiles {
@@ -793,6 +873,12 @@ func reportLimitations(d report.Data, in reportInputs) []string {
 	if hasMemory {
 		lim = append(lim, "Memory console text is retained history, not proof of command execution. Untimed memory objects are observations at the snapshot clock (when recorded), not creation times. Recovered bytes may be mapped or incomplete; zero pages can be genuine or missing resident pages, and their hashes need not match a file on disk. Static payload indicators are leads, not a malware verdict.")
 	}
+	// Native memory evidence adds two caveats of its own: what a snapshot
+	// cannot show (no execution claim) and what a partial image cannot
+	// support (no absence claim). They are appended from the shared wording
+	// in internal/report so the HTML, the PDF and any later renderer say the
+	// same thing.
+	lim = append(lim, report.MemoryNativeLimitations(nativeMemoryEvents, memoryCoverageIncomplete)...)
 	for _, c := range d.Correlations {
 		if c.MissingEvents > 0 {
 			lim = append(lim, fmt.Sprintf("Correlation %s has %d unresolved event reference(s); its evidence is incomplete.", c.ID, c.MissingEvents))
@@ -825,8 +911,9 @@ func reportLimitations(d report.Data, in reportInputs) []string {
 	// reads are real losses and are listed per file, bounded, with the rest
 	// counted.
 	const maxCoverageLines = 20
-	var problems []string
+	var problems, partialProblems []string
 	unmappedOnly, unmappedRecords := 0, 0
+	partialCount := 0
 	for _, sf := range in.sourceFiles {
 		c := sf.ParseCoverage
 		if c == nil && sf.ImportStatus == model.SourceFileFailed && model.IsNtfsArtifact(sf.ArtifactType) {
@@ -844,8 +931,30 @@ func reportLimitations(d report.Data, in reportInputs) []string {
 			unmappedRecords += c.Unmapped
 		}
 		var details []string
+		if tail := partialSourceSentence(c); tail != "" {
+			// State the claim from the field itself, before any note. A
+			// parser is not required to duplicate it in Notes, and a partial
+			// source must never be summarised by its counters alone.
+			details = append(details, tail)
+			partialCount++
+		}
 		if len(c.Notes) > 0 {
-			details = append(details, strings.Join(c.Notes, "; "))
+			notes := c.Notes
+			if c.TruncatedTail != nil {
+				// Older sqltrace imports also stored the same sentence as a
+				// note; print it once, from the structured claim above.
+				tail := c.TailSummary()
+				filtered := make([]string, 0, len(notes))
+				for _, n := range notes {
+					if n != tail {
+						filtered = append(filtered, n)
+					}
+				}
+				notes = filtered
+			}
+			if len(notes) > 0 {
+				details = append(details, strings.Join(notes, "; "))
+			}
 		}
 		if ts := c.TableSummary(); ts != "" {
 			details = append(details, "table census: "+ts+" (an uninterpreted table is not evidence of nothing)")
@@ -858,16 +967,28 @@ func reportLimitations(d report.Data, in reportInputs) []string {
 		}
 		if len(details) > 0 {
 			// Keep one bounded diagnostic entry per source, not per caveat.
-			problems = append(problems, sf.Path+": "+strings.Join(details, "; "))
+			line := sf.Path + ": " + strings.Join(details, "; ")
+			if partialSourceSentence(c) != "" {
+				partialProblems = append(partialProblems, line)
+			} else {
+				problems = append(problems, line)
+			}
 		}
 	}
+	// Partial sources come first so the cap below cannot hide them behind
+	// ordinary coverage problems.
+	sort.Strings(partialProblems)
 	sort.Strings(problems)
+	problems = append(partialProblems, problems...)
 	for i, l := range problems {
 		if i == maxCoverageLines {
 			lim = append(lim, fmt.Sprintf("%d more source file(s) have incomplete parser coverage; see each file's coverage.", len(problems)-maxCoverageLines))
 			break
 		}
 		lim = append(lim, l)
+	}
+	if partialCount > 0 {
+		lim = append(lim, fmt.Sprintf("%d source file(s) are partial: their final record was cut short, so the end of the file was not read. The records before the cut are valid evidence; the unread bytes are not evidence of no activity, and these sources are not complete.", partialCount))
 	}
 	if unmappedOnly > 0 {
 		lim = append(lim, fmt.Sprintf("%d source file(s) contain %d record(s) of event kinds Tracefall does not map; they remain in the original evidence and in each file's parser coverage census. Unmapped is not the same as benign.", unmappedOnly, unmappedRecords))

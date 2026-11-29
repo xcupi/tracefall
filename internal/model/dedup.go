@@ -87,6 +87,17 @@ func (e Event) ComputeDedupHash() string {
 			parts = append(parts, e.Extra[key])
 		}
 	}
+	// msdb rows are zone-less, so the zero-time rule keeps the per-file
+	// ordinal, and the byte location (page + slot) is what makes two rows of
+	// one table distinct. It is stable across re-collections of the same
+	// database file and unique within one. Job ids and schedule ids are
+	// included where the event carries them, so a page-layout shift on a
+	// later checkpoint cannot merge a job with its neighbour.
+	if e.ArtifactType == ArtifactMSDB {
+		parts = append(parts, e.SourceReference, e.Extra["job_id"], e.Extra["schedule_id"],
+			e.Extra["instance_id"], e.Extra["backup_set_id"], e.Extra["media_set_id"],
+			e.Extra["step_id"], e.Extra["package_id"])
+	}
 	// History identity is the recorded detection plus its complete stateful
 	// source content, not a filename or collection. Keep identifiers literal:
 	// parser GUIDs are canonical, while malformed synthetic IDs stay distinct.
@@ -108,6 +119,14 @@ func (e Event) ComputeDedupHash() string {
 	// Keep per-file ordinal and recorded source/message identity for SQL only.
 	if e.ArtifactType == ArtifactMSSQLLog || e.ArtifactType == ArtifactSQLAgentLog {
 		parts = append(parts, e.SourceReference, e.Extra["timestamp_local"], e.Extra["message"], e.Extra["instance"], e.Extra["sql_source"], e.Extra["agent_message_id"])
+	}
+	// Trace rows are zone-less, so the zero-time rule already keeps the
+	// per-file ordinal. Two different trace files number their rows from 1,
+	// and a rolled file reuses ordinals, so the byte offset of the record is
+	// part of identity: it is stable across re-collections of the same file
+	// and distinct between files.
+	if e.ArtifactType == ArtifactSQLTrace {
+		parts = append(parts, e.Extra["record_offset"])
 	}
 	// NTFS records can share names and timestamps, including reused MFT slots.
 	// Recorded record/sequence (MFT) or USN/offset (journal) distinguishes them;
@@ -151,6 +170,76 @@ func (e Event) ComputeDedupHash() string {
 		case EventNetworkConnection, EventNetworkListener:
 			parts = append(parts, e.NetworkSource, e.Extra["local_port"],
 				e.Extra["protocol"], e.Extra["state"])
+		// Events recovered by the native scanner (internal/memory/native.go's
+		// event types). They share the snapshot time, host and artifact type
+		// with every other object found in the same image, so without their
+		// own identity the second string, command, record or header would be
+		// dropped as a duplicate of the first -- on a real image that collapsed
+		// tens of thousands of indicators into one event. The fields appended
+		// here describe the object itself, so re-importing the same image
+		// still deduplicates. The type strings are literals because this
+		// package cannot import internal/memory (memory imports model).
+		case "memory_string_indicator":
+			parts = append(parts, e.Extra["kind"], e.Extra["indicator"])
+		case "memory_command_fragment":
+			parts = append(parts, e.CommandLine)
+		case "memory_evtx_record":
+			// A carved record's identity is the record in its channel; the
+			// offset keeps two copies of one log at different addresses
+			// distinct, because each is a separate observation in memory.
+			parts = append(parts, e.Extra["evtx_record_id"], e.Extra["evtx_channel"], e.Extra["physical_offset"])
+		case "memory_pe_header":
+			parts = append(parts, e.Extra["physical_offset"])
+		// High-value plugin events. Every one is one object observed at the
+		// snapshot; without its own attribute the second privilege, thread,
+		// module or SID list of the same process would collapse on import.
+		// Literals because this package cannot import the parser.
+		case "memory_psxview":
+			parts = append(parts, e.Extra["offset"])
+		case "memory_process_hollowing_signal":
+			parts = append(parts, e.Extra["notes"])
+		case "memory_process_ghosting_signal":
+			parts = append(parts, e.Extra["file_object"], e.Extra["base"])
+		case "memory_process_masquerade_signal":
+			parts = append(parts, e.Extra["peb_image_path"], e.Extra["eprocess_image_file_name"])
+		case "memory_unlinked_module":
+			parts = append(parts, e.Extra["base"], e.Extra["mapped_path"])
+		case "memory_suspicious_thread":
+			parts = append(parts, e.Extra["tid"], e.Extra["address"])
+		case "memory_hidden_service":
+			parts = append(parts, e.Extra["service_name"], e.Extra["offset"])
+		case "memory_driver_without_module":
+			parts = append(parts, e.Extra["driver_name"], e.Extra["offset"])
+		case "memory_session":
+			parts = append(parts, e.Extra["session_id"])
+		case "memory_process_sids":
+			parts = append(parts, e.Extra["sids"])
+		case "memory_privilege":
+			parts = append(parts, e.Extra["privilege"])
+		case "memory_dll":
+			parts = append(parts, e.Extra["base"], e.Extra["dll_name"])
+		case "memory_userassist":
+			parts = append(parts, e.Extra["name"], e.Extra["last_updated"], e.Extra["path"])
+		case "memory_scheduled_task":
+			parts = append(parts, e.Extra["task_name"], e.Extra["action"])
+		case "memory_shimcache":
+			parts = append(parts, e.Extra["order"], e.Extra["last_update"])
+		case "memory_amcache":
+			// sha1+entry_type alone cannot identify an entry: Amcache
+			// rows often carry no SHA-1, and the Windows 8 Root\Programs
+			// entries carry no Path either, so every program of one type
+			// collapsed into a single event on import. The plugin emits no
+			// per-entry key (program_id is used inside the plugin only to
+			// pair a Program row with its File rows), so identity is the
+			// recorded name and attribution. The path is already in the
+			// base hash through FilePath (and ProcessName), and one
+			// recorded time is the event timestamp; these four fields are
+			// the rest of what mapAmcache emits about the entry.
+			parts = append(parts, e.Extra["sha1"], e.Extra["entry_type"],
+				e.Extra["product_name"], e.Extra["product_version"],
+				e.Extra["company"], e.Extra["service"])
+		case "memory_hive":
+			parts = append(parts, e.Extra["offset"])
 		}
 	}
 	// SQL configuration values and SQL-provider insertion data are evidence

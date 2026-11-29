@@ -136,7 +136,7 @@ func TestRealXEL(t *testing.T) {
 }
 func TestBinaryMissingReaderFailsClosed(t *testing.T) {
 	t.Setenv("TRACEFALL_MSSQL_READER", "")
-	_, err := New().Parse(fixture(t, "x.xel", "not xel"))
+	_, err := NewXELite().Parse(fixture(t, "x.xel", "not xel"))
 	if err == nil || !strings.Contains(err.Error(), "reader unavailable") {
 		t.Fatalf("want unavailable; got %v", err)
 	}
@@ -168,7 +168,7 @@ func TestBinaryProtocolNegativeControls(t *testing.T) {
 	event := `{"kind":"event","ordinal":"1","name":"x","timestamp":"2026-01-02T03:04:05Z","start_offset":"0","end_offset":"10","size":"10"}` + "\n"
 	final := `{"kind":"final","status":"complete","records":1}` + "\n"
 	for _, raw := range []string{event + final, header + event, header + event + strings.Replace(final, `"records":1`, `"records":2`, 1), header + strings.Replace(event, `"end_offset":"10"`, `"end_offset":"9223372036854775808"`, 1) + final, header + event + final + event, header + strings.Repeat("x", maxLine+1)} {
-		if _, err := New().decode(strings.NewReader(raw), 10, "hash", parsers.ParseContext{}); err == nil {
+		if _, err := NewXELite().decode(strings.NewReader(raw), 10, "hash", parsers.ParseContext{}); err == nil {
 			t.Fatal("accepted invalid protocol")
 		}
 	}
@@ -231,7 +231,7 @@ func TestSourceCoverageCarriesExportCaveat(t *testing.T) {
 
 func TestReaderSourceBinding(t *testing.T) {
 	raw := `{"kind":"header","schema":1,"reader":"XELite/2024.2.5.1","checksum":true,"source_sha256":"different","source_size":"10"}` + "\n" + `{"kind":"final","status":"complete","records":0}` + "\n"
-	if _, err := New().decode(strings.NewReader(raw), 10, "expected", parsers.ParseContext{}); err == nil {
+	if _, err := NewXELite().decode(strings.NewReader(raw), 10, "expected", parsers.ParseContext{}); err == nil {
 		t.Fatal("reader decoded a different source")
 	}
 }
@@ -282,7 +282,7 @@ func TestRealXELCorruptAndSymlinkControls(t *testing.T) {
 }
 func TestBinaryProtocolValidEmptyHasCoverage(t *testing.T) {
 	raw := `{"kind":"header","schema":1,"reader":"XELite/2024.2.5.1","checksum":true,"source_sha256":"hash","source_size":"10"}` + "\n" + `{"kind":"final","status":"complete","records":0}` + "\n"
-	r, err := New().decode(strings.NewReader(raw), 10, "hash", parsers.ParseContext{})
+	r, err := NewXELite().decode(strings.NewReader(raw), 10, "hash", parsers.ParseContext{})
 	if err != nil {
 		t.Fatal(err)
 	}

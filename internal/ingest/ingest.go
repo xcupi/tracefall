@@ -52,6 +52,7 @@ import (
 	lnkparser "tracefall/internal/parsers/lnk"
 	"tracefall/internal/parsers/logfile"
 	"tracefall/internal/parsers/mft"
+	"tracefall/internal/parsers/msdb"
 	"tracefall/internal/parsers/mssql"
 	"tracefall/internal/parsers/mssqlxe"
 	"tracefall/internal/parsers/netcapture"
@@ -64,6 +65,7 @@ import (
 	recyclebincontentparser "tracefall/internal/parsers/recyclebincontent"
 	"tracefall/internal/parsers/registry"
 	"tracefall/internal/parsers/scheduledtasks"
+	"tracefall/internal/parsers/sqltrace"
 	"tracefall/internal/parsers/srum"
 	"tracefall/internal/parsers/syslog"
 	"tracefall/internal/parsers/usnjrnl"
@@ -112,6 +114,12 @@ func Registry() []parsers.ArtifactParser {
 		// is mistaken for one.
 		// SQL text logs require a recognizable header even for a name match.
 		mssql.New(), mssql.NewAgent(),
+		// The default trace: claimed by name under MSSQL/Log and confirmed by
+		// the UTF-16 header, so another .trc is never read as one.
+		sqltrace.New(),
+		// The msdb data file: claimed by its exact name and confirmed by the
+		// file-header page and logical name, so nothing else is read as one.
+		msdb.New(),
 		// Explicit XE/Audit exports and optional fail-closed offline binary reader.
 		mssqlxe.New(), mssqlxe.NewAudit(),
 		packagelog.New(),

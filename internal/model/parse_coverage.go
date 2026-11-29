@@ -9,6 +9,12 @@ type ParseCoverage struct {
 	// one-to-many parsers. Nil preserves the historical one-event-per-record contract.
 	EmittedEvents *int `json:"emitted_events,omitempty"`
 
+	// Failure is why a source ended "failed": the same sanitized stage,
+	// category and message the import reported, persisted so the reason
+	// outlives the job. Nil on sources that did not fail, and on failures
+	// recorded before it existed ("not recorded", not "no reason").
+	Failure *SourceFailure `json:"failure,omitempty"`
+
 	// Notes are bounded parser-generated caveats, never raw evidence text.
 	Notes           []string        `json:"notes,omitempty"`
 	RecordsRead     int             `json:"records_read"`
@@ -47,6 +53,44 @@ type ParseCoverage struct {
 	// Ntfs is the filesystem-specific account of an $MFT, $UsnJrnl:$J or
 	// $LogFile. Nil means not recorded (older imports), never complete.
 	Ntfs *NtfsCoverage `json:"ntfs,omitempty"`
+
+	// TruncatedTail, when set, is a parser's explicit claim about an
+	// incomplete read: the file's final record was cut short by the end of
+	// the data, and every record before it was read in full. It is never
+	// inferred by the pipeline; a parser that does not set it keeps the
+	// historical refusal of any incomplete coverage, so a failed record in
+	// the middle, a failed chunk or a reached limit still fails the source.
+	// Nil means no claim, not a complete read.
+	TruncatedTail *TruncatedTail `json:"truncated_tail,omitempty"`
+}
+
+// TruncatedTail describes a stream that stopped on a final record the file
+// does not hold in full. The three numbers are measurements of the bytes, so
+// an analyst can check them against the evidence.
+type TruncatedTail struct {
+	// Records is how many complete records were read and are behind the
+	// events that were kept. It must equal ParseCoverage.RecordsRead.
+	Records int `json:"records"`
+	// StartOffset is the byte offset of the first byte that is not
+	// represented: the start of the incomplete record, which is always a
+	// record boundary in the file.
+	StartOffset int64 `json:"start_offset"`
+	// BytesUnread is every byte from StartOffset to the end of the file.
+	BytesUnread int64 `json:"bytes_unread"`
+}
+
+// TailSummary renders a truncated-tail claim as one sentence: how many records
+// were imported, where the unread tail begins and how many bytes it holds. It
+// is empty when no claim was recorded, so an unrecorded tail never reads as
+// one. The fields are the only stored form; this sentence is derived from
+// them so it can never disagree with the numbers.
+func (c *ParseCoverage) TailSummary() string {
+	if c == nil || c.TruncatedTail == nil {
+		return ""
+	}
+	t := c.TruncatedTail
+	return fmt.Sprintf("partial: %d records imported; the final record was cut short at byte offset %d, so %d bytes of the file were not read",
+		t.Records, t.StartOffset, t.BytesUnread)
 }
 
 // HiveReplay records how a registry hive was read with respect to its
@@ -141,5 +185,13 @@ func (c *ParseCoverage) Measured() bool {
 }
 
 func (c *ParseCoverage) Incomplete() bool {
-	return c != nil && (len(c.Notes) > 0 || c.Unmapped > 0 || c.Undated > 0 || c.RecordsFailed > 0 || c.ChunksFailed > 0 || c.LimitReached || c.UnlistedRecords > 0 || c.TablesUnlisted > 0 || c.Ntfs.incomplete())
+	return c != nil && (len(c.Notes) > 0 || c.Unmapped > 0 || c.Undated > 0 || c.RecordsFailed > 0 || c.ChunksFailed > 0 || c.LimitReached || c.UnlistedRecords > 0 || c.TablesUnlisted > 0 || c.TruncatedTail != nil || c.Ntfs.incomplete())
+}
+
+// SourceFailure is the persisted, analyst-safe reason a source failed. It never
+// carries absolute server paths or raw evidence text.
+type SourceFailure struct {
+	Stage    string `json:"stage"`
+	Category string `json:"category"`
+	Message  string `json:"message"`
 }

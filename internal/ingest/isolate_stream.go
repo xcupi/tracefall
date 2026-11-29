@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sync/atomic"
@@ -201,7 +202,7 @@ func (s Subprocess) RunStream(parent context.Context, p parsers.ArtifactParser, 
 	}
 	waitErr := cmd.Wait()
 	if overflow {
-		return cov, &ProcessFailure{Reason: fmt.Sprintf("the result is larger than %d bytes", max)}
+		return cov, &ProcessFailure{Reason: fmt.Sprintf("the result is larger than %d bytes", max), ResultBound: true}
 	}
 	if ctx.Err() != nil && parent.Err() != nil {
 		return cov, parent.Err()
@@ -257,7 +258,79 @@ func (s Subprocess) RunStream(parent context.Context, p parsers.ArtifactParser, 
 		return cov, &ProcessFailure{Reason: "worker reported a failed source without an error"}
 	}
 	if cov.LimitReached || cov.RecordsFailed != 0 || cov.ChunksFailed != 0 {
+		d := decideTruncatedTail(cov, abs)
+		switch {
+		case d.admit:
+			// The parser declared that its only loss is the file's final
+			// record. Keep the records it did read: the coverage carries the
+			// claim, so the source reads as partial everywhere it is shown,
+			// and nothing about it reads as a complete read.
+			return cov, nil
+		case d.claimed:
+			// No parser error to preserve: the message is the explanation,
+			// so it is also what logs and Error() carry.
+			return cov, &ClassifiedError{Category: d.category, Message: d.message}
+		}
 		return cov, &ProcessFailure{Reason: "worker reported incomplete stream coverage without an error"}
 	}
 	return cov, nil
+}
+
+// categoryCorruptOrTruncated is the analyst-facing category the parse worker
+// assigns to damaged evidence. A consistent tail claim that leaves nothing to
+// import is exactly that: a truncated source, not a Tracefall fault.
+const categoryCorruptOrTruncated = "corrupt_or_truncated"
+
+// tailDecision is what the pipeline decided about an incomplete coverage that
+// carries, or does not carry, a parser's truncated-tail claim.
+type tailDecision struct {
+	claimed  bool   // the parser made a claim at all
+	admit    bool   // the claim is consistent and leaves something to keep
+	category string // set when the claim is refused
+	message  string
+}
+
+// decideTruncatedTail decides whether an incomplete stream coverage may still
+// be stored as a partial import. The permission is narrow and entirely the
+// parser's: only an explicit TruncatedTail admits coverage that reports a
+// failed record, and the claim must agree with the counters, with the events
+// that arrived and with the file on disk. Every other incomplete coverage is
+// refused exactly as before, because a parser that says nothing about a tail
+// has not earned the benefit of the doubt.
+func decideTruncatedTail(cov *model.ParseCoverage, abs string) tailDecision {
+	t := cov.TruncatedTail
+	if t == nil {
+		return tailDecision{}
+	}
+	refuse := func(category, message string) tailDecision {
+		return tailDecision{claimed: true, category: category, message: message}
+	}
+	// The claim is only about the file's final record: any other loss means
+	// the tail is not the whole story.
+	if cov.LimitReached || cov.ChunksFailed != 0 || cov.RecordsFailed != 1 {
+		return refuse("internal_error", fmt.Sprintf("the parser reported a truncated tail together with other losses (limit_reached=%t chunks_failed=%d records_failed=%d), so the tail is not the only failure", cov.LimitReached, cov.ChunksFailed, cov.RecordsFailed))
+	}
+	// The claim's record count must be the count the parser actually read,
+	// which the reconciliation above already tied to the received events.
+	if t.Records != cov.RecordsRead || t.Records < 0 {
+		return refuse("internal_error", fmt.Sprintf("the parser reported a truncated tail after %d records claimed, %d read", t.Records, cov.RecordsRead))
+	}
+	if t.StartOffset <= 0 || t.BytesUnread <= 0 {
+		return refuse("internal_error", fmt.Sprintf("the parser reported a truncated tail at offset %d with %d unread bytes, which does not describe a tail", t.StartOffset, t.BytesUnread))
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return refuse("internal_error", "the parser reported a truncated tail, but the file could not be measured to check it: "+err.Error())
+	}
+	// Subtraction, not addition: a hostile claim must not be able to wrap.
+	if t.StartOffset >= st.Size() || t.BytesUnread > st.Size()-t.StartOffset {
+		return refuse("internal_error", fmt.Sprintf("the parser reported a truncated tail at offset %d with %d unread bytes, but the file is %d bytes", t.StartOffset, t.BytesUnread, st.Size()))
+	}
+	// A file cut inside its first record has nothing to import. Storing it as
+	// an imported source with zero events would read as evidence of no
+	// activity, so it stays a failure -- but a specific one.
+	if t.Records == 0 {
+		return refuse(categoryCorruptOrTruncated, fmt.Sprintf("The source ends inside its first record, so no complete record could be imported: %d bytes at offset %d could not be read. This is a truncated source, not an empty one.", t.BytesUnread, t.StartOffset))
+	}
+	return tailDecision{claimed: true, admit: true}
 }

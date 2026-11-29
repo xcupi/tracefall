@@ -74,6 +74,12 @@ type pendingImport struct {
 	sourceFile model.SourceFile
 	events     []model.Event
 	raw        []model.RawEvidence
+	// nativeEvents is what the native memory pass wrote for this source
+	// before the parser ran. They are not parser records (so eventCount stays
+	// parser-only, and the duplicate accounting is unaffected), but they are
+	// events this import stored, so the source's admitted event count -- and
+	// therefore the collection's parsed_event_count -- includes them.
+	nativeEvents int
 }
 
 // enrichBatchHosts fills in a host, in place, for every event in the

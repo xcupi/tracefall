@@ -127,7 +127,7 @@ func (p Parser) ParseStream(ctx context.Context, path string, pc parsers.ParseCo
 	ambiguous := false
 	err = sqlLines(ctx, f, func(_ int, line string) error {
 		entry := engineLine.FindStringSubmatch(strings.TrimRight(line, "\r\n"))
-		if entry == nil || !strings.EqualFold(entry[2], "Server") || !strings.HasPrefix(strings.ToLower(entry[3]), "server name is '") {
+		if entry == nil || !recordedServerName(entry[2], entry[3]) {
 			return nil
 		}
 		m := serverName.FindStringSubmatch(entry[3])
@@ -230,6 +230,8 @@ func (p Parser) ParseStream(ctx context.Context, path string, pc parsers.ParseCo
 			delete(e.Extra, "timestamp_local")
 			e.Extra["timestamp_original"] = m[1]
 			e.Extra["timestamp_basis"] = "explicit offset"
+		} else {
+			ApplyHostTimeZone(&e, pc.TimeBasis)
 		}
 		event = &e
 		raw = model.RawEvidence{SourceReference: ref, Raw: line}

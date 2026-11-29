@@ -71,7 +71,7 @@ func collectionTimeZoneForParse(tz model.TimeZoneBasis) *parsers.TimeBasis {
 	if !tz.Recorded {
 		return nil
 	}
-	return &parsers.TimeBasis{ActiveBiasMinutes: tz.ActiveBiasMinutes, Source: tz.Source}
+	return &parsers.TimeBasis{ActiveBiasMinutes: tz.ActiveBiasMinutes, KeyName: tz.KeyName, Source: tz.Source}
 }
 
 // logTimeZoneFailure keeps a store failure visible without stopping the

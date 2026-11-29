@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 )
@@ -53,15 +52,45 @@ type Analysis struct {
 
 // plan is the ordered set of plugins, by logical name, with the names
 // each has had across Volatility releases.
-var plan = []struct {
+//
+// Detection plugins run FIRST. A memory sweep is bounded by a total budget
+// (Config.Timeout); if a later context plugin is slow, the checks that look
+// for hidden processes, injection, unlinked modules and hidden services must
+// already have had their turn.
+var detectionPlan = []struct {
 	logical    string
 	candidates []string
 }{
 	{"pslist", []string{"windows.pslist.PsList"}},
 	{"psscan", []string{"windows.psscan.PsScan"}},
+	// Cross-checks the four process enumerations against each other. A row
+	// that is in the pool scan but not in the active list is a lead, not a
+	// verdict: exited and smeared processes look the same (see the rule).
+	{"psxview", []string{"windows.malware.psxview.PsXView", "windows.psxview.PsXView"}},
+	{"malfind", []string{"windows.malware.malfind.Malfind", "windows.malfind.Malfind"}},
+	{"hollowprocesses", []string{"windows.malware.hollowprocesses.HollowProcesses", "windows.hollowprocesses.HollowProcesses"}},
+	{"processghosting", []string{"windows.malware.processghosting.ProcessGhosting", "windows.processghosting.ProcessGhosting"}},
+	{"pebmasquerade", []string{"windows.malware.pebmasquerade.PebMasquerade"}},
+	{"ldrmodules", []string{"windows.malware.ldrmodules.LdrModules", "windows.ldrmodules.LdrModules"}},
+	{"suspicious_threads", []string{"windows.malware.suspicious_threads.SuspiciousThreads", "windows.suspicious_threads.SuspiciousThreads"}},
+	{"svcdiff", []string{"windows.malware.svcdiff.SvcDiff", "windows.svcdiff.SvcDiff"}},
+	{"drivermodule", []string{"windows.malware.drivermodule.DriverModule", "windows.drivermodule.DriverModule"}},
+}
+
+var contextPlan = []struct {
+	logical    string
+	candidates []string
+}{
 	{"cmdline", []string{"windows.cmdline.CmdLine"}},
 	{"netscan", []string{"windows.netscan.NetScan"}},
-	{"malfind", []string{"windows.malware.malfind.Malfind", "windows.malfind.Malfind"}},
+	// NetStat walks the same tracking structures through PDB offsets. Its
+	// rows are merged with netscan's, preferring the row that records a
+	// creation time, so one socket is one event.
+	{"netstat", []string{"windows.netstat.NetStat"}},
+	{"sessions", []string{"windows.sessions.Sessions"}},
+	{"getsids", []string{"windows.getsids.GetSIDs"}},
+	{"privileges", []string{"windows.privileges.Privs"}},
+	{"dlllist", []string{"windows.dlllist.DllList"}},
 	{"svcscan", []string{"windows.svcscan.SvcScan"}},
 	// What was typed into command prompts. Volatility 3 reads these from
 	// conhost.exe, so an image of a Windows that hosted consoles elsewhere
@@ -72,7 +101,17 @@ var plan = []struct {
 	// File objects the kernel still has: files that were open or cached at
 	// capture, including some that no longer exist on disk.
 	{"filescan", []string{"windows.filescan.FileScan"}},
+	{"userassist", []string{"windows.registry.userassist.UserAssist"}},
+	{"scheduled_tasks", []string{"windows.registry.scheduled_tasks.ScheduledTasks", "windows.scheduled_tasks.ScheduledTasks"}},
+	{"shimcachemem", []string{"windows.shimcachemem.ShimcacheMem"}},
+	{"amcache", []string{"windows.registry.amcache.Amcache"}},
+	{"hivelist", []string{"windows.registry.hivelist.HiveList"}},
 }
+
+var plan = append(append([]struct {
+	logical    string
+	candidates []string
+}{}, detectionPlan...), contextPlan...)
 
 const infoPlugin = "windows.info.Info"
 
@@ -85,7 +124,9 @@ type Identity struct {
 }
 
 // Identify runs windows.info, the cheapest plugin that proves Volatility
-// can read the image at all. It fails with ErrSymbols when it cannot.
+// can read the image at all. It fails with ErrSymbols when it cannot, and the
+// returned error says which kernel PDB the image contains and whether its
+// symbol table is installed (see Runner.explainSymbolError).
 func Identify(ctx context.Context, r *Runner, image string) (Identity, error) {
 	id := Identity{Isolation: string(r.Isolation()), Info: map[string]string{}}
 	version, err := r.Version(ctx)
@@ -98,7 +139,7 @@ func Identify(ctx context.Context, r *Runner, image string) (Identity, error) {
 	}
 	out, _, err := r.Run(ctx, image, infoPlugin)
 	if err != nil {
-		return id, fmt.Errorf("identifying the image: %w", err)
+		return id, fmt.Errorf("identifying the image: %w", r.explainSymbolError(ctx, image, err))
 	}
 	rows, err := ParseRows(out)
 	if err != nil {
@@ -126,14 +167,18 @@ func Collect(ctx context.Context, r *Runner, image string, progress func(plugin 
 	if err := ctx.Err(); err != nil {
 		return Analysis{}, err
 	}
-	st, err := os.Stat(image)
+	img, err := OpenImage(image)
 	if err != nil {
+		return Analysis{}, err
+	}
+	imgSize, imgName := img.Size, filepath.Base(img.Name)
+	if err := img.Close(); err != nil {
 		return Analysis{}, err
 	}
 	id, err := Identify(ctx, r, image)
 	a := Analysis{
 		Schema: AnalysisSchema, Volatility: id.Volatility, Isolation: id.Isolation,
-		ImageName: filepath.Base(image), ImageSize: st.Size(), CollectedAt: time.Now().UTC(),
+		ImageName: imgName, ImageSize: imgSize, CollectedAt: time.Now().UTC(),
 		Info: id.Info, Plugins: []PluginResult{},
 	}
 	if err != nil {
@@ -145,6 +190,13 @@ func Collect(ctx context.Context, r *Runner, image string, progress func(plugin 
 		progress(infoPlugin)
 	}
 
+	// One budget bounds the whole sweep; one bounds each plugin inside it.
+	// A plugin that times out is recorded and the sweep continues, because a
+	// netscan that needs an hour must not cost the process list, and one
+	// slow plugin must not leave the remaining plugins unaccounted for.
+	sweepCtx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
+	defer cancel()
+	budgetSpent := ""
 	for _, p := range plan {
 		if err := ctx.Err(); err != nil {
 			return a, err
@@ -158,17 +210,35 @@ func Collect(ctx context.Context, r *Runner, image string, progress func(plugin 
 			continue
 		}
 		res.Plugin = name
+		if budgetSpent != "" {
+			res.Error = budgetSpent
+			a.Plugins = append(a.Plugins, res)
+			continue
+		}
 		if progress != nil {
 			progress(name)
 		}
+		pluginCtx, pluginCancel := context.WithTimeout(sweepCtx, r.cfg.PluginTimeout)
 		start := time.Now()
-		raw, _, err := r.Run(ctx, image, name)
+		raw, _, err := r.Run(pluginCtx, image, name)
 		res.Seconds = time.Since(start).Seconds()
+		pluginDeadline := pluginCtx.Err()
+		pluginCancel()
 		if err != nil {
-			if errors.Is(err, context.Canceled) {
+			if errors.Is(ctx.Err(), context.Canceled) {
 				return a, err
 			}
-			res.Error = err.Error()
+			switch {
+			case errors.Is(pluginDeadline, context.DeadlineExceeded) && sweepCtx.Err() != nil:
+				// The plugin was killed by the sweep's total budget, not by
+				// its own limit. Say which, and account for the rest.
+				budgetSpent = fmt.Sprintf("not run: the analysis time budget of %s was exhausted", r.cfg.Timeout)
+				res.Error = fmt.Sprintf("not completed: the analysis time budget of %s was exhausted", r.cfg.Timeout)
+			case errors.Is(pluginDeadline, context.DeadlineExceeded):
+				res.Error = fmt.Sprintf("timed out after %s (per-plugin limit)", r.cfg.PluginTimeout)
+			default:
+				res.Error = err.Error()
+			}
 			a.Plugins = append(a.Plugins, res)
 			continue
 		}

@@ -10,6 +10,8 @@ import (
 
 	"io"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"tracefall/internal/ingest"
@@ -17,11 +19,16 @@ import (
 	"tracefall/internal/parsers"
 )
 
-// parsedSpool stages complete sources before persistence so a stopped/failed
+// parsedSpool stages one complete source before persistence so a stopped/failed
 // parser never leaves a source labelled imported. Disk, batches and host census
-// are bounded separately. Both a source and all staged sources in an import
-// have a 1 GiB ceiling; reaching either is a disclosed parse failure, never
-// successful EOF. Completed staging retains a closed file handle for its path
+// are bounded separately. One source is bounded by the per-source staging
+// ceiling (default 1 GiB; override it with TRACEFALL_STAGING_LIMIT_BYTES) and
+// the bytes are charged to THAT source's budget only: phase 1 stages every
+// selected source before phase 3 persists any of them, so a job-wide ceiling
+// made a source fail for bytes its neighbours had staged. Reaching the ceiling
+// is a disclosed parse failure, never successful EOF. Closing the spool
+// releases its bytes, so a finished, failed or cancelled source returns the
+// budget to zero. Completed staging retains a closed file handle for its path
 // only; each reader reopens it for the duration of one persistence pass.
 type parsedSpool struct {
 	compressed bool
@@ -33,7 +40,64 @@ type parsedSpool struct {
 	count      int
 	hosts      map[string]bool
 	summary    []model.Event
+	// source is the evidence-relative path of the file being staged, used in
+	// limit failures so the message names what was not imported.
+	source string
 }
+
+// Per-source parser staging ceilings. The default matches the ceiling every
+// single source already had, so raising it is an explicit operator decision:
+// an import job holds one spool per not-yet-persisted source (see
+// importEvidence phase 1), which means total staging can reach the number of
+// sources in the job times this limit.
+const (
+	defaultStagingLimitBytes int64 = 1 << 30
+	stagingLimitEnv                = "TRACEFALL_STAGING_LIMIT_BYTES"
+)
+
+// stagingLimitFromEnv resolves the per-source staging ceiling. An unset or
+// empty variable keeps the default. A value that is not a positive byte count
+// refuses the import instead of being replaced by a default: silently guessing
+// would misreport what the import was allowed to stage.
+func stagingLimitFromEnv() (int64, error) {
+	raw := strings.TrimSpace(os.Getenv(stagingLimitEnv))
+	if raw == "" {
+		return defaultStagingLimitBytes, nil
+	}
+	limit, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || limit <= 0 {
+		return 0, fmt.Errorf("%s=%q is not a positive byte count; refusing the import instead of assuming a staging limit", stagingLimitEnv, raw)
+	}
+	return limit, nil
+}
+
+// stagingLimit is the ceiling that applies to this spool. A spool created
+// without a budget (a parser-level test) still gets the documented default.
+func (p *parsedSpool) stagingLimit() int64 {
+	if p.budget != nil && p.budget.limit > 0 {
+		return p.budget.limit
+	}
+	return defaultStagingLimitBytes
+}
+
+// stagingLimitMessage states which file was stopped, how much had been
+// staged, the ceiling, and the one setting that changes it.
+func stagingLimitMessage(source string, used, batch, limit int64) string {
+	subject := "parser staging"
+	if source != "" {
+		subject = "parser staging for " + source
+	}
+	return fmt.Sprintf("%s reached its aggregate byte budget: %d bytes already staged plus %d bytes in this batch exceeds the %d byte limit; the source was not imported and no events from it were saved. Set %s=<bytes> to raise the per-source staging limit.", subject, used, batch, limit, stagingLimitEnv)
+}
+
+// stagingLimitFailure is one source's staged result exceeding the per-source
+// staging ceiling. It IS a ProcessFailure (so classification, the stored
+// failure reason and the analyst's message are unchanged) and names itself, so
+// the import can tell this size limit apart from a dead or stopped worker and
+// read the source again in segments, which stage nothing at all.
+type stagingLimitFailure struct{ *ingest.ProcessFailure }
+
+func (e *stagingLimitFailure) Unwrap() error { return e.ProcessFailure }
 
 type stagingBudget struct{ used, limit int64 }
 
@@ -91,12 +155,17 @@ func (p *parsedSpool) append(b ingest.ParsedFile) error {
 	} else {
 		data = append(data, '\n')
 	}
-	if p.bytes+int64(len(data)) > 1<<30 {
-		return &ingest.ProcessFailure{Reason: "parser staging reached the 1 GiB job budget; source not imported"}
+	// Charge this batch to this source's ceiling. A budget shared by more
+	// than one spool (tests only; the service gives every source its own)
+	// also carries the bytes of the other spools on it.
+	used := p.bytes
+	if p.budget != nil && p.budget.used > used {
+		used = p.budget.used
 	}
 	size := int64(len(data))
-	if p.budget != nil && size > p.budget.limit-p.budget.used {
-		return &ingest.ProcessFailure{Reason: fmt.Sprintf("parser staging reached aggregate per-import byte budget (%d bytes); source not imported", p.budget.limit)}
+	limit := p.stagingLimit()
+	if used+size > limit {
+		return &stagingLimitFailure{&ingest.ProcessFailure{Reason: stagingLimitMessage(p.source, used, size, limit)}}
 	}
 	for _, e := range b.Events {
 		if !p.hosts[e.Host] {
@@ -186,6 +255,8 @@ func (s *Service) stageStream(caseID, collectionID string, sf model.SourceFile, 
 	if err != nil {
 		return pendingImport{}, err
 	}
+	// A limit failure must name the file it stopped, not just a byte count.
+	spool.source = sf.Path
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 	// Cancellation must reach the child even during its attribution prepass,

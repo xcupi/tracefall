@@ -75,6 +75,10 @@ type ReviewCoverage struct {
 	SupportingRefsOmitted    int    `json:"supporting_refs_omitted"`
 	UnflaggedIncluded        int    `json:"unflagged_included"`
 	ParseCoverageNotRecorded int    `json:"parse_coverage_not_recorded"`
+	// SourcesPartial counts sources that recorded a truncated final record.
+	// It is a count of partial sources, not of unread bytes or events, and it
+	// never changes the meaning of the existing source totals.
+	SourcesPartial int `json:"sources_partial"`
 
 	// Counts copied prose values omitted for ambiguous URLs, not whole findings
 	// or event commands. Nil historically: absence is not a measured zero.
@@ -163,6 +167,114 @@ func PrepareReview(in ReviewInput) (*ReviewPrepared, error) {
 		names.Domains = append(names.Domains, more.Domains...)
 	}
 	return nil, ErrLeak
+}
+
+// Source completeness tokens are enums derived from recorded coverage only.
+// They never carry parser notes, reasons, paths or arbitrary bytes.
+const (
+	sourceCompletenessNoReadLoss    = "no_read_loss_recorded"
+	sourceCompletenessPartialTail   = "partial_truncated_tail"
+	sourceCompletenessIncomplete    = "incomplete"
+	sourceCompletenessNotDetermined = "not_determined"
+)
+
+// One fixed sentence, emitted only when the packet has partial sources. The
+// count is the number of sources with a recorded truncated tail, and the
+// sentence keeps the forensic limit explicit: the read part is valid, the
+// unread tail was not observed.
+const reviewPartialSourceCaveat = "K1 source_completeness_caveat | partial_sources=%d. Records before each truncation point were read in full; the unread tail was not examined, so absence of activity there is not evidence of absence.\n"
+
+// One fixed sentence, emitted only when the packet carries a source marked
+// no_read_loss_recorded. That token does not mean the source was fully
+// analysed or understood; it means only that the recorded coverage contains no
+// read failure or other recorded loss of read coverage.
+const reviewNoReadLossCaveat = "K1 source_completeness_scope | no_read_loss_recorded_sources=%d. no_read_loss_recorded means only that the recorded coverage contains no read failure or other recorded loss of read coverage; it does not establish that the source was fully analysed or understood.\n"
+
+// reviewCoverageRecordsLoss reports every loss the coverage model can record,
+// not only failed records or chunks. Unmapped records are not read failures but
+// still leave records unaccounted for, so they prevent a loss-free label.
+// Undated records and informational parser notes are NOT included: the default
+// trace has local times without an offset (deliberately no UTC timestamp) and
+// notes can describe a raw column or preallocation slack. Both stay visible as
+// separate facts (undated=N, notes_present=true) without implying unread data.
+// Normal NTFS empty slots and free records are excluded for the same reason the
+// model documents them as normal.
+func reviewCoverageRecordsLoss(c *model.ParseCoverage) bool {
+	if c == nil {
+		return false
+	}
+	if c.Failure != nil ||
+		c.Unmapped > 0 ||
+		c.RecordsFailed > 0 || c.ChunksFailed > 0 || c.LimitReached ||
+		c.UnlistedRecords > 0 || c.TablesUnlisted > 0 {
+		return true
+	}
+	// A measured read should account for every record it read. A shortfall with
+	// no Unmapped count is still a recorded gap, never a loss-free source.
+	if c.RecordsRead > 0 && c.Mapped < c.RecordsRead {
+		return true
+	}
+	for _, e := range c.ByEvent {
+		if e.Mapped < e.Records {
+			return true
+		}
+	}
+	for _, t := range c.Tables {
+		if t.Deleted > 0 || (!t.Interpreted && t.Rows > 0) {
+			return true
+		}
+	}
+	if c.CleanShutdown != nil && !*c.CleanShutdown {
+		return true
+	}
+	if c.DatabaseState != "" && c.DatabaseState != "clean shutdown" {
+		return true
+	}
+	if hr := c.HiveReplay; hr != nil {
+		switch hr.State {
+		case "clean", "replayed":
+		default:
+			return true
+		}
+		if hr.Reason != "" {
+			return true
+		}
+		for _, companion := range hr.Companions {
+			if companion.Status != model.CompanionExtracted {
+				return true
+			}
+		}
+	}
+	return ntfsCoverageRecordsLoss(c.Ntfs)
+}
+
+func ntfsCoverageRecordsLoss(n *model.NtfsCoverage) bool {
+	if n == nil {
+		return false
+	}
+	return n.Failed || n.FailureClass != "" || n.FailureOffset != nil ||
+		n.UnmappedNonBase > 0 || n.UnmappedNoName > 0 || n.UnmappedNoTime > 0 ||
+		n.AttributeListRecords > 0 || n.UnmappedUndated > 0 || n.UnmappedUnsupported > 0 ||
+		n.NonRecordBytes > 0 || n.FirstNonRecordOffset != nil ||
+		n.LogRecords > n.LogRecordsRetained
+}
+
+// reviewSourceCompleteness states only what the recorded parse coverage
+// proves. A truncated tail is partial even when other counters are absent.
+// Any recorded loss or limitation is incomplete. Coverage that is absent or
+// metadata-only is not determined. The remaining case records only the absence
+// of a recorded loss; it never claims the source was fully understood.
+func reviewSourceCompleteness(c *model.ParseCoverage) string {
+	if c != nil && c.TruncatedTail != nil {
+		return sourceCompletenessPartialTail
+	}
+	if reviewCoverageRecordsLoss(c) {
+		return sourceCompletenessIncomplete
+	}
+	if c == nil || !c.Measured() {
+		return sourceCompletenessNotDetermined
+	}
+	return sourceCompletenessNoReadLoss
 }
 
 func buildReview(in ReviewInput, names Names) (*ReviewPrepared, error) {
@@ -336,6 +448,9 @@ func buildReview(in ReviewInput, names Names) (*ReviewPrepared, error) {
 			acquisitionIDs[s.CollectionID] = true
 		}
 		sourceIDs[s.ID] = true
+		if s.ParseCoverage != nil && s.ParseCoverage.TruncatedTail != nil {
+			cv.SourcesPartial++
+		}
 		if !s.ParseCoverage.Measured() {
 			cv.ParseCoverageNotRecorded++
 		}
@@ -401,11 +516,28 @@ func buildReview(in ReviewInput, names Names) (*ReviewPrepared, error) {
 			commandState[e.ID] = "bounded_redacted_normalized"
 		}
 	}
+	// Count only the source rows this packet will actually show. The fixed
+	// scope caveat below must not describe sources omitted from the sample.
+	noReadLossRows := 0
+	for i, s := range in.Sources {
+		if i >= ReviewMaxSources {
+			break
+		}
+		if reviewSourceCompleteness(s.ParseCoverage) == sourceCompletenessNoReadLoss {
+			noReadLossRows++
+		}
+	}
 	var b strings.Builder
 	b.WriteString("BOUNDED PARSED CASE REVIEW: partial selection, not exhaustive case or raw-image analysis.\nK1 | ")
 	p.reviewRefs["K1"] = Cite{Kind: "coverage", ID: "selection"}
-	fmt.Fprintf(&b, "events_total=%d events_included=%d events_omitted=%d findings_total=%d findings_included=%d findings_omitted=%d correlations_total=%d correlations_included=%d correlations_omitted=%d sources_total=%d sources_included=%d sources_omitted=%d undated_total=%d missing_supporting_refs=%d supporting_refs_omitted=%d unflagged_included=%d parse_coverage_not_recorded=%d\n", cv.EventsTotal, cv.EventsIncluded, cv.EventsOmitted, cv.FindingsTotal, cv.FindingsIncluded, cv.FindingsOmitted, cv.CorrelationsTotal, cv.CorrelationsIncluded, cv.CorrelationsOmitted, cv.SourcesTotal, cv.SourcesIncluded, cv.SourcesOmitted, cv.UndatedTotal, cv.MissingSupportingRefs, cv.SupportingRefsOmitted, cv.UnflaggedIncluded, cv.ParseCoverageNotRecorded)
+	fmt.Fprintf(&b, "events_total=%d events_included=%d events_omitted=%d findings_total=%d findings_included=%d findings_omitted=%d correlations_total=%d correlations_included=%d correlations_omitted=%d sources_total=%d sources_included=%d sources_omitted=%d undated_total=%d missing_supporting_refs=%d supporting_refs_omitted=%d unflagged_included=%d parse_coverage_not_recorded=%d sources_partial=%d\n", cv.EventsTotal, cv.EventsIncluded, cv.EventsOmitted, cv.FindingsTotal, cv.FindingsIncluded, cv.FindingsOmitted, cv.CorrelationsTotal, cv.CorrelationsIncluded, cv.CorrelationsOmitted, cv.SourcesTotal, cv.SourcesIncluded, cv.SourcesOmitted, cv.UndatedTotal, cv.MissingSupportingRefs, cv.SupportingRefsOmitted, cv.UnflaggedIncluded, cv.ParseCoverageNotRecorded, cv.SourcesPartial)
 	fmt.Fprintf(&b, "K1 source_status_totals | sources_imported=%d sources_failed=%d sources_unsupported=%d sources_not_imported=%d command_lines_omitted=%d\n", cv.SourcesImported, cv.SourcesFailed, cv.SourcesUnsupported, cv.SourcesNotImported, cv.CommandLinesOmitted)
+	if cv.SourcesPartial > 0 {
+		fmt.Fprintf(&b, reviewPartialSourceCaveat, cv.SourcesPartial)
+	}
+	if noReadLossRows > 0 {
+		fmt.Fprintf(&b, reviewNoReadLossCaveat, noReadLossRows)
+	}
 	supporting := func(ids []string) string {
 		var out []string
 		missing, omitted := 0, 0
@@ -449,6 +581,11 @@ func buildReview(in ReviewInput, names Names) (*ReviewPrepared, error) {
 			fmt.Fprintf(&b, "parse_coverage=recorded records_read=%d mapped=%d unmapped=%d undated=%d records_failed=%d chunks_failed=%d limit_reached=%t", c.RecordsRead, c.Mapped, c.Unmapped, c.Undated, c.RecordsFailed, c.ChunksFailed, c.LimitReached)
 		} else {
 			b.WriteString("parse_coverage=not_recorded")
+		}
+		fmt.Fprintf(&b, " source_completeness=%s", reviewSourceCompleteness(c))
+		if c != nil && c.TruncatedTail != nil {
+			tail := c.TruncatedTail
+			fmt.Fprintf(&b, " truncated_tail_records=%d truncated_tail_start_offset=%d truncated_tail_bytes_unread=%d", tail.Records, tail.StartOffset, tail.BytesUnread)
 		}
 		if c != nil {
 			// Structural caveats are independent of numeric coverage. Never copy

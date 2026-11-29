@@ -170,3 +170,90 @@ func TestStreamRecordExactBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamSystemSpidAttributionParity(t *testing.T) {
+	text := "2026-01-15 09:15:30.12 spid17s     Server name is 'host01\\LAB'. This is an informational message only. No user action is required.\r\n" +
+		"2026-01-15 09:15:31.12 Logon       Login failed for user 'alice'. [CLIENT: 203.0.113.5]\r\n"
+	path := filepath.Join(t.TempDir(), "ERRORLOG")
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	want, err := New().Parse(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got parsers.ParseResult
+	cov, err := New().ParseStream(context.Background(), path, parsers.ParseContext{}, func(b parsers.ParseResult) error {
+		got.Events = append(got.Events, b.Events...)
+		got.Raw = append(got.Raw, b.Raw...)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cov.Mapped != 2 || cov.RecordsRead != 2 {
+		t.Fatalf("coverage: %+v", cov)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal("stream lost the recorded instance")
+	}
+	for i, e := range got.Events {
+		if e.Extra["instance"] != "LAB" || e.Extra["instance_basis"] != "recorded server name" {
+			t.Fatalf("event %d lost the recorded instance: %v", i, e.Extra)
+		}
+	}
+}
+
+func TestFinalNewlineEOFStability(t *testing.T) {
+	base := "2025-01-02 03:04:05.00 Server Microsoft SQL Server first\n" +
+		"2025-01-02 03:04:06.00 Server second record"
+	for _, suffix := range []string{"", "\n"} {
+		path := filepath.Join(t.TempDir(), "ERRORLOG")
+		if err := os.WriteFile(path, []byte(base+suffix), 0600); err != nil {
+			t.Fatal(err)
+		}
+		want, err := New().Parse(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got parsers.ParseResult
+		cov, err := New().ParseStream(context.Background(), path, parsers.ParseContext{}, func(b parsers.ParseResult) error {
+			got.Events = append(got.Events, b.Events...)
+			got.Raw = append(got.Raw, b.Raw...)
+			return nil
+		})
+		if err != nil || cov.RecordsRead != 2 || cov.Mapped != 2 || cov.LimitReached {
+			t.Fatalf("suffix %q: err=%v coverage=%+v", suffix, err, cov)
+		}
+		if len(want.Events) != 2 || len(got.Events) != 2 {
+			t.Fatalf("suffix %q: parse=%d stream=%d", suffix, len(want.Events), len(got.Events))
+		}
+		if want.Events[1].SourceReference != "line:2" || got.Events[1].SourceReference != "line:2" {
+			t.Fatalf("suffix %q: line identity changed: %q/%q", suffix, want.Events[1].SourceReference, got.Events[1].SourceReference)
+		}
+		// A final newline terminates the last line; it is not a new record.
+		// The record's raw text keeps the terminator and its message may keep
+		// the continuation separator, so compare the normalized reading.
+		if strings.TrimRight(want.Events[1].Extra["message"], "\n") != strings.TrimRight(got.Events[1].Extra["message"], "\n") ||
+			strings.TrimRight(want.Raw[1].Raw, "\r\n") != strings.TrimRight(got.Raw[1].Raw, "\r\n") {
+			t.Fatalf("suffix %q: last record changed with the terminator", suffix)
+		}
+	}
+}
+
+func TestStreamOversizedLogicalRecordIsRefused(t *testing.T) {
+	head := "2025-01-02 03:04:05.00 Server " + strings.Repeat("h", 600<<10) + "\n"
+	cont := strings.Repeat("c", 600<<10) + "\n"
+	path := filepath.Join(t.TempDir(), "ERRORLOG")
+	if err := os.WriteFile(path, []byte(head+cont+cont), 0600); err != nil {
+		t.Fatal(err)
+	}
+	called := 0
+	cov, err := New().ParseStream(context.Background(), path, parsers.ParseContext{}, func(parsers.ParseResult) error {
+		called++
+		return nil
+	})
+	if err == nil || !cov.LimitReached || cov.Mapped != 0 || called != 0 {
+		t.Fatalf("logical record over the cap must be refused before emission: err=%v cov=%+v called=%d", err, cov, called)
+	}
+}

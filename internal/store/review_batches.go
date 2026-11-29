@@ -304,6 +304,9 @@ func (s *Store) reviewSnapshot(ctx context.Context, caseID, runID string) (out R
 			} else if c := sf.ParseCoverage; c.RecordsFailed > 0 || c.ChunksFailed > 0 || c.Unmapped > 0 || c.LimitReached {
 				out.SourceParseGaps++
 			}
+			if sf.ParseCoverage != nil && sf.ParseCoverage.TruncatedTail != nil {
+				out.Coverage.SourcesPartial++
+			}
 		}
 		if len(names) > BatchDictionaryMaxNames || nameTooLong || nameBytes > 2<<20 {
 			return fmt.Errorf("%w: privacy dictionary has more than 16384 names, 2 MiB total names, or a name exceeds 1024 bytes", ErrReviewSnapshotLimit)

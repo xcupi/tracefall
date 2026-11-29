@@ -15,8 +15,11 @@
 //     family; a CmdLine resource is a command-line string, not a file.
 //
 // Every other line (the vast majority) is skipped by design and counted. The
-// time at the start of a line carries no zone, so it is kept as written and the
-// event stays undated; it is never converted. The file is streamed in a bounded
+// time at the start of a line carries no zone, so it is kept as written and is
+// never converted. A blocked-creation record is dated by its own
+// ProcessCreationTime FILETIME (UTC by definition) only when that reading
+// agrees with the prefix within 14 hours; otherwise, and for detection lines,
+// the event stays undated. The file is streamed in a bounded
 // buffer, with caps on the bytes scanned, the length of one line and the number
 // of events; anything past a cap is counted and reported in the parse coverage.
 package defendermplog
@@ -180,6 +183,9 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 				out.Events = append(out.Events, ev)
 				out.Raw = append(out.Raw, model.RawEvidence{SourceReference: ev.SourceReference, Raw: raw})
 				cov.Mapped++
+				if ev.Timestamp.IsZero() {
+					cov.Undated++
+				}
 			}
 		}
 		prev.no, prev.text = lineNo, boundText(text)
@@ -236,6 +242,14 @@ func blockedEvent(b []string, stamp string, lineNo int, offset int64, prevNo int
 		x["parent_creation_utc_derived"] = t
 	}
 	x["derived_time_basis"] = "the two ProcessCreationTime tokens are read as Windows FILETIME (100 ns since 1601-01-01 UTC); this reading is derived here, the log does not label them as times, and it is separate from the zone-less line prefix"
+	var when time.Time
+	if t, ok := filetimeInstant(b[3]); ok && agreesWithPrefix(t, stamp) {
+		// The FILETIME is UTC by definition; the zone-less prefix is used only
+		// as a plausibility check (within the widest real UTC offset), never
+		// converted. Without agreement the record stays undated.
+		when = t
+		x["timestamp_source"] = "ProcessCreationTime read as FILETIME (UTC), derived; agrees with the zone-less line prefix within 14h"
+	}
 	if prevNo == lineNo-1 && strings.Contains(prevText, "reported as threat") {
 		x["preceding_threat_report_line"] = strconv.Itoa(prevNo)
 	}
@@ -244,8 +258,30 @@ func blockedEvent(b []string, stamp string, lineNo int, offset int64, prevNo int
 		"A neighbouring engine line that reports a command-line threat is retained by line number, not merged into this record."
 	return model.Event{
 		EventType: model.EventAntimalwareBlock, ArtifactType: model.ArtifactDefenderMPLog, Parser: parserName,
+		Timestamp:   when,
 		ProcessName: b[1], SourceReference: "line:" + strconv.Itoa(lineNo), Confidence: 0.95, Extra: x,
 	}
+}
+
+// filetimeInstant is filetimeUTC as an instant, at full 100 ns precision.
+func filetimeInstant(tok string) (time.Time, bool) {
+	if _, ok := filetimeUTC(tok); !ok {
+		return time.Time{}, false
+	}
+	v, _ := strconv.ParseUint(tok, 10, 64)
+	const unixEpoch = 11644473600
+	return time.Unix(int64(v/10_000_000)-unixEpoch, int64(v%10_000_000)*100).UTC(), true
+}
+
+// agreesWithPrefix reports whether t lies within 14 hours (the widest real UTC
+// offset) of the zone-less prefix read as if it were UTC.
+func agreesWithPrefix(t time.Time, stamp string) bool {
+	p, err := time.Parse("2006-01-02T15:04:05.999999999", stamp)
+	if err != nil {
+		return false
+	}
+	d := t.Sub(p)
+	return d <= 14*time.Hour && d >= -14*time.Hour
 }
 
 func detectionEvent(d []string, stamp string, lineNo int, offset int64) model.Event {

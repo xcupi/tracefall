@@ -70,10 +70,13 @@ var (
 	// ErrOutputTooLarge means Volatility produced more output than allowed.
 	ErrOutputTooLarge = errors.New("volatility produced more output than the limit")
 	// ErrSymbols means Volatility could not match the image to a kernel
-	// symbol table. Volatility prints the SAME message whether the file is
+	// symbol table. Volatility prints the same message whether the file is
 	// not a supported Windows memory image at all or is one whose symbols
 	// are simply not installed (the kernel layer cannot be built without
-	// them), so this error says both rather than guessing which.
+	// them). Identify replaces this with a specific explanation by reading
+	// the image's own CodeView RSDS record and checking the configured
+	// symbol directories; the wrapped error is kept so callers that classify
+	// on ErrSymbols keep working.
 	ErrSymbols = errors.New("volatility could not match this image to a kernel symbol table: it is either not a supported Windows memory image, or the symbols for its Windows build are not installed")
 	// ErrUnrecognised means Volatility could not make sense of the image
 	// (not a Windows memory image, or a format it does not read).
@@ -93,8 +96,14 @@ type Config struct {
 	// ExtraROBinds are further read-only paths the sandbox needs (a
 	// Python installation outside /usr, for example).
 	ExtraROBinds []string
-	// Timeout bounds one run. Default 2 hours.
+	// Timeout bounds one run, and the whole plugin sweep in Collect.
+	// Default 2 hours. TRACEFALL_VOLATILITY_TIMEOUT sets it.
 	Timeout time.Duration
+	// PluginTimeout bounds one plugin inside Collect. A plugin that has not
+	// finished within it is recorded as timed out and the sweep continues;
+	// the alternative is one scanning plugin consuming the budget of every
+	// plugin after it. Zero means the smaller of Timeout and 30 minutes.
+	PluginTimeout time.Duration
 	// MaxOutputBytes bounds one run's output. Default 256 MiB.
 	MaxOutputBytes int64
 	// DumpMaxFiles bounds how many files are recovered from an image for
@@ -105,6 +114,14 @@ type Config struct {
 	DumpMaxBytes int64
 	// AllowUnsandboxed permits running without bubblewrap.
 	AllowUnsandboxed bool
+	// Python is the interpreter used when the image is inside a 7z archive;
+	// it must be able to import volatility3. Empty means it is discovered
+	// from the configured `vol` itself: its shebang, or the interpreter its
+	// wrapper execs, together with the PYTHONPATH the wrapper sets.
+	Python string
+	// PythonPath overrides the PYTHONPATH for that interpreter. Nil means
+	// discover it from `vol` and its neighbourhood.
+	PythonPath []string
 }
 
 // RunInfo describes one run.
@@ -126,9 +143,10 @@ type Runner struct {
 }
 
 const (
-	defaultTimeout   = 2 * time.Hour
-	defaultMaxOutput = 256 << 20
-	stderrKeep       = 8 << 10
+	defaultTimeout       = 2 * time.Hour
+	defaultPluginTimeout = 30 * time.Minute
+	defaultMaxOutput     = 256 << 20
+	stderrKeep           = 8 << 10
 )
 
 // NewRunner validates the configuration and decides the isolation level.
@@ -166,6 +184,12 @@ func NewRunner(cfg Config) (*Runner, error) {
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultTimeout
+	}
+	if cfg.PluginTimeout <= 0 {
+		cfg.PluginTimeout = cfg.Timeout
+		if cfg.PluginTimeout > defaultPluginTimeout {
+			cfg.PluginTimeout = defaultPluginTimeout
+		}
 	}
 	if cfg.MaxOutputBytes <= 0 {
 		cfg.MaxOutputBytes = defaultMaxOutput
@@ -226,17 +250,34 @@ func (c *capWriter) Write(p []byte) (int, error) {
 	return c.buf.Write(p)
 }
 
-// exe builds the command line for args, adding containment.
-func (r *Runner) command(ctx context.Context, image string, args []string) (*exec.Cmd, error) {
+// command builds the command line for args, adding containment. For an
+// archive the program is the interpreter running the 7z shim, and the
+// location argument is a tf7z: URL; for a raw image nothing changes.
+func (r *Runner) command(ctx context.Context, t runTarget, args []string) (*exec.Cmd, error) {
+	program, argv := r.vol, args
+	if t.shim != "" {
+		program = t.python
+		argv = append([]string{t.shim}, args...)
+	}
+	pyEnv := ""
+	if len(t.pyPath) > 0 {
+		pyEnv = strings.Join(t.pyPath, string(os.PathListSeparator))
+	}
 	if r.isolation == IsolationNone {
-		cmd := exec.CommandContext(ctx, r.vol, args...)
+		cmd := exec.CommandContext(ctx, program, argv...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + r.cfg.CacheDir, "LANG=C.UTF-8", "PYTHONDONTWRITEBYTECODE=1"}
+		if pyEnv != "" {
+			cmd.Env = append(cmd.Env, "PYTHONPATH="+pyEnv)
+		}
 		return cmd, nil
 	}
 	b := []string{"--die-with-parent", "--new-session", "--unshare-all", "--clearenv",
 		"--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8",
 		"--setenv", "PYTHONDONTWRITEBYTECODE", "1",
 		"--ro-bind", "/usr", "/usr"}
+	if pyEnv != "" {
+		b = append(b, "--setenv", "PYTHONPATH", pyEnv)
+	}
 	for _, p := range []string{"/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"} {
 		st, err := os.Lstat(p)
 		if err != nil {
@@ -276,12 +317,15 @@ func (r *Runner) command(ctx context.Context, image string, args []string) (*exe
 	for _, p := range r.cfg.SymbolDirs {
 		ro(p)
 	}
-	if image != "" {
-		ro(image)
+	for _, p := range t.binds {
+		ro(p)
+	}
+	if t.shim != "" {
+		ro(filepath.Dir(t.python))
 	}
 	b = append(b, "--bind", r.cfg.CacheDir, r.cfg.CacheDir, "--remount-ro", "/", "--")
-	b = append(b, r.vol)
-	b = append(b, args...)
+	b = append(b, program)
+	b = append(b, argv...)
 	return exec.CommandContext(ctx, r.bwrap, b...), nil
 }
 
@@ -322,14 +366,14 @@ func (r *Runner) pyvenvBinds() []string {
 	return out
 }
 
-func (r *Runner) run(ctx context.Context, image string, args []string, stdoutLimit int64) ([]byte, RunInfo, error) {
+func (r *Runner) run(ctx context.Context, t runTarget, args []string, stdoutLimit int64) ([]byte, RunInfo, error) {
 	start := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
 	defer cancel()
 
 	saved := r.cfg.ExtraROBinds
 	r.cfg.ExtraROBinds = append(append([]string(nil), saved...), r.pyvenvBinds()...)
-	cmd, err := r.command(runCtx, image, args)
+	cmd, err := r.command(runCtx, t, args)
 	r.cfg.ExtraROBinds = saved
 	if err != nil {
 		return nil, RunInfo{}, err
@@ -381,6 +425,61 @@ func classify(runErr error, stderr string) error {
 	return fmt.Errorf("volatility failed (%v): %s", runErr, tail)
 }
 
+// symbolScanBytes bounds the image prefix that explainSymbolError examines.
+// It is a diagnostic, not a scan of the evidence: the case image this was
+// written for holds data in its first ~9.42 GiB and its kernel record sits at
+// 4.0 GiB, so a smaller cap would answer "no kernel PDB" about an image that
+// has one. The number is stated in the message, so a kernel beyond it is
+// reported as not found in that prefix rather than as absent.
+const symbolScanBytes = 10 << 30
+
+// explainSymbolError turns ErrSymbols into an answer: which kernel PDB the
+// image contains (read from the image itself, no network, no Volatility) and
+// whether an ISF table for it is installed. It never converts or downloads
+// anything; it points at the offline conversion command instead.
+//
+// The returned error still wraps err, so errors.Is(err, ErrSymbols) remains
+// true for every caller that classifies on it.
+func (r *Runner) explainSymbolError(ctx context.Context, image string, err error) error {
+	if !errors.Is(err, ErrSymbols) || ctx.Err() != nil {
+		return err
+	}
+	cands, scanned, scanErr := LocateKernelPDBFile(image, symbolScanBytes)
+	if scanErr != nil {
+		return fmt.Errorf("the image could not be examined for a kernel PDB record (%v), so the failure is unexplained: %w", scanErr, err)
+	}
+	if len(cands) == 0 {
+		return fmt.Errorf("no kernel PDB record was found in the first %d bytes of the image, so it is probably not a supported Windows memory image or kernel data is not present in the image: %w", scanned, err)
+	}
+	best := bestKernelPDB(cands)
+	if path, ok := SymbolAvailable(r.cfg.SymbolDirs, best); ok {
+		return fmt.Errorf("the image's kernel PDB %s GUID %s age %d has a symbol table installed at %s, so volatility's failure is not a missing symbol table: %w",
+			best.Name, best.GUID, best.Age, path, err)
+	}
+	looked := "TRACEFALL_VOLATILITY_SYMBOLS is not set"
+	if len(r.cfg.SymbolDirs) > 0 {
+		looked = "checked " + strings.Join(r.cfg.SymbolDirs, ", ")
+	}
+	return fmt.Errorf("symbols for %s GUID %s age %d are not installed in TRACEFALL_VOLATILITY_SYMBOLS (%s); convert the PDB offline with `tracefall memory-symbols convert --pdb <path to %s> --out <dir>` (Volatility's own pdbconv, no download) and add <dir> to TRACEFALL_VOLATILITY_SYMBOLS: %w",
+		best.Name, best.GUID, best.Age, looked, best.Name, err)
+}
+
+// bestKernelPDB picks the candidate an operator should act on: a record that a
+// PE debug directory corroborates, then the earliest, so the message does not
+// depend on map order.
+func bestKernelPDB(cands []KernelPDB) KernelPDB {
+	best := cands[0]
+	for _, c := range cands[1:] {
+		switch {
+		case best.Unvalidated && !c.Unvalidated:
+			best = c
+		case best.Unvalidated == c.Unvalidated && c.Offset < best.Offset:
+			best = c
+		}
+	}
+	return best
+}
+
 // Run runs one plugin against image and returns its raw JSON output.
 func (r *Runner) Run(ctx context.Context, image, plugin string, extra ...string) ([]byte, RunInfo, error) {
 	return r.RunInto(ctx, image, "", plugin, extra...)
@@ -389,7 +488,11 @@ func (r *Runner) Run(ctx context.Context, image, plugin string, extra ...string)
 // RunInto is Run for a plugin that writes files. outDir must lie inside the
 // runner's cache directory, which is the only writable path the sandbox has.
 func (r *Runner) RunInto(ctx context.Context, image, outDir, plugin string, extra ...string) ([]byte, RunInfo, error) {
-	args := []string{"-q", "-r", "json", "-f", image}
+	t, err := r.target(image)
+	if err != nil {
+		return nil, RunInfo{}, err
+	}
+	args := []string{"-q", "-r", "json", "-f", t.location}
 	for _, d := range r.cfg.SymbolDirs {
 		args = append(args, "-s", d)
 	}
@@ -403,12 +506,12 @@ func (r *Runner) RunInto(ctx context.Context, image, outDir, plugin string, extr
 	}
 	args = append(args, plugin)
 	args = append(args, extra...)
-	return r.run(ctx, image, args, r.cfg.MaxOutputBytes)
+	return r.run(ctx, t, args, r.cfg.MaxOutputBytes)
 }
 
 func (r *Runner) help(ctx context.Context) (string, error) {
 	r.helpOnce.Do(func() {
-		out, _, err := r.run(ctx, "", []string{"-h"}, 4<<20)
+		out, _, err := r.run(ctx, runTarget{}, []string{"-h"}, 4<<20)
 		r.helpOut, r.helpErr = string(out), err
 	})
 	return r.helpOut, r.helpErr

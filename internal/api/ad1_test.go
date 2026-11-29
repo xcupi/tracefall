@@ -18,16 +18,16 @@ import (
 
 // bruteForceCSV is the same content as
 // testdata/scenarios/b_brute_force/EvtxECmd/20260201_090000_EvtxECmd_Output.csv
-// (4 failed logons + 1 success for svc-sql) -- reused here so an AD1
+// (4 failed logons + 1 success for svc-agent) -- reused here so an AD1
 // integration test can drive a real finding/investigation through the
 // unmodified detect/correlate/investigate pipeline, not just verify that
 // bytes moved around.
 const bruteForceCSV = `TimeCreated,EventId,Provider,Channel,ComputerName,UserName,RemoteHost,MapDescription,PayloadData1,PayloadData2,PayloadData3,PayloadData4,PayloadData5,PayloadData6,RecordNumber
-2026-02-01T09:00:00.0000000Z,4625,Microsoft-Windows-Security-Auditing,Security,WKSTN-SIM-B,,-,Logon Failure,"TargetUserName: svc-sql; LogonType: 3; Status: 0xC000006D; SubStatus: 0xC000006A; IpAddress: 198.51.100.20; WorkstationName: WKSTN-SIM-B",,,,,,1
-2026-02-01T09:01:00.0000000Z,4625,Microsoft-Windows-Security-Auditing,Security,WKSTN-SIM-B,,-,Logon Failure,"TargetUserName: svc-sql; LogonType: 3; Status: 0xC000006D; SubStatus: 0xC000006A; IpAddress: 198.51.100.20; WorkstationName: WKSTN-SIM-B",,,,,,2
-2026-02-01T09:02:00.0000000Z,4625,Microsoft-Windows-Security-Auditing,Security,WKSTN-SIM-B,,-,Logon Failure,"TargetUserName: svc-sql; LogonType: 3; Status: 0xC000006D; SubStatus: 0xC000006A; IpAddress: 198.51.100.20; WorkstationName: WKSTN-SIM-B",,,,,,3
-2026-02-01T09:03:00.0000000Z,4625,Microsoft-Windows-Security-Auditing,Security,WKSTN-SIM-B,,-,Logon Failure,"TargetUserName: svc-sql; LogonType: 3; Status: 0xC000006D; SubStatus: 0xC000006A; IpAddress: 198.51.100.20; WorkstationName: WKSTN-SIM-B",,,,,,4
-2026-02-01T09:04:30.0000000Z,4624,Microsoft-Windows-Security-Auditing,Security,WKSTN-SIM-B,,-,Logon Success,"TargetUserName: svc-sql; LogonType: 3; TargetUserSid: S-1-5-21-1-2-3-2001; SubjectUserName: -; IpAddress: 198.51.100.20; WorkstationName: WKSTN-SIM-B",,,,,,5
+2026-02-01T09:00:00.0000000Z,4625,Microsoft-Windows-Security-Auditing,Security,WKSTN-SIM-B,,-,Logon Failure,"TargetUserName: svc-agent; LogonType: 3; Status: 0xC000006D; SubStatus: 0xC000006A; IpAddress: 198.51.100.20; WorkstationName: WKSTN-SIM-B",,,,,,1
+2026-02-01T09:01:00.0000000Z,4625,Microsoft-Windows-Security-Auditing,Security,WKSTN-SIM-B,,-,Logon Failure,"TargetUserName: svc-agent; LogonType: 3; Status: 0xC000006D; SubStatus: 0xC000006A; IpAddress: 198.51.100.20; WorkstationName: WKSTN-SIM-B",,,,,,2
+2026-02-01T09:02:00.0000000Z,4625,Microsoft-Windows-Security-Auditing,Security,WKSTN-SIM-B,,-,Logon Failure,"TargetUserName: svc-agent; LogonType: 3; Status: 0xC000006D; SubStatus: 0xC000006A; IpAddress: 198.51.100.20; WorkstationName: WKSTN-SIM-B",,,,,,3
+2026-02-01T09:03:00.0000000Z,4625,Microsoft-Windows-Security-Auditing,Security,WKSTN-SIM-B,,-,Logon Failure,"TargetUserName: svc-agent; LogonType: 3; Status: 0xC000006D; SubStatus: 0xC000006A; IpAddress: 198.51.100.20; WorkstationName: WKSTN-SIM-B",,,,,,4
+2026-02-01T09:04:30.0000000Z,4624,Microsoft-Windows-Security-Auditing,Security,WKSTN-SIM-B,,-,Logon Success,"TargetUserName: svc-agent; LogonType: 3; TargetUserSid: S-1-5-21-1-2-3-2001; SubjectUserName: -; IpAddress: 198.51.100.20; WorkstationName: WKSTN-SIM-B",,,,,,5
 `
 
 // bruteForceCSV2 is bruteForceCSV's content for a second, DIFFERENT host
