@@ -2171,6 +2171,27 @@ func hashDirectory(root string) (sha256Hex, sha512Hex string, err error) {
 		io.WriteString(h, filepath.ToSlash(rel))
 		h.Write([]byte{0})
 
+		// Never follow symlinks or open non-regular entries (FIFOs, sockets,
+		// devices, dangling or directory symlinks in Linux triage trees): hash
+		// the link target text or mode marker deterministically instead.
+		if d.Type()&fs.ModeSymlink != 0 {
+			linkTarget, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			io.WriteString(h, "symlink")
+			h.Write([]byte{0})
+			io.WriteString(h, linkTarget)
+			h.Write([]byte{0})
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			io.WriteString(h, "nonregular:")
+			io.WriteString(h, d.Type().String())
+			h.Write([]byte{0})
+			return nil
+		}
+
 		f, err := os.Open(path)
 		if err != nil {
 			return err

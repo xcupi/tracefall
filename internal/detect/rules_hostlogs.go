@@ -146,16 +146,50 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 	type key struct{ host, artifact, src, category string }
 	groups := map[key][]model.Event{}
 	catsBySource := map[[3]string]map[string]bool{}
+	nextProbes := map[[3]string][]model.Event{}
+	admin2xx := map[[3]string][]model.Event{}
 	for _, e := range byType(events, model.EventWebRequest) {
-		for _, c := range webattack.Classify(e.Extra["uri"], e.Extra["user_agent"]) {
+		sk := [3]string{e.Host, e.ArtifactType, e.NetworkSource}
+		uri := e.Extra["uri"]
+		status := e.Extra["status"]
+		if webattack.IsNextJSProbe(uri, status) {
+			nextProbes[sk] = append(nextProbes[sk], e)
+		}
+		if webattack.IsSensitiveAdmin2xx(uri, status) {
+			admin2xx[sk] = append(admin2xx[sk], e)
+		}
+		for _, c := range webattack.ClassifyRequest(uri, e.Extra["user_agent"], e.Extra["referrer"], webExtraFields(e.Extra)...) {
 			k := key{e.Host, e.ArtifactType, e.NetworkSource, c}
 			groups[k] = append(groups[k], e)
-			sk := [3]string{e.Host, e.ArtifactType, e.NetworkSource}
 			if catsBySource[sk] == nil {
 				catsBySource[sk] = map[string]bool{}
 			}
 			catsBySource[sk][c] = true
 		}
+	}
+	// Correlate /_next/ probing with sensitive /admin or /api/admin 2xx hits
+	// from the same source within the same log as a middleware bypass lead.
+	for sk, probes := range nextProbes {
+		hits := admin2xx[sk]
+		if len(hits) == 0 {
+			continue
+		}
+		k := key{sk[0], sk[1], sk[2], webattack.MiddlewareBypass}
+		seen := map[string]bool{}
+		for _, existing := range groups[k] {
+			seen[existing.ID] = true
+		}
+		for _, e := range append(append([]model.Event{}, probes...), hits...) {
+			if seen[e.ID] {
+				continue
+			}
+			seen[e.ID] = true
+			groups[k] = append(groups[k], e)
+		}
+		if catsBySource[sk] == nil {
+			catsBySource[sk] = map[string]bool{}
+		}
+		catsBySource[sk][webattack.MiddlewareBypass] = true
 	}
 	keys := make([]key, 0, len(groups))
 	for k := range groups {
@@ -200,7 +234,13 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 			sev, conf = model.SeverityLow, model.ConfidenceMedium
 		case webattack.AdminInterfaceProbe:
 			sev = model.SeverityLow
-		case webattack.WebShell, webattack.PathTraversal, webattack.CommandInjection:
+		case webattack.Shellshock, webattack.TemplateInjection, webattack.MiddlewareBypass:
+			sev = model.SeverityHigh
+		case webattack.CrossSiteScripting:
+			if any2xx || len(reqs) >= 3 {
+				sev = model.SeverityHigh
+			}
+		case webattack.WebShell, webattack.PathTraversal, webattack.CommandInjection, webattack.PHPCGIExploit:
 			if any2xx {
 				sev = model.SeverityHigh
 			}
@@ -219,16 +259,50 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 			orDash(k.src), len(reqs), orDash(k.host), fmtTime(reqs[0].Timestamp), fmtTime(reqs[len(reqs)-1].Timestamp),
 			whatWasRead(k.category), webattack.Label(k.category), statusSummary(status), clipText(reqs[0].Extra["uri"], 160))
 		out = append(out, newFinding(reqs[0].CaseID, r.ID(), title, sev, conf, desc,
-			[]string{webattack.Technique(k.category)}, capEvents(reqs)))
+			webattack.Techniques(k.category), capEvents(reqs)))
+	}
+	return out
+}
+
+func webExtraFields(extra map[string]string) []string {
+	if len(extra) == 0 {
+		return nil
+	}
+	var out []string
+	for _, k := range []string{"trailing_fields", "request_line", "headers", "x_middleware_subrequest", "x-middleware-subrequest"} {
+		if v := extra[k]; v != "" {
+			out = append(out, v)
+		}
+	}
+	var customKeys []string
+	for k, v := range extra {
+		if v == "" {
+			continue
+		}
+		lk := strings.ToLower(k)
+		if lk == "trailing_fields" || lk == "request_line" || lk == "headers" || lk == "x_middleware_subrequest" || lk == "x-middleware-subrequest" {
+			continue
+		}
+		if strings.Contains(lk, "header") || strings.Contains(lk, "middleware") {
+			customKeys = append(customKeys, k)
+		}
+	}
+	sort.Strings(customKeys)
+	for _, k := range customKeys {
+		out = append(out, k+": "+extra[k])
 	}
 	return out
 }
 
 func whatWasRead(category string) string {
-	if category == webattack.Scanner {
+	switch category {
+	case webattack.Scanner:
 		return "user agent"
+	case webattack.Shellshock, webattack.TemplateInjection, webattack.MiddlewareBypass, webattack.CrossSiteScripting:
+		return "URL or request headers"
+	default:
+		return "URL"
 	}
-	return "URL"
 }
 
 func statusClass(s string) string {

@@ -205,3 +205,111 @@ func TestAuditVerify_ChainHoldsAfterRealWorkAndDeletionLeavesATombstone(t *testi
 		t.Errorf("tombstone summary = %q; it must state the chain's state at deletion", tomb.Summary)
 	}
 }
+
+func TestServerPathPolicy_LinuxEtcTriageSymlinksAreSafelySkippedNotFollowed(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "linux-triage")
+	for _, sub := range []string{
+		"etc/systemd/system/multi-user.target.wants",
+		"etc/apt/trusted.gpg.d",
+		"etc/rc2.d",
+		"etc/rc.d",
+		"etc/init.d",
+		"var/log/apache2",
+	} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Regular artifacts in the Linux triage tree (including access.log with leading blank line).
+	if err := os.WriteFile(filepath.Join(dir, "etc", "crontab"), []byte("*/5 * * * * root /usr/local/bin/check.sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	accessLog := "\n192.0.2.10 - - [01/Apr/2025:11:37:17 +0000] \"GET / HTTP/1.1\" 200 123 \"-\" \"Mozilla/5.0\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "var", "log", "apache2", "access.log"), []byte(accessLog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	links := map[string]string{
+		"etc/systemd/system/multi-user.target.wants/ssh.service": "/lib/systemd/system/ssh.service",
+		"etc/systemd/system/masked.service":                      "/dev/null",
+		"etc/apt/trusted.gpg.d/distro.gpg":                       "/usr/share/keyrings/distro-archive-keyring.gpg",
+		"etc/localtime":                                          "/usr/share/zoneinfo/UTC",
+		"etc/mtab":                                               "/proc/self/mounts",
+		"etc/resolv.conf":                                        "/run/systemd/resolve/stub-resolv.conf",
+		"etc/rc2.d/S01cron":                                      "../init.d/cron",        // dangling relative inside tree
+		"etc/os-release":                                         "../usr/lib/os-release", // relative OS link inside etc/
+		"etc/rc.d/init.d":                                        "../init.d",             // symlink to internal directory
+	}
+	for rel, target := range links {
+		if err := os.Symlink(target, filepath.Join(dir, rel)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+
+	svc, c := policyService(t, []string{root}, false)
+	d, err := svc.DiscoverEvidenceFromPath(c.ID, dir)
+	if err != nil {
+		t.Fatalf("Linux /etc triage folder with standard OS symlinks must be admitted safely: %v", err)
+	}
+	if d.SupportedCount < 2 {
+		t.Fatalf("expected regular triage artifacts to be supported, got %+v", d)
+	}
+	rows, err := svc.store.ListSourceFilesByCollection(d.Collection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPath := map[string]model.SourceFile{}
+	for _, sf := range rows {
+		byPath[sf.Path] = sf
+	}
+	for rel := range links {
+		sf, ok := byPath[rel]
+		if !ok {
+			t.Errorf("symlink %q missing from catalog", rel)
+			continue
+		}
+		if sf.ArtifactType != model.ArtifactFilesystemNonregular || sf.SHA256 != "" || triage(sf).Supported {
+			t.Errorf("symlink %q must be cataloged as unsupported nonregular without reading target, got %+v", rel, sf)
+		}
+	}
+	if sf, ok := byPath["var/log/apache2/access.log"]; !ok || sf.ArtifactType != model.ArtifactWebAccessLog {
+		t.Errorf("access.log with leading blank line not recognized as web access log: %+v", sf)
+	}
+	// Integrity re-verification must succeed deterministically without following links.
+	check, err := svc.VerifyCollectionIntegrity(c.ID, d.Collection.ID)
+	if err != nil || check.Status != IntegrityVerified {
+		t.Fatalf("VerifyCollectionIntegrity = %+v, err=%v; want verified", check, err)
+	}
+}
+
+func TestServerPathPolicy_SensitiveHostSymlinksRemainRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		rel    string
+		target string
+	}{
+		{"etc shadow", "etc/shadow-link", "/etc/shadow"},
+		{"etc passwd", "etc/passwd-link", "/etc/passwd"},
+		{"etc sudoers", "etc/sudoers-link", "/etc/sudoers"},
+		{"etc ssh host key", "etc/ssh-key-link", "/etc/ssh/ssh_host_ed25519_key"},
+		{"root bash history", "etc/root-hist", "/root/.bash_history"},
+		{"proc self environ", "etc/environ-link", "/proc/self/environ"},
+		{"relative escape above root", "etc/escape", "../../../../etc/shadow"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "triage")
+			if err := os.MkdirAll(filepath.Join(dir, "etc"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tc.target, filepath.Join(dir, tc.rel)); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			svc, c := policyService(t, []string{root}, false)
+			if _, err := svc.DiscoverEvidenceFromPath(c.ID, dir); !errors.Is(err, ErrEvidenceTreeEscapes) {
+				t.Fatalf("symlink %s -> %s must be refused with ErrEvidenceTreeEscapes, got %v", tc.rel, tc.target, err)
+			}
+		})
+	}
+}
