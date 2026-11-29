@@ -778,6 +778,10 @@ func (s *Service) DiscoverEvidenceFromPath(caseID, path string) (DiscoverResult,
 		if sniffDiskImage(path) {
 			return s.discoverDiskImageFromPath(caseID, path)
 		}
+		// A gzip-compressed disk image (.img.gz / .raw.gz / .dd.gz).
+		if sniffGzipDiskImage(path, path) {
+			return s.discoverGzipDiskImageFromPath(caseID, path)
+		}
 		// A ZIP archive (e.g. a KAPE triage package): opened read-only and
 		// processed through the same staging, integrity-hashing, and safe
 		// extraction path as an uploaded archive. The original file on disk
@@ -845,7 +849,11 @@ func (s *Service) DiscoverEvidenceFromPath(caseID, path string) (DiscoverResult,
 	}
 	s.audit(caseID, model.AuditEvidenceDiscovered, model.TargetCollection, collection.ID,
 		fmt.Sprintf("Evidence discovered from local path %q: %d file(s), %d supported", path, res.DiscoveredCount, res.SupportedCount))
-	res.RelatedCollections = s.discoverNestedMemoryImages(caseID, path)
+	related := s.discoverNestedMemoryImages(caseID, path)
+	if nestedContainers := s.discoverNestedForensicContainers(caseID, path); len(nestedContainers) > 0 {
+		related = append(related, nestedContainers...)
+	}
+	res.RelatedCollections = related
 	return res, nil
 }
 
@@ -949,6 +957,9 @@ func (s *Service) discoverStaged(caseID, stagingPath string, uploadSize int64, a
 	if sniffDiskImage(stagingPath) {
 		return s.discoverDiskImageUpload(caseID, stagingPath, &stagingClaimed, uploadSize, archiveHash, integrity, filename)
 	}
+	if sniffGzipDiskImage(stagingPath, filename) {
+		return s.discoverGzipDiskImageUpload(caseID, stagingPath, &stagingClaimed, uploadSize, archiveHash, integrity, filename)
+	}
 	if sniffMemoryImage(stagingPath, filename) {
 		return s.discoverMemoryImageUpload(caseID, stagingPath, &stagingClaimed, uploadSize, archiveHash, integrity, filename)
 	}
@@ -1002,6 +1013,9 @@ func (s *Service) discoverStaged(caseID, stagingPath string, uploadSize int64, a
 	succeeded = true
 	s.audit(caseID, model.AuditEvidenceDiscovered, model.TargetCollection, collectionID,
 		fmt.Sprintf("Evidence discovered from uploaded archive: %d file(s), %d supported", res.DiscoveredCount, res.SupportedCount))
+	if nestedContainers := s.discoverNestedForensicContainers(caseID, evidenceDir); len(nestedContainers) > 0 {
+		res.RelatedCollections = append(res.RelatedCollections, nestedContainers...)
+	}
 	return res, nil
 }
 

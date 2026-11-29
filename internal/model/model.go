@@ -671,6 +671,20 @@ const (
 	// ArtifactNotepadPP is Notepad++ editor state (session.xml, config.xml) and
 	// unsaved backup buffers under Notepad++\backup\.
 	ArtifactNotepadPP = "notepadpp_session"
+
+	// ArtifactEximLog is an Exim4 mail server log file (mainlog, rejectlog,
+	// paniclog, and uncompressed rotations) recording SMTP transactions,
+	// rejections, and mail queue activity.
+	ArtifactEximLog = "exim_log"
+
+	// ArtifactVelociraptor is a Velociraptor NDJSON collection result file
+	// (results/*.json) exported from client flows or hunts.
+	ArtifactVelociraptor = "velociraptor_collection"
+
+	// ArtifactLinuxKdump is a Linux kernel crash dump (makedumpfile flattened
+	// format or standard kdump disk_dump_header) parsed for bounded utsname,
+	// crash timestamp, and VMCOREINFO metadata.
+	ArtifactLinuxKdump = "linux_kdump"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,

@@ -318,6 +318,12 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.SourceReference, e.Extra["handler_id"], e.Extra["notification_type"], e.Extra["payload_text"])
 	case ArtifactNotepadPP:
 		parts = append(parts, e.SourceReference, e.Extra["entry_kind"], e.Extra["backup_path"], e.Extra["search_term"], e.Extra["content_sha256"])
+	case ArtifactEximLog:
+		parts = append(parts, e.SourceReference, e.NetworkSource, e.Extra["queue_id"], e.Extra["direction"], e.Extra["message"])
+	case ArtifactVelociraptor:
+		parts = append(parts, e.SourceReference, e.CommandLine, e.NetworkSource, e.Extra["velociraptor_artifact"], e.Extra["velociraptor_flow_id"], e.Extra["unit"], e.Extra["state"])
+	case ArtifactLinuxKdump:
+		parts = append(parts, e.Extra["os_release"], e.Extra["crashtime"], e.Extra["kernel_offset"])
 	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, unitSep)))
 	return hex.EncodeToString(sum[:])

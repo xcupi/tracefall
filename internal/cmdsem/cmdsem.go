@@ -80,6 +80,8 @@ var (
 	ipSource     = regexp.MustCompile(`(?:^|\s)(?:-s|--source)\s+(\S+)`)
 )
 
+const systemctlFlagsPattern = `(?:(?:--now|--force|--quiet|--system|--user|--runtime|--no-reload|-f|-q)\s+)*`
+
 var rules = []rule{
 	// ---- Windows firewall ----
 	{ci(`netsh(?:\.exe)?\s+(?:adv)?firewall\s+(?:firewall\s+)?add\s+rule\b(.*)`), Firewall, "rule_added", "T1562.004", Low,
@@ -100,7 +102,7 @@ var rules = []rule{
 	{ci(`(?:^|[\s;&|/])firewall-cmd\b.*--(?:add|remove)-(?:port|service|rich-rule|source)\b`), Firewall, "rule_added", "T1562.004", Low, static("firewalld rule changed")},
 	{ci(`(?:^|[\s;&|/])nft\s+(?:add|insert|delete)\s+rule\b`), Firewall, "rule_added", "T1562.004", Low, static("nftables rule changed")},
 	{ci(`(?:^|[\s;&|/])nft\s+flush\s+ruleset\b`), Firewall, "rules_flushed", "T1562.004", Medium, static("nftables ruleset flushed")},
-	{ci(`(?:^|[\s;&|/])systemctl\s+(?:stop|disable|mask)\s+(?:firewalld|ufw|iptables|netfilter-persistent)\b`), Firewall, "firewall_disabled", "T1562.004", Medium, static("firewall service stopped or disabled")},
+	{ci(`(?:^|[\s;&|/])systemctl\s+` + systemctlFlagsPattern + `(?:stop|disable|mask)\s+` + systemctlFlagsPattern + `(?:firewalld|ufw|iptables|netfilter-persistent)\b`), Firewall, "firewall_disabled", "T1562.004", Medium, static("firewall service stopped or disabled")},
 	{ci(`(?:^|[\s;&|/])service\s+(?:iptables|ip6tables|ufw|firewalld)\s+stop\b`), Firewall, "firewall_disabled", "T1562.004", Medium, static("firewall service stopped")},
 
 	// ---- persistence ----
@@ -117,7 +119,7 @@ var rules = []rule{
 	{ci(`\b__EventFilter\b|\bCommandLineEventConsumer\b|\bActiveScriptEventConsumer\b`), Persistence, "wmi_subscription", "T1546.003", High, static("WMI event subscription created")},
 	{ci(`(?:^|[\s;&|/])crontab\s+(?:-u\s+\S+\s+)?(?:-e\b|-\s*$|-\s|[^-\s]\S*)`), Persistence, "cron_installed", "T1053.003", Medium, static("Crontab edited or replaced")},
 	{ci(`>>?\s*\S*(?:/etc/cron\.\S+|/etc/crontab|/var/spool/cron\S*)`), Persistence, "cron_installed", "T1053.003", Medium, static("Text written into a cron location")},
-	{ci(`(?:^|[\s;&|/])systemctl\s+(?:--now\s+)?enable\s+(\S+)`), Persistence, "service_enabled", "T1543.002", Low,
+	{ci(`(?:^|[\s;&|/])systemctl\s+` + systemctlFlagsPattern + `enable\s+` + systemctlFlagsPattern + `([^\s-]\S*)`), Persistence, "service_enabled", "T1543.002", Low,
 		func(m []string) string { return "systemd unit enabled: " + m[1] }},
 	{ci(`(?:^|[\s;&|/])(?:update-rc\.d\s+\S+\s+(?:defaults|enable)|chkconfig\s+\S+\s+on)\b`), Persistence, "service_enabled", "T1543.002", Low, static("Service enabled at boot")},
 	{ci(`>>?\s*\S*(?:\.bashrc|\.bash_profile|\.profile|\.zshrc|/etc/profile\S*|/etc/bash\.bashrc)\b`), Persistence, "shell_profile_edit", "T1546.004", Medium, static("Text written into a shell start-up file")},

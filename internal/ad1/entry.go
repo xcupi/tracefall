@@ -124,11 +124,14 @@ func validateEntryName(name string) error {
 	return nil
 }
 
-// normalizeCustomContentRootVolume converts a top-level FTK Imager Custom
-// Content root volume folder name such as `C:\:NONAME [NTFS]` or `C:\` into a
-// single safe ASCII drive-letter directory component (`C`). Only strictly
-// matched volume root labels without any nested path separators or NUL bytes
-// are accepted; all other names containing path separators fail closed in
+// normalizeCustomContentRootVolume converts an FTK Imager Custom Content drive
+// volume folder name such as `C:\:NONAME [NTFS]`, `D:\:Volume [FAT32]`, or
+// `C:\` into a single safe ASCII drive-letter directory component (`C`, `D`).
+// FTK Imager Custom Content images may place these volume folders at depth 0 or
+// nested inside a top-level virtual container folder (e.g.
+// `Image/C:\:NONAME [NTFS]/Windows/...`). Only strictly matched drive-volume
+// tokens without traversal sequences (`..`), additional path separators, or NUL
+// bytes are accepted; all other names containing path separators fail closed in
 // validateEntryName.
 func normalizeCustomContentRootVolume(name string) (string, bool) {
 	if len(name) < 3 {
@@ -147,11 +150,32 @@ func normalizeCustomContentRootVolume(name string) (string, bool) {
 	}
 	// FTK Imager Custom Content appends ":<VolumeLabel> [<FS>]" (for example
 	// `C:\:NONAME [NTFS]`) after `C:\`. Reject any additional path separators,
-	// traversal tokens, or NUL bytes.
-	if rest[0] != ':' || strings.ContainsAny(rest, "/\\\x00") {
+	// traversal tokens, or NUL bytes, and require a recognized bracketed
+	// filesystem tag at the end.
+	if rest[0] != ':' || strings.ContainsAny(rest, "/\\\x00") || strings.Contains(rest, "..") {
+		return "", false
+	}
+	if !hasKnownVolumeFSTag(rest) {
 		return "", false
 	}
 	return strings.ToUpper(name[:1]), true
+}
+
+func hasKnownVolumeFSTag(rest string) bool {
+	if !strings.HasSuffix(rest, "]") {
+		return false
+	}
+	open := strings.LastIndexByte(rest, '[')
+	if open < 1 {
+		return false
+	}
+	tag := strings.ToUpper(strings.TrimSpace(rest[open+1 : len(rest)-1]))
+	switch tag {
+	case "NTFS", "FAT", "FAT12", "FAT16", "FAT32", "EXFAT",
+		"EXT2", "EXT3", "EXT4", "REFS", "XFS", "BTRFS", "APFS", "HFS", "HFS+", "UDF", "CDFS", "ISO9660":
+		return true
+	}
+	return false
 }
 
 type rawMeta struct {
@@ -321,7 +345,7 @@ func (c *Container) Walk(fn func(Entry) error) error {
 			if err != nil {
 				return err
 			}
-			if item.pathPrefix == "" && fe.entryType == EntryTypeDirectory {
+			if fe.entryType == EntryTypeDirectory {
 				if vol, ok := normalizeCustomContentRootVolume(fe.name); ok {
 					fe.name = vol
 				}

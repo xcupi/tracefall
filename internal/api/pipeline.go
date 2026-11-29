@@ -605,37 +605,39 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 				filesFailedByCat[k] += v
 			}
 		}
-		// A memory image found inside a local folder is its own collection; import
-		// it like the folder so an unattended run does not leave it unanalysed. The
-		// images are derived from the case, not from this attempt's discovery, so a
-		// resumed job finds them too. One image that fails to import is a warning on
-		// that image: it must not stop the analysis of the rest of the evidence.
-		if len(lpaths) > i && lpaths[i] != "" {
-			for _, rc := range svc.nestedMemoryCollections(job.CaseID, lpaths[i]) {
-				if st := cancelled(); st != nil {
-					return st
-				}
-				if err := svc.store.ReconcileCollectionImports(job.CaseID, rc.CollectionID); err != nil {
-					return fail(err)
-				}
-				rids, err := svc.EvidenceFileIDs(job.CaseID, rc.CollectionID, EvidenceFilter{})
-				if err != nil || len(rids) == 0 {
-					if err != nil {
-						slog.Warn("pipeline: nested memory image not listed", "job", job.ID, "path", rc.Path, "error", err)
-						res.FilesFailed++
-					}
-					continue
-				}
-				imp, err := svc.ImportEvidence(job.CaseID, rc.CollectionID, rids)
-				if err != nil {
-					slog.Warn("pipeline: nested memory image import failed", "job", job.ID, "path", rc.Path, "error", err)
-					res.FilesFailed++
-					continue
-				}
-				res.FilesImported += len(imp.Imported)
-				res.FilesSkipped += len(imp.Skipped)
-				res.FilesFailed += len(imp.ParseFailures)
+		// A memory image or forensic container (AD1, disk image, .img.gz) found
+		// inside a local folder or extracted ZIP archive is its own collection;
+		// import it alongside the parent collection so an unattended run does
+		// not leave it unanalysed. Derived from the case's committed collections,
+		// so a resumed job finds them too. One container that fails to import is
+		// a warning on that container: it must not stop the rest of the evidence.
+		for _, rc := range svc.nestedRelatedCollections(job.CaseID, colID) {
+			if st := cancelled(); st != nil {
+				return st
 			}
+			if st := svc.waitForMemoryScanCommit(job.ID, rc.CollectionID, cancelled); st != nil {
+				return st
+			}
+			if err := svc.store.ReconcileCollectionImports(job.CaseID, rc.CollectionID); err != nil {
+				return fail(err)
+			}
+			rids, err := svc.EvidenceFileIDs(job.CaseID, rc.CollectionID, EvidenceFilter{})
+			if err != nil || len(rids) == 0 {
+				if err != nil {
+					slog.Warn("pipeline: nested container not listed", "job", job.ID, "path", rc.Path, "error", err)
+					res.FilesFailed++
+				}
+				continue
+			}
+			imp, err := svc.ImportEvidence(job.CaseID, rc.CollectionID, rids)
+			if err != nil {
+				slog.Warn("pipeline: nested container import failed", "job", job.ID, "path", rc.Path, "error", err)
+				res.FilesFailed++
+				continue
+			}
+			res.FilesImported += len(imp.Imported)
+			res.FilesSkipped += len(imp.Skipped)
+			res.FilesFailed += len(imp.ParseFailures)
 		}
 	}
 	if len(filesFailedByCat) > 0 {

@@ -583,6 +583,95 @@ func TestWalk_CustomContentRootVolumeNameIsNormalized(t *testing.T) {
 	}
 }
 
+func TestWalk_CustomContentNestedVolumeNameIsNormalized(t *testing.T) {
+	dir := t.TempDir()
+	const placeholder = "VOLROOT_17_BYTES_"
+	const volRoot = `C:\:NONAME [NTFS]`
+	const payload = "sam-hive-bytes"
+	img, err := ad1gen.BuildVersion(3, "Custom Content Image([Multi])", []ad1gen.File{
+		{Path: "Image/" + placeholder + "/Windows/System32/config/SAM", Data: []byte(payload)},
+	}, 0)
+	if err != nil {
+		t.Fatalf("ad1gen.BuildVersion: %v", err)
+	}
+	patched := append([]byte(nil), img...)
+	idx := bytes.Index(patched, []byte(placeholder))
+	if idx < 0 {
+		t.Fatalf("test setup: placeholder %q not found in built image", placeholder)
+	}
+	copy(patched[idx:idx+len(placeholder)], volRoot)
+	p := writeTemp(t, dir, "custom_content_nested.ad1", patched)
+
+	c, err := ad1.Open([]string{p}, ad1.DefaultLimits)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+
+	var samEntry ad1.Entry
+	found := false
+	if err := c.Walk(func(e ad1.Entry) error {
+		if e.Path == "Image/C/Windows/System32/config/SAM" {
+			samEntry = e
+			found = true
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	if !found {
+		t.Fatal("expected normalized path Image/C/Windows/System32/config/SAM in Walk output")
+	}
+	var buf bytes.Buffer
+	if _, err := c.Extract(samEntry, &buf); err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	if buf.String() != payload {
+		t.Errorf("extracted payload = %q, want %q", buf.String(), payload)
+	}
+}
+
+func TestWalk_CustomContentVolumeRejectsTraversalAndNonVolumeNames(t *testing.T) {
+	for _, bad := range []struct {
+		name string
+		raw  string
+	}{
+		{"traversal_in_label", `C:\:.. [NTFS]    `},
+		{"extra_slash", `C:\:a/b [NTFS]   `},
+		{"unknown_suffix", `C:\:evil_folder  `},
+		{"nul_in_label", "C:\\:a\x00 [NTFS]    "},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			dir := t.TempDir()
+			placeholder := strings.Repeat("X", len(bad.raw))
+			img, err := ad1gen.BuildVersion(3, "Custom Content Image([Multi])", []ad1gen.File{
+				{Path: "Image/" + placeholder + "/file.txt", Data: []byte("x")},
+			}, 0)
+			if err != nil {
+				t.Fatalf("ad1gen.BuildVersion: %v", err)
+			}
+			patched := append([]byte(nil), img...)
+			idx := bytes.Index(patched, []byte(placeholder))
+			if idx < 0 {
+				t.Fatalf("placeholder not found")
+			}
+			copy(patched[idx:idx+len(placeholder)], bad.raw)
+			p := writeTemp(t, dir, bad.name+".ad1", patched)
+
+			c, err := ad1.Open([]string{p}, ad1.DefaultLimits)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer c.Close()
+
+			err = c.Walk(func(e ad1.Entry) error { return nil })
+			if !errors.Is(err, ad1.ErrCorrupt) {
+				t.Fatalf("Walk(%q): got %v, want ad1.ErrCorrupt", bad.raw, err)
+			}
+		})
+	}
+}
+
 func TestOpen_NoSegmentsIsRejected(t *testing.T) {
 	_, err := ad1.Open(nil, ad1.DefaultLimits)
 	if err == nil {

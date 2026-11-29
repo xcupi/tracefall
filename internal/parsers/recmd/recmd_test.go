@@ -1,11 +1,16 @@
 package recmd
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"tracefall/internal/model"
+	"tracefall/internal/parsers"
 )
 
 func TestDetect(t *testing.T) {
@@ -117,5 +122,86 @@ func TestUserFromHivePath(t *testing.T) {
 		if got := userFromHivePath(in); got != want {
 			t.Errorf("userFromHivePath(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestParse_RegistryASEPsPrecisionAndScale(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("HivePath,HiveType,Description,Category,KeyPath,ValueName,ValueType,ValueData,LastWriteTimestamp\n")
+
+	// Genuine persistence/ASEP entries that MUST all be preserved.
+	genuineRows := []string{
+		`C:\Users\alice\NTUSER.DAT,NTUSER,Run keys,Autoruns,Software\Microsoft\Windows\CurrentVersion\Run,Updater,RegSz,C:\Users\Public\upd.exe,2026-01-15T09:00:00Z`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,RunOnce,Autoruns,Microsoft\Windows\CurrentVersion\RunOnce,Stage2,RegSz,C:\Temp\stage2.exe,2026-01-15T09:01:00Z`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,Policies Run,Autoruns,Microsoft\Windows\CurrentVersion\Policies\Explorer\Run,PolPersist,RegSz,C:\Temp\pol.exe,2026-01-15T09:02:00Z`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,Winlogon,Autoruns,Microsoft\Windows NT\CurrentVersion\Winlogon,Userinit,RegSz,"C:\Windows\system32\userinit.exe,C:\Temp\evil.exe",2026-01-15T09:03:00Z`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,IFEO,Autoruns,Microsoft\Windows NT\CurrentVersion\Image File Execution Options\utilman.exe,Debugger,RegSz,cmd.exe,2026-01-15T09:04:00Z`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,AppInit,Autoruns,Microsoft\Windows NT\CurrentVersion\Windows,AppInit_DLLs,RegSz,C:\Temp\inject.dll,2026-01-15T09:05:00Z`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,Active Setup,Autoruns,Microsoft\Active Setup\Installed Components\{1111},StubPath,RegSz,C:\Temp\stub.exe,2026-01-15T09:06:00Z`,
+		`C:\Windows\System32\config\SYSTEM,SYSTEM,Services,Autoruns,ControlSet001\Services\EvilSvc,ImagePath,RegExpandSz,C:\Temp\svc.exe,2026-01-15T09:07:00Z`,
+		`C:\Windows\System32\config\SYSTEM,SYSTEM,Services,Autoruns,ControlSet001\Services\EvilSvc\Parameters,ServiceDll,RegExpandSz,C:\Temp\svc.dll,2026-01-15T09:07:30Z`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,Shell Open,Autoruns,Classes\exefile\shell\open\command,(default),RegSz,"""%1"" %*",2026-01-15T09:08:00Z`,
+		`C:\Users\alice\NTUSER.DAT,NTUSER,Cmd AutoRun,Autoruns,Software\Microsoft\Command Processor,AutoRun,RegSz,C:\Temp\auto.bat,2026-01-15T09:09:00Z`,
+		`C:\Windows\System32\config\SYSTEM,SYSTEM,Session Manager,Autoruns,ControlSet001\Control\Session Manager,BootExecute,RegMultiSz,autocheck autochk *,2026-01-15T09:10:00Z`,
+		`C:\Windows\System32\config\SYSTEM,SYSTEM,KnownDLLs,Autoruns,ControlSet001\Control\Session Manager\KnownDLLs,evil,RegSz,evil.dll,2026-01-15T09:11:00Z`,
+		`C:\Windows\System32\config\SYSTEM,SYSTEM,LSA,Autoruns,ControlSet001\Control\Lsa,Security Packages,RegMultiSz,kerberos evilssp,2026-01-15T09:12:00Z`,
+		`C:\Windows\System32\config\SYSTEM,SYSTEM,SecurityProviders,Autoruns,ControlSet001\Control\SecurityProviders,SecurityProviders,RegSz,"credssp.dll, evil.dll",2026-01-15T09:13:00Z`,
+		`C:\Windows\System32\config\SYSTEM,SYSTEM,Print Monitors,Autoruns,ControlSet001\Control\Print\Monitors\EvilMon,Driver,RegSz,evilmon.dll,2026-01-15T09:14:00Z`,
+		`C:\Windows\System32\config\SYSTEM,SYSTEM,Terminal Server,Autoruns,ControlSet001\Control\Terminal Server,fDenyTSConnections,RegDword,0,2026-01-15T09:15:00Z`,
+		`C:\Users\alice\NTUSER.DAT,NTUSER,User Shell Folders,Autoruns,Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders,Startup,RegExpandSz,C:\Temp\Startup,2026-01-15T09:16:00Z`,
+		`C:\Users\alice\NTUSER.DAT,NTUSER,StartupApproved,Autoruns,Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run,Updater,RegBinary,0200000000000000,2026-01-15T09:17:00Z`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,UAC,Autoruns,Microsoft\Windows\CurrentVersion\Policies\System,EnableLUA,RegDword,0,2026-01-15T09:18:00Z`,
+	}
+	for _, row := range genuineRows {
+		b.WriteString(row)
+		b.WriteByte('\n')
+	}
+
+	// Generate 40,000 noisy COM/CLSID/Classes/Uninstall/Installer/MUI/TypeLib/Policy/Service-tag rows.
+	noiseTemplates := []string{
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,COM,Classes,Classes\CLSID\{00000000-0000-0000-0000-%012d}\InprocServer32,(default),RegSz,C:\Windows\System32\combase.dll,2026-01-10T00:00:00Z`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,TypeLib,Classes,Classes\TypeLib\{11111111-0000-0000-0000-%012d}\1.0,Flags,RegSz,0,2026-01-10T00:00:00Z`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,Uninstall,Inventory,Microsoft\Windows\CurrentVersion\Uninstall\App%d,DisplayName,RegSz,SomeApp,2026-01-10T00:00:00Z`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,Installer,Inventory,Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Components\%08d,Prod,RegSz,C:\Program Files\App\a.dll,2026-01-10T00:00:00Z`,
+		`C:\Users\alice\UsrClass.dat,USRCLASS,MUI,Inventory,Local Settings\Software\Microsoft\Windows\Shell\MuiCache,C:\App%d.exe.FriendlyAppName,RegSz,App,2026-01-10T00:00:00Z`,
+		`C:\Windows\System32\config\SOFTWARE,SOFTWARE,Policy,Policies,Policies\Microsoft\Windows\DataCollection\Item%d,AllowTelemetry,RegDword,1,2026-01-10T00:00:00Z`,
+		`C:\Windows\System32\config\SYSTEM,SYSTEM,Services,Autoruns,ControlSet001\Services\Svc%d,ErrorControl,RegDword,1,2026-01-10T00:00:00Z`,
+	}
+	for i := 0; i < 40_000; i++ {
+		fmt.Fprintf(&b, noiseTemplates[i%len(noiseTemplates)], i)
+		b.WriteByte('\n')
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "20240923143852_RECmd_Batch_RegistryASEPs_Output.csv")
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	var streamed int
+	batches := 0
+	cov, err := New().ParseStream(context.Background(), path, parsers.ParseContext{
+		EvidencePath: "RECmd/20240923143852_RECmd_Batch_RegistryASEPs_Output.csv",
+	}, func(batch parsers.ParseResult) error {
+		batches++
+		streamed += len(batch.Events)
+		return nil
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ParseStream: %v", err)
+	}
+	if streamed != len(genuineRows) {
+		t.Fatalf("emitted %d events, want exactly %d genuine ASEP events (noise rows must be filtered)", streamed, len(genuineRows))
+	}
+	if batches < 1 {
+		t.Fatalf("expected at least 1 emitted batch, got %d", batches)
+	}
+	if cov == nil || cov.RecordsRead != len(genuineRows)+40_000 || cov.Mapped != len(genuineRows) {
+		t.Fatalf("unexpected coverage: %+v", cov)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("ParseStream of 40,020-row ASEP CSV took %v, want < 2s", elapsed)
 	}
 }

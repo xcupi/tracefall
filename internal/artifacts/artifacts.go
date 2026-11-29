@@ -576,6 +576,21 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Preserves open editor tabs, recent file history, search history, and unsaved backup buffer contents (often capturing scripts, credentials, or notes never saved to disk).",
 		note: "session.xml and config.xml reflect editor state at last save; backup files capture unsaved buffer snapshots with local wall-clock backup timestamps encoded in the filename.",
 	},
+	model.ArtifactEximLog: {
+		label: "Exim4 mail log", family: FamilyLog, priority: PriorityHigh,
+		why:  "Records SMTP arrivals, deliveries, bounces, rejections, remote client IPs, and expansion payloads (such as CVE-2019-10149 command injection attempts).",
+		note: "Parses uncompressed Exim4 mainlog, rejectlog, and paniclog files (including plain rotations).",
+	},
+	model.ArtifactVelociraptor: {
+		label: "Velociraptor collection (NDJSON)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Structured endpoint triage results exported from Velociraptor hunts and flows (running processes, network sockets, services, Docker metadata, and shell history).",
+		note: "Snapshot records reflect host state at collection time; process and socket rows are attributed to the collected Fqdn/ClientId.",
+	},
+	model.ArtifactLinuxKdump: {
+		label: "Linux kernel crash dump (kdump)", family: FamilyMemory, priority: PriorityMedium,
+		why:  "Preserves Linux kernel utsname, panic timestamp, CPU count, and VMCOREINFO metadata (OSRELEASE, KERNELOFFSET, CRASHTIME) from kernel crash dumps.",
+		note: "Bounded metadata reader: inspects only the flattened makedumpfile header / disk_dump_header and VMCOREINFO block without loading full physical memory pages.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",
