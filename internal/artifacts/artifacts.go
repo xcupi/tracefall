@@ -416,6 +416,11 @@ var supportedTypeInfo = map[string]typeInfo{
 		label: "Scheduled Task XML", family: FamilyScheduledTask, priority: PriorityHigh,
 		why: "A scheduled task names a program, a trigger and an account: persistence with an execution schedule attached.",
 	},
+	model.ArtifactTaskCache: {
+		label: "Windows TaskCache (Registry)", family: FamilyScheduledTask, priority: PriorityHigh,
+		why:  "Records scheduled task definitions, GUIDs, binary Actions blobs, and DynamicInfo run timestamps in the SOFTWARE hive, surviving deletion of XML files under System32\\Tasks.",
+		note: "Registry configuration and scheduler state snapshot. DynamicInfo records the most recent run and last successful run timestamps maintained by Task Scheduler, not a complete execution history or process-creation record.",
+	},
 	model.ArtifactPrefetch: {
 		label: "Prefetch", family: FamilyPrefetch, priority: PriorityHigh,
 		why: "Proves a program ran, when, and how often, including programs since deleted.",

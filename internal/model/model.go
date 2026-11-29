@@ -586,6 +586,15 @@ const (
 	ArtifactBrowserDownload = "browser_download"
 
 	ArtifactScheduledTask = "scheduled_task" // raw Task Scheduler XML
+	// ArtifactTaskCache is a Windows Task Scheduler TaskCache registry entry
+	// read from the SOFTWARE hive under
+	// Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache.
+	//
+	// Separate from ArtifactScheduledTask (XML files under System32\Tasks)
+	// and ArtifactRegistryHive: TaskCache holds cached GUIDs, binary Actions
+	// blobs, and DynamicInfo run-state snapshots that survive deletion of
+	// the task XML file on disk.
+	ArtifactTaskCache = "task_cache"
 
 	// ArtifactFileZillaServer is a server entry from a FileZilla
 	// connection file -- recentservers.xml or the Site Manager's
@@ -1056,6 +1065,12 @@ const (
 	// EventCaptureSummary describes a packet capture as a whole: its span,
 	// packet counts, what could not be decoded and which limits were reached.
 	EventCaptureSummary = "capture_summary"
+	// EventTaskCacheEntry is one scheduled task record recovered from the
+	// SOFTWARE hive's Schedule\TaskCache\Tree and Tasks\<GUID> keys. It
+	// captures cached task configuration, binary Actions (including recovered
+	// ExecAction command lines when on-disk XML is deleted), and DynamicInfo
+	// last-run state — not a full execution history or process-creation record.
+	EventTaskCacheEntry = "task_cache_entry"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

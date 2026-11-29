@@ -62,7 +62,7 @@ func (Parser) EventArtifactTypes() []string {
 		model.ArtifactUserAssist, model.ArtifactShellBags,
 		model.ArtifactAmcache, model.ArtifactShimcache, model.ArtifactRecentDocs, model.ArtifactRunMRU,
 		model.ArtifactTypedPaths, model.ArtifactOpenSaveMRU, model.ArtifactMUICache,
-		model.ArtifactSAM, model.ArtifactSQLInstance,
+		model.ArtifactSAM, model.ArtifactSQLInstance, model.ArtifactTaskCache,
 	}
 }
 
@@ -162,6 +162,10 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		}
 		out.Events = append(out.Events, sqlEv...)
 		out.Raw = append(out.Raw, sqlRaw...)
+		tc := p.taskCacheEvents(h, host)
+		out.Events = append(out.Events, tc.Events...)
+		out.Raw = append(out.Raw, tc.Raw...)
+		tc.annotate(&out)
 		if ev, raw, ok := softwareIdentityEvent(h, hiveType); ok {
 			out.Events = append(out.Events, ev)
 			out.Raw = append(out.Raw, raw)

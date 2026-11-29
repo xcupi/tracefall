@@ -882,6 +882,7 @@ const ARTIFACT_TYPE_LABELS = {
   registry_run_key: "Registry (RECmd export)",
   registry_hive: "Windows Registry Hive",
   scheduled_task: "Scheduled Task XML",
+  task_cache: "Windows TaskCache (Registry)",
   powershell_history: "PowerShell console history",
   bash_history: "Bash history",
   wtmp: "Login records (wtmp)",
@@ -1043,6 +1044,7 @@ const EVENT_CATEGORIES = {
   prefetch_execution: "execution",
   registry_run_key_set: "persistence",
   scheduled_task_created: "persistence",
+  task_cache_entry: "persistence",
   network_connection: "network",
   // An RDP client record is a connection attempt or a disconnect observed
   // BY THE CLIENT -- network activity, never authentication or connectivity

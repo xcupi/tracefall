@@ -115,6 +115,12 @@ func (e Event) ComputeDedupHash() string {
 			parts = append(parts, e.Extra["timestamp_original"])
 		}
 	}
+	// TaskCache registry entries can share timestamps (or be undated) and
+	// identical actions across distinct tasks. The cached GUID and namespace
+	// path identify the task object across recollections.
+	if e.ArtifactType == ArtifactTaskCache || e.EventType == EventTaskCacheEntry {
+		parts = append(parts, e.Extra["task_guid"], e.Extra["task_path"])
+	}
 	// SQL text records can tie on timestamps, including explicit instants.
 	// Keep per-file ordinal and recorded source/message identity for SQL only.
 	if e.ArtifactType == ArtifactMSSQLLog || e.ArtifactType == ArtifactSQLAgentLog {
