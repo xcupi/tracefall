@@ -15,6 +15,7 @@ import (
 
 	"tracefall/internal/ad1"
 	"tracefall/internal/archive"
+	"tracefall/internal/egress"
 	"tracefall/internal/memory"
 	"tracefall/internal/model"
 	"tracefall/internal/store"
@@ -243,6 +244,10 @@ func NewRouterWithAuth(svc *Service, logger *slog.Logger, maxUploadBytes int64, 
 	mux.HandleFunc("GET /api/cases/{id}/export", h.exportCase)
 	mux.HandleFunc("GET /api/cases/{id}/export/timeline.csv", h.exportTimelineCSV)
 	mux.HandleFunc("GET /api/cases/{id}/export/findings.csv", h.exportFindingsCSV)
+	mux.HandleFunc("GET /api/cases/{id}/iocs", h.caseIOCs)
+	mux.HandleFunc("GET /api/cases/{id}/export/iocs.csv", h.exportIOCsCSV)
+	mux.HandleFunc("GET /api/cases/{id}/export/iocs.stix.json", h.exportIOCsSTIX)
+	mux.HandleFunc("GET /api/cases/{id}/export/iocs.txt", h.exportIOCsTXT)
 	// The forensic report: a self-contained HTML document, a hashed
 	// bundle (report + manifest + CSV attachments), and an optional PDF.
 	mux.HandleFunc("GET /api/cases/{id}/report.html", h.reportHTML)
@@ -301,15 +306,22 @@ func (h *handlers) healthz(w http.ResponseWriter, r *http.Request) {
 
 func (h *handlers) createCase(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
+		Name                 string `json:"name"`
+		Description          string `json:"description"`
+		AllowPseudonymizedAI bool   `json:"allow_pseudonymized_ai"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	c, err := h.as(r).CreateCase(req.Name, req.Description)
+	svc := h.as(r)
+	c, err := svc.CreateCase(req.Name, req.Description)
 	if h.fail(w, err) {
 		return
+	}
+	if req.AllowPseudonymizedAI {
+		if _, err := svc.SetEgressLevel(c.ID, string(egress.Pseudonymized)); h.fail(w, err) {
+			return
+		}
 	}
 	writeJSON(w, http.StatusCreated, c)
 }
@@ -514,7 +526,11 @@ func (h *handlers) discoverEvidenceUpload(w http.ResponseWriter, r *http.Request
 			}
 		}
 		analyze := true
-		params := IngestJobParams{Analyze: &analyze, IncludeAI: parseOptionalBoolParam(r.URL.Query().Get("include_ai"))}
+		params := IngestJobParams{
+			Analyze:              &analyze,
+			IncludeAI:            parseOptionalBoolParam(r.URL.Query().Get("include_ai")),
+			AllowPseudonymizedAI: autoAnalyzeParam(r.URL.Query().Get("allow_pseudonymized_ai")),
+		}
 		if len(uploadIDs) == 1 {
 			params.UploadID = uploadIDs[0]
 		} else {

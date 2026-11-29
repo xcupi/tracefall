@@ -310,10 +310,22 @@ type AuditEntry struct {
 	Summary string
 }
 
+// IOCRow is one deduplicated indicator of compromise summarized in the report.
+// Values are always defanged so the HTML report remains completely inert.
+type IOCRow struct {
+	Type     string
+	Defanged string
+	Severity string
+	Count    int
+	Findings string
+}
+
 // Data is everything a report contains.
 type Data struct {
 	Meta           Meta
 	Summary        Summary
+	IOCs           []IOCRow
+	IOCsOmitted    int
 	Analysis       Analysis
 	Evidence       []Evidence
 	Investigations []Investigation

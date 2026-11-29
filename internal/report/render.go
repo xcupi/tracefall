@@ -191,6 +191,17 @@ const reportHTML = `{{define "observation"}}
 {{else}}
 <p>No investigations were produced. This is an observation about the analyzed evidence, not a statement that nothing occurred; see section 8 for what was not analyzed.</p>
 {{end}}
+{{if .IOCs}}
+<h4>Indicators of compromise (defanged summary)</h4>
+<p class="small muted">Extracted deterministically from findings and cited events. Values are defanged; full exports (CSV, STIX 2.1, plain text) are available from the case Export menu.</p>
+<table>
+  <tr><th>Type</th><th>Indicator (defanged)</th><th>Max severity</th><th class="num">Sightings</th><th>Citing findings</th></tr>
+  {{range .IOCs}}
+  <tr><td class="mono nowrap">{{.Type}}</td><td class="mono wrap">{{.Defanged}}</td><td><span class="badge {{sev .Severity}}">{{.Severity}}</span></td><td class="num">{{.Count}}</td><td class="small wrap">{{.Findings}}</td></tr>
+  {{end}}
+</table>
+{{if .IOCsOmitted}}<p class="small muted">and {{.IOCsOmitted}} more indicator(s) not shown here; export the complete list (CSV, STIX 2.1, or TXT) from the case Export menu.</p>{{end}}
+{{end}}
 
 <h2>2. Evidence inventory</h2>
 <p class="small muted">Digests are those recorded when the evidence was ingested. "Integrity" is the outcome of the most recent re-verification.</p>
