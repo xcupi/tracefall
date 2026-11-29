@@ -735,3 +735,22 @@ assert.ok(skippedHtml.includes("AI skipped (egress policy)"), "skipped_egress ba
 		}
 	}
 }
+
+func TestIOC_StripsURLUserinfoCredentials(t *testing.T) {
+	var got []string
+	extractURLValue("https://admin:SuperSecret42@downloads.example.test/stage.ps1", func(iocType, val string) {
+		if iocType == IOCTypeURL {
+			got = append(got, val)
+		}
+	})
+	if len(got) != 1 || got[0] != "https://downloads.example.test/stage.ps1" {
+		t.Fatalf("extractURLValue kept userinfo: %v", got)
+	}
+	def := defangURL("https://admin:SuperSecret42@downloads.example.test/stage.ps1")
+	if strings.Contains(def, "SuperSecret42") || strings.Contains(def, "admin@") {
+		t.Fatalf("defangURL leaked userinfo: %q", def)
+	}
+	if def != "hxxps://downloads[.]example[.]test/stage.ps1" {
+		t.Fatalf("defangURL = %q, want clean defanged URL without userinfo", def)
+	}
+}

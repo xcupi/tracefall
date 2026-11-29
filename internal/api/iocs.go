@@ -812,6 +812,7 @@ func extractURLValue(raw string, add func(iocType, val string)) {
 		add(IOCTypeDomain, d)
 	}
 	u.Scheme = scheme
+	u.User = nil
 	u.Host = strings.ToLower(u.Host)
 	add(IOCTypeURL, u.String())
 }
@@ -1056,9 +1057,7 @@ func defangURL(raw string) string {
 	if port != "" {
 		authority += ":" + port
 	}
-	if u.User != nil {
-		authority = u.User.String() + "@" + authority
-	}
+	// Never emit URL userinfo credentials in defanged IOCs or reports.
 	rest := u.EscapedPath()
 	if u.RawQuery != "" {
 		rest += "?" + defangInlineSchemes(u.RawQuery)
