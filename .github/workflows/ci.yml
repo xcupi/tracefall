@@ -28,8 +28,10 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install bubblewrap
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Install bubblewrap and enable unprivileged user namespaces on Ubuntu 24.04
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Check formatting (gofmt)
         run: |
