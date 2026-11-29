@@ -662,7 +662,9 @@ tr:hover td { background: rgba(var(--w),0.02); }
   text-decoration: none;
 }
 .investigation-row:hover { border-color: var(--accent); }
-.inv-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.investigation-row > .row.between { align-items: flex-start; flex-wrap: nowrap; gap: 12px; }
+.investigation-row > .row.between > .mono { flex: 0 0 auto; white-space: nowrap; }
+.inv-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; flex: 1 1 auto; }
 .inv-row-head > * { max-width: 100%; overflow-wrap: anywhere; }
 
 /* Phase 6: analyst workflow. .analyst-assessment is deliberately a
@@ -1025,6 +1027,15 @@ tr:hover td { background: rgba(var(--w),0.02); }
   border-radius: 8px;
   margin-top: 10px;
   background: var(--bg-panel-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.collection-card > *,
+.collection-card .muted,
+.collection-card .mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .collection-badge { text-transform: none; letter-spacing: normal; }
 
@@ -3103,6 +3114,9 @@ details > summary { cursor: pointer; }
 .upload-options .optin-checkbox {
   margin-top: 0;
 }
+.new-case-panel .optin-checkbox {
+  margin-bottom: 10px;
+}
 .optin-checkbox input[type="checkbox"] {
   margin-top: 2px;
   flex: 0 0 auto;
@@ -3208,6 +3222,11 @@ details > summary { cursor: pointer; }
 }
 :root[data-theme="light"] .dropdown-divider {
   background: rgba(15,18,26,0.12);
+}
+:root[data-theme="light"] .badge.medium,
+:root[data-theme="light"] .badge.priority-medium {
+  background: rgba(217,155,0,0.12);
+  border-color: rgba(180,128,0,0.35);
 }
 :root[data-theme="light"] .user-bar a[href="#/settings/integrations"] {
   background: #ffffff;
