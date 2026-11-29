@@ -99,7 +99,7 @@ func TestTaskContextHTTPRestartSynthetic(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := NewService(db, casefiles.NewStore(filepath.Join(root, "data")))
-	if err := svc.ConfigureLLMStorage(filepath.Join(root, "data"), "", "", "", ""); err != nil {
+	if err := svc.ConfigureLLMStorage(filepath.Join(root, "data"), "", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(routerFor(svc))
@@ -283,7 +283,7 @@ func TestTaskContextHTTPRestartSynthetic(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc = NewService(db, casefiles.NewStore(filepath.Join(root, "data")))
-	if err := svc.ConfigureLLMStorage(filepath.Join(root, "data"), "", "", "", ""); err != nil {
+	if err := svc.ConfigureLLMStorage(filepath.Join(root, "data"), "", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	server = httptest.NewServer(routerFor(svc))

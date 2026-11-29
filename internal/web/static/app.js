@@ -3848,6 +3848,29 @@ function renderVTIntegrationForm(st) {
   </section>`;
 }
 
+function defaultReasoningEffortForModel(model) {
+  let m = String(model || "").trim().toLowerCase();
+  if (!m) return "";
+  const slash = m.lastIndexOf("/");
+  if (slash >= 0) m = m.slice(slash + 1);
+  if (m === "deepseek-4.1-flash") return "max";
+  if (m === "gpt-6.1-terra") return "high";
+  if (
+    m === "claude-sonnet-5.5" ||
+    m === "claude-opus-5.5" ||
+    m === "gemini-4-hydrogen" ||
+    m === "gemini-4-neon" ||
+    m === "gpt-6.2-sol" ||
+    m === "deepseek-reasoner" ||
+    m === "o1" || m.startsWith("o1-") ||
+    m === "o3" || m.startsWith("o3-") ||
+    m === "o4-mini" || m.startsWith("o4-mini-")
+  ) {
+    return "medium";
+  }
+  return "";
+}
+
 function renderLLMIntegrationForm(st) {
   const managed = st.source === "environment";
   const destNote = st.configured && st.destination
@@ -3865,12 +3888,32 @@ function renderLLMIntegrationForm(st) {
   const matched = presets.find((p) => p.base_url && p.base_url === normBase);
   const selectedPreset = matched ? matched.id : "custom";
   const modelPlaceholder = matched ? matched.model_placeholder : presets[0].model_placeholder;
+  const rawEffort = String(st.reasoning_effort || "").trim().toLowerCase();
+  const effortVal = ["auto", "low", "medium", "high", "max", "none"].includes(rawEffort)
+    ? rawEffort
+    : (rawEffort === "off" ? "none" : "auto");
+  const modelDefault = typeof defaultReasoningEffortForModel === "function"
+    ? defaultReasoningEffortForModel(st.model || "")
+    : (effortVal === "auto" ? String(st.effective_reasoning_effort || "") : "");
+  const effortHint = effortVal === "auto"
+    ? (modelDefault ? `Model default: ${modelDefault}` : "Model default: standard (omitted)")
+    : effortVal === "none"
+      ? "Disabled (omitted from requests)"
+      : `Override: ${effortVal}`;
+  const effortOptions = [
+    { value: "auto", label: "Auto (model default)" },
+    { value: "low", label: "Low" },
+    { value: "medium", label: "Medium" },
+    { value: "high", label: "High" },
+    { value: "max", label: "Max" },
+    { value: "none", label: "Off" },
+  ];
   return `<section class="panel integration-settings" aria-labelledby="llm-integration-title">
     <h2 id="llm-integration-title">LLM API Integration</h2>
     <p id="llm-state" role="status"><strong>${st.configured ? "Configured" : "Not configured"}</strong> · ${managed ? "Managed by server environment" : st.configured ? "Saved on this server" : "No API key saved"}${destNote}</p>
     <p class="small muted">API-key-only OpenAI-compatible provider (OpenAI, DeepSeek, Gemini OpenAI-compatible endpoint, OpenRouter, or local Ollama/llama.cpp). Used strictly for optional report narrative and supplementary forensic analysis when it adds insight beyond deterministic findings.</p>
     <p class="small" id="llm-privacy-note"><strong>Mandatory pseudonymization:</strong> All case data (hostnames, usernames, domains, emails, IPs, SIDs, hashes, and paths) is pseudonymized before sending and secrets are removed. Each external case request still requires case egress level <code>pseudonymized</code> and explicit analyst acknowledgement.</p>
-    ${managed ? `<p class="external-notice">Active LLM settings are managed by server environment variables (<code>TRACEFALL_LLM_API_KEY</code>, <code>TRACEFALL_LLM_MODEL</code>, <code>TRACEFALL_LLM_BASE_URL</code>, <code>TRACEFALL_LLM_PROVIDER</code>). Change or remove them in the server environment and restart to edit here.</p>` : ""}
+    ${managed ? `<p class="external-notice">Active LLM settings are managed by server environment variables (<code>TRACEFALL_LLM_API_KEY</code>, <code>TRACEFALL_LLM_MODEL</code>, <code>TRACEFALL_LLM_BASE_URL</code>, <code>TRACEFALL_LLM_PROVIDER</code>, <code>TRACEFALL_LLM_REASONING_EFFORT</code>). Change or remove them in the server environment and restart to edit here.</p>` : ""}
     <form id="llm-settings-form" autocomplete="off">
       <div class="row">
         <div style="flex:1;min-width:220px">
@@ -3880,17 +3923,28 @@ function renderLLMIntegrationForm(st) {
           </select>
         </div>
       </div>
-      <div class="row">
-        <div style="flex:1;min-width:220px">
+      <div class="row" style="align-items:flex-start;margin-top:8px">
+        <div style="flex:1 1 220px;min-width:200px">
           <label for="llm-base-url">Base URL</label>
           <input type="url" id="llm-base-url" spellcheck="false" autocapitalize="off" placeholder="https://api.deepseek.com" value="${esc(st.base_url || "")}" ${st.editable ? "" : "disabled"} />
         </div>
-        <div style="flex:1;min-width:180px">
+        <div style="flex:1.2 1 240px;min-width:220px">
           <label for="llm-model">Model</label>
-          <input type="text" id="llm-model" spellcheck="false" autocapitalize="off" placeholder="${esc(modelPlaceholder)}" value="${esc(st.model || "")}" required ${st.editable ? "" : "disabled"} />
+          <div class="row" style="gap:8px;align-items:center">
+            <input type="text" id="llm-model" style="flex:1 1 140px;min-width:0;width:auto" spellcheck="false" autocapitalize="off" placeholder="${esc(modelPlaceholder)}" value="${esc(st.model || "")}" required ${st.editable ? "" : "disabled"} />
+            <button id="llm-load-models" type="button" class="secondary" ${st.configured ? "" : "disabled"}>Load models</button>
+          </div>
+          <select id="llm-model-select" hidden style="margin-top:6px;width:100%" aria-label="Available models from endpoint" ${st.editable ? "" : "disabled"}></select>
+        </div>
+        <div style="flex:0 1 190px;min-width:160px">
+          <label for="llm-reasoning-effort">Reasoning effort</label>
+          <select id="llm-reasoning-effort" style="width:100%" ${st.editable ? "" : "disabled"}>
+            ${effortOptions.map((o) => `<option value="${esc(o.value)}"${o.value === effortVal ? " selected" : ""}>${esc(o.label)}</option>`).join("")}
+          </select>
+          <span id="llm-effort-hint" class="small muted" style="display:block;margin-top:4px">${esc(effortHint)}</span>
         </div>
       </div>
-      <label for="llm-api-key">${st.configured && !managed ? "API key (leave blank to keep saved key)" : "API key"}</label>
+      <label for="llm-api-key" style="margin-top:8px">${st.configured && !managed ? "API key (leave blank to keep saved key)" : "API key"}</label>
       <div class="row integration-key-row">
         <input type="password" id="llm-api-key" autocomplete="new-password" spellcheck="false" autocapitalize="off" placeholder="${st.configured && !managed ? "Leave blank to keep saved API key" : "Paste your provider API key"}" ${st.configured && !managed ? "" : "required"} ${st.editable ? "" : "disabled"} aria-describedby="llm-key-storage" />
         <button class="btn-primary" id="llm-save" type="submit" ${st.editable ? "" : "disabled"}>Save</button>
@@ -3943,6 +3997,10 @@ async function renderLLMIntegration(root) {
       const presetSelect = content.querySelector("#llm-provider-preset");
       const baseInput = content.querySelector("#llm-base-url");
       const modelInput = content.querySelector("#llm-model");
+      const loadModelsBtn = content.querySelector("#llm-load-models");
+      const modelSelect = content.querySelector("#llm-model-select");
+      const effortSelect = content.querySelector("#llm-reasoning-effort");
+      const effortHint = content.querySelector("#llm-effort-hint");
       const keyInput = content.querySelector("#llm-api-key");
       const save = content.querySelector("#llm-save");
       const remove = content.querySelector("#llm-remove");
@@ -3950,10 +4008,27 @@ async function renderLLMIntegration(root) {
       const test = content.querySelector("#llm-test");
       const msg = content.querySelector("#llm-settings-msg");
       let busy = false;
+      const updateEffortHint = () => {
+        if (!effortHint || !effortSelect) return;
+        const val = effortSelect.value || "auto";
+        if (val === "auto") {
+          const def = defaultReasoningEffortForModel(modelInput.value);
+          effortHint.textContent = def ? `Model default: ${def}` : "Model default: standard (omitted)";
+        } else if (val === "none") {
+          effortHint.textContent = "Disabled (omitted from requests)";
+        } else {
+          effortHint.textContent = `Override: ${val}`;
+        }
+      };
       const sync = () => {
         if (presetSelect) presetSelect.disabled = busy || !st.editable;
         baseInput.disabled = busy || !st.editable;
         modelInput.disabled = busy || !st.editable;
+        if (modelSelect) modelSelect.disabled = busy || !st.editable;
+        if (effortSelect) effortSelect.disabled = busy || !st.editable;
+        if (loadModelsBtn) {
+          loadModelsBtn.disabled = busy || (!st.configured && (!st.editable || keyInput.value.trim().length === 0));
+        }
         keyInput.disabled = busy || !st.editable;
         save.disabled = busy || !st.editable;
         remove.disabled = busy || !st.editable || !st.configured;
@@ -3963,6 +4038,7 @@ async function renderLLMIntegration(root) {
       if (presetSelect) {
         presetSelect.addEventListener("change", () => {
           applyLLMProviderPreset(presetSelect, baseInput, modelInput);
+          updateEffortHint();
         });
       }
       baseInput.addEventListener("input", () => {
@@ -3978,6 +4054,71 @@ async function renderLLMIntegration(root) {
         }
         presetSelect.value = matched;
       });
+      modelInput.addEventListener("input", updateEffortHint);
+      if (effortSelect) {
+        effortSelect.addEventListener("change", updateEffortHint);
+      }
+      if (modelSelect) {
+        modelSelect.addEventListener("change", () => {
+          if (!st.editable || !modelSelect.value) return;
+          modelInput.value = modelSelect.value;
+          updateEffortHint();
+        });
+      }
+      if (loadModelsBtn) {
+        loadModelsBtn.addEventListener("click", async () => {
+          if (busy) return;
+          busy = true;
+          sync();
+          msg.textContent = "Loading available models from endpoint…";
+          msg.className = "small";
+          try {
+            const payload = st.editable
+              ? { base_url: baseInput.value.trim(), api_key: keyInput.value.trim() }
+              : {};
+            const res = await api(endpoint + "/models", {
+              method: "POST",
+              body: JSON.stringify(payload),
+            });
+            if (!root.isConnected || !form.isConnected) return;
+            const list = Array.isArray(res && res.models) ? res.models : [];
+            if (modelSelect) {
+              modelSelect.textContent = "";
+              if (list.length === 0) {
+                modelSelect.hidden = true;
+              } else {
+                const placeholder = document.createElement("option");
+                placeholder.value = "";
+                placeholder.textContent = `Select a model (${list.length} available)…`;
+                modelSelect.appendChild(placeholder);
+                const current = modelInput.value.trim();
+                for (const item of list) {
+                  if (!item || !item.id) continue;
+                  const opt = document.createElement("option");
+                  opt.value = item.id;
+                  opt.textContent = item.default_reasoning_effort
+                    ? `${item.id} (default: ${item.default_reasoning_effort})`
+                    : item.id;
+                  if (item.id === current) opt.selected = true;
+                  modelSelect.appendChild(opt);
+                }
+                modelSelect.hidden = false;
+              }
+            }
+            msg.textContent = list.length > 0
+              ? `Loaded ${list.length} model(s) from endpoint.`
+              : "Endpoint returned no models.";
+            msg.className = "small";
+          } catch (e) {
+            if (!root.isConnected || !form.isConnected) return;
+            msg.textContent = e.message || "Could not load models from endpoint.";
+            msg.className = "small field-error-box";
+          } finally {
+            busy = false;
+            if (form.isConnected) sync();
+          }
+        });
+      }
       ack.addEventListener("change", sync);
       keyInput.addEventListener("input", sync);
       const act = async (method, suffix, body) => {
@@ -4015,6 +4156,7 @@ async function renderLLMIntegration(root) {
           base_url: baseInput.value.trim(),
           model: modelInput.value.trim(),
           api_key: keyInput.value.trim(),
+          reasoning_effort: effortSelect ? effortSelect.value : "auto",
         };
         keyInput.value = "";
         act("PUT", "", payload);
@@ -4028,6 +4170,7 @@ async function renderLLMIntegration(root) {
         if (busy || !ack.checked || keyInput.value.length > 0) return;
         act("POST", "/test", { acknowledge: true });
       });
+      updateEffortHint();
       sync();
     };
     mount();

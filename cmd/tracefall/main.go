@@ -336,16 +336,18 @@ func main() {
 	// acknowledgement. Environment variables take precedence over saved UI
 	// settings and make the UI read-only.
 	//
-	//	TRACEFALL_LLM_PROVIDER   "" | "openai-compatible" | "none"
-	//	TRACEFALL_LLM_BASE_URL   OpenAI-compatible endpoint (default https://api.deepseek.com)
-	//	TRACEFALL_LLM_API_KEY    API key (never stored, logged, or echoed)
-	//	TRACEFALL_LLM_MODEL      Model identifier
+	//	TRACEFALL_LLM_PROVIDER          "" | "openai-compatible" | "none"
+	//	TRACEFALL_LLM_BASE_URL          OpenAI-compatible endpoint (default https://api.deepseek.com)
+	//	TRACEFALL_LLM_API_KEY           API key (never stored, logged, or echoed)
+	//	TRACEFALL_LLM_MODEL             Model identifier
+	//	TRACEFALL_LLM_REASONING_EFFORT  "" | "auto" | "none" | "low" | "medium" | "high" | "max"
 	if err := svc.ConfigureLLMStorage(
 		cfg.DataDir,
 		os.Getenv("TRACEFALL_LLM_PROVIDER"),
 		os.Getenv("TRACEFALL_LLM_BASE_URL"),
 		os.Getenv("TRACEFALL_LLM_API_KEY"),
 		os.Getenv("TRACEFALL_LLM_MODEL"),
+		os.Getenv("TRACEFALL_LLM_REASONING_EFFORT"),
 	); err != nil {
 		logger.Warn("LLM integration could not be loaded; deterministic analysis remains available", "error", err)
 	}

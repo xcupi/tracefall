@@ -51,9 +51,10 @@ Before any case facts are transmitted to an LLM endpoint:
 | `TRACEFALL_LLM_MODEL` | Model identifier (for example `deepseek-chat`, `gpt-4o-mini`, `llama3.1`) |
 | `TRACEFALL_LLM_BASE_URL` | OpenAI-compatible base URL (defaults to `https://api.deepseek.com`) |
 | `TRACEFALL_LLM_PROVIDER` | Optional: `""`, `"openai-compatible"`, or `"none"`. OAuth/CLI values are rejected. |
+| `TRACEFALL_LLM_REASONING_EFFORT` | Optional: `""`, `"auto"` (model default), `"none"`, `"low"`, `"medium"`, `"high"`, or `"max"`. |
 
 When any of `TRACEFALL_LLM_API_KEY`, `TRACEFALL_LLM_MODEL`,
-`TRACEFALL_LLM_BASE_URL`, or `TRACEFALL_LLM_PROVIDER=none` is set, the server
+`TRACEFALL_LLM_BASE_URL`, `TRACEFALL_LLM_REASONING_EFFORT`, or `TRACEFALL_LLM_PROVIDER=none` is set, the server
 environment takes precedence over saved UI settings and **Settings → Integrations**
 becomes read-only (`editable: false`, `source: "environment"`).
 
@@ -75,7 +76,8 @@ LLM endpoint in **Settings → Integrations → LLM API Integration**.
 All endpoints require administrator privileges, CSRF/client headers, and
 same-origin checks:
 
-- `GET /api/admin/integrations/llm` — returns `{configured, source, editable, base_url, model, destination, local}` (`Cache-Control: no-store`; never includes `api_key`).
-- `PUT /api/admin/integrations/llm` — saves `{base_url, api_key, model}` (strict JSON, validates `http://`/`https://` URL without embedded credentials; omitting `api_key` on an already-saved config updates `base_url`/`model` while preserving the saved key).
+- `GET /api/admin/integrations/llm` — returns `{configured, source, editable, base_url, model, reasoning_effort, effective_reasoning_effort, destination, local}` (`Cache-Control: no-store`; never includes `api_key`).
+- `PUT /api/admin/integrations/llm` — saves `{base_url, api_key, model, reasoning_effort}` (strict JSON, validates `http://`/`https://` URL without embedded credentials; omitting `api_key` on an already-saved config updates `base_url`/`model`/`reasoning_effort` while preserving the saved key).
 - `DELETE /api/admin/integrations/llm` — removes saved LLM credentials from active memory and disk.
+- `POST /api/admin/integrations/llm/models` — accepts optional `{base_url, api_key}` (falling back to active/saved credentials) and queries `GET /models`, returning `{models: [{id, default_reasoning_effort}]}` without echoing the API key.
 - `POST /api/admin/integrations/llm/test` — requires `{"acknowledge": true}` and sends only a fixed synthetic prompt (`"Reply exactly TRACEFALL_TEST_OK. This is a synthetic Tracefall connection test. No case data is included."`) with zero case data.

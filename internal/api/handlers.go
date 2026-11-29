@@ -123,6 +123,7 @@ func NewRouterWithAuth(svc *Service, logger *slog.Logger, maxUploadBytes int64, 
 	mux.HandleFunc("PUT /api/admin/integrations/llm", h.saveLLMIntegration)
 	mux.HandleFunc("DELETE /api/admin/integrations/llm", h.removeLLMIntegration)
 	mux.HandleFunc("POST /api/admin/integrations/llm/test", h.testLLMIntegration)
+	mux.HandleFunc("POST /api/admin/integrations/llm/models", h.listLLMModels)
 	mux.HandleFunc("GET /api/admin/integrations/virustotal", h.getVTIntegration)
 	mux.HandleFunc("PUT /api/admin/integrations/virustotal", h.saveVTIntegration)
 	mux.HandleFunc("DELETE /api/admin/integrations/virustotal", h.removeVTIntegration)

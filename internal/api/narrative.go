@@ -62,10 +62,16 @@ func (s *Service) SetLLM(c llm.Chatter) {
 		s.llm.baseURL = cl.BaseURL
 		s.llm.model = cl.Model
 		s.llm.savedKey = cl.Key
+		if effort, err := llm.NormalizeReasoningEffort(cl.ReasoningEffort); err == nil {
+			s.llm.reasoningEffort = effort
+		} else {
+			s.llm.reasoningEffort = "auto"
+		}
 	} else {
 		s.llm.baseURL = ""
 		s.llm.model = c.ModelName()
 		s.llm.savedKey = ""
+		s.llm.reasoningEffort = "auto"
 	}
 }
 

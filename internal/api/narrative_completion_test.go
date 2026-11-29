@@ -48,7 +48,7 @@ func checkNarrativeCompletion(t *testing.T, outcome string) {
 	t.Cleanup(func() { db.Close() })
 	svc := newPermissiveService(db, casefiles.NewStore(t.TempDir()))
 	mux := routerFor(svc)
-	if err := svc.ConfigureLLMStorage(t.TempDir(), "", "", "", ""); err != nil {
+	if err := svc.ConfigureLLMStorage(t.TempDir(), "", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	stub := newLLMStub(t, svc, true)

@@ -331,8 +331,15 @@ func TestAnalyze_AllowAIFalseSendsZeroRequests(t *testing.T) {
 
 func TestAnalyze_AllowAITrueEnablesPseudonymizedEgress(t *testing.T) {
 	var hits atomic.Int64
+	var lastEffort atomic.Value
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
+		var req map[string]any
+		if json.NewDecoder(r.Body).Decode(&req) == nil {
+			if v, ok := req["reasoning_effort"].(string); ok {
+				lastEffort.Store(v)
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"model":"stub-model","choices":[{"message":{"content":"NO_ADDITIONAL_INSIGHT"}}]}`))
 	}))
@@ -344,11 +351,12 @@ func TestAnalyze_AllowAITrueEnablesPseudonymizedEgress(t *testing.T) {
 	outZip := filepath.Join(tmp, "report.zip")
 
 	env := envLookup(map[string]string{
-		"TRACEFALL_LLM_PROVIDER":     "openai-compatible",
-		"TRACEFALL_LLM_BASE_URL":     stub.URL,
-		"TRACEFALL_LLM_API_KEY":      "test-stub-key",
-		"TRACEFALL_LLM_MODEL":        "stub-model",
-		"TRACEFALL_PARSER_ISOLATION": "off",
+		"TRACEFALL_LLM_PROVIDER":         "openai-compatible",
+		"TRACEFALL_LLM_BASE_URL":         stub.URL,
+		"TRACEFALL_LLM_API_KEY":          "test-stub-key",
+		"TRACEFALL_LLM_MODEL":            "stub-model",
+		"TRACEFALL_LLM_REASONING_EFFORT": "high",
+		"TRACEFALL_PARSER_ISOLATION":     "off",
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -371,6 +379,9 @@ func TestAnalyze_AllowAITrueEnablesPseudonymizedEgress(t *testing.T) {
 	}
 	if got := hits.Load(); got < 1 {
 		t.Fatalf("--allow-ai=true sent %d LLM request(s), want >= 1", got)
+	}
+	if got, _ := lastEffort.Load().(string); got != "high" {
+		t.Fatalf("TRACEFALL_LLM_REASONING_EFFORT sent %q, want high", got)
 	}
 	var summary analyzeSummary
 	if err := json.Unmarshal(stdout.Bytes(), &summary); err != nil {
