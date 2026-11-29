@@ -272,6 +272,15 @@ func (r memoryUnlinkedModule) Evaluate(events []model.Event) []model.Finding {
 
 // ---------- hidden service (svcdiff) ----------
 
+const (
+	// memoryHiddenServicePagedOutThreshold is the per-snapshot unmatched
+	// service count at which svcdiff output indicates services.exe's linked
+	// list was paged out or unreadable during acquisition rather than
+	// dozens of individually hidden services.
+	memoryHiddenServicePagedOutThreshold = 40
+	memoryHiddenServiceSampleLimit       = 5
+)
+
 type memoryHiddenService struct{}
 
 func (memoryHiddenService) ID() string { return "memory-hidden-service" }
@@ -280,8 +289,17 @@ func (r memoryHiddenService) Inputs() model.EventFilter {
 	return model.EventFilter{Types: []string{memoryEventHiddenService}, Artifacts: []string{model.ArtifactMemoryAnalysis}}
 }
 
+func memoryHiddenServiceScopeKey(e model.Event) string {
+	scope := strings.TrimSpace(e.CollectionID)
+	if scope == "" {
+		scope = strings.ToUpper(strings.TrimSpace(e.Host))
+	}
+	return e.CaseID + "\x00" + scope
+}
+
 func (r memoryHiddenService) Evaluate(events []model.Event) []model.Finding {
-	var out []model.Finding
+	groups := map[string][]model.Event{}
+	var order []string
 	for _, e := range events {
 		if e.EventType != memoryEventHiddenService || e.ArtifactType != model.ArtifactMemoryAnalysis {
 			continue
@@ -289,12 +307,53 @@ func (r memoryHiddenService) Evaluate(events []model.Event) []model.Finding {
 		if e.Extra["hidden_from_service_list"] != "true" || strings.TrimSpace(e.Extra["service_name"]) == "" {
 			continue
 		}
-		desc := fmt.Sprintf("Service %q (%s, %s) was found by scanning pool memory but not by walking the service list. "+
-			"That is how a hidden service appears, and also how a service being created or deleted during acquisition can look. "+
-			"The row is the service record at capture; it does not show when the service was installed or that it ran.",
-			truncate(e.Extra["service_name"], 120), truncate(e.Extra["state"], 64), truncate(e.Extra["start_type"], 64))
-		out = append(out, newFinding(e.CaseID, r.ID(), fmt.Sprintf("Service found only by pool scan in memory: %s", truncate(e.Extra["service_name"], 120)),
-			model.SeverityHigh, model.ConfidenceMedium, desc, []string{"T1014", "T1543.003"}, []model.Event{e}))
+		key := memoryHiddenServiceScopeKey(e)
+		if _, exists := groups[key]; !exists {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], e)
+	}
+	sort.Strings(order)
+
+	var out []model.Finding
+	for _, key := range order {
+		g := groups[key]
+		if len(g) < memoryHiddenServicePagedOutThreshold {
+			for _, e := range g {
+				desc := fmt.Sprintf("Service %q (%s, %s) was found by scanning pool memory but not by walking the service list. "+
+					"That is how a hidden service appears, and also how a service being created or deleted during acquisition can look. "+
+					"The row is the service record at capture; it does not show when the service was installed or that it ran.",
+					truncate(e.Extra["service_name"], 120), truncate(e.Extra["state"], 64), truncate(e.Extra["start_type"], 64))
+				out = append(out, newFinding(e.CaseID, r.ID(), fmt.Sprintf("Service found only by pool scan in memory: %s", truncate(e.Extra["service_name"], 120)),
+					model.SeverityHigh, model.ConfidenceMedium, desc, []string{"T1014", "T1543.003"}, []model.Event{e}))
+			}
+			continue
+		}
+
+		sort.Slice(g, func(i, j int) bool {
+			if g[i].ID != g[j].ID {
+				return g[i].ID < g[j].ID
+			}
+			return g[i].Extra["service_name"] < g[j].Extra["service_name"]
+		})
+		sample := g
+		if len(sample) > memoryHiddenServiceSampleLimit {
+			sample = sample[:memoryHiddenServiceSampleLimit]
+		}
+		names := make([]string, 0, len(sample))
+		for _, e := range sample {
+			names = append(names, truncate(e.Extra["service_name"], 120))
+		}
+		first := sample[0]
+		title := fmt.Sprintf("Service list walk incomplete in memory snapshot (%d pool-scanned services unmatched)", len(g))
+		desc := fmt.Sprintf(
+			"Pool scanning recovered %d service records that were absent from the service list walk in this memory snapshot (sample: %s). "+
+				"When %d or more services are unmatched at once, services.exe's linked service list was likely paged out or unreadable during memory acquisition rather than indicating hundreds of individually hidden services. "+
+				"Per-service high-severity alerts were suppressed for this snapshot to prevent false-positive flooding; verify services.exe residency or corroborate individual service records against disk artifacts. "+
+				"The rows describe memory state at capture and do not show when services were installed or whether they ran.",
+			len(g), strings.Join(names, ", "), memoryHiddenServicePagedOutThreshold)
+		out = append(out, newFinding(first.CaseID, r.ID(), title,
+			model.SeverityLow, model.ConfidenceLow, desc, []string{"T1014", "T1543.003"}, sample))
 	}
 	return out
 }

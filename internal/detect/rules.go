@@ -70,6 +70,7 @@ func All() []Rule {
 		// Packet captures. See rules_network.go.
 		rdpConnectionBurst{},
 		executableFromBareAddress{},
+		browserDownloadOffensiveTool{},
 		edrContainmentActivity{}, // responder activity; see rules_edr_containment.go
 	}, append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...)...)
 }
@@ -396,9 +397,14 @@ func (r executionThenPersistence) Evaluate(events []model.Event) []model.Finding
 		return persistence[i].ID < persistence[j].ID
 	})
 	var findings []model.Finding
+	seenSlots := map[string]bool{}
+	lowTargetCounts := map[string]int{}
 	for _, p := range persistence {
 		target := persistenceTarget(p)
 		if target == "" || names[p.ID] == "" || !temporalRecorded(p) {
+			continue
+		}
+		if isRoutineWindowsSvchostService(p) {
 			continue
 		}
 		ex, ok := bestExecutionMatch(indexed[key(p)], p, target, names)
@@ -415,12 +421,24 @@ func (r executionThenPersistence) Evaluate(events []model.Event) []model.Finding
 				severity, confidence = model.SeverityMedium, model.ConfidenceMedium
 			}
 		}
+		mechanism, techniques := persistenceMechanism(p)
+		dedupKey := temporalPersistenceDedupKey(p.CaseID, names[p.ID], target, mechanism, p)
+		if seenSlots[dedupKey] {
+			continue
+		}
+		lowKey := strings.Join([]string{p.CaseID, names[p.ID], target, mechanism}, "\x00")
+		if severity == model.SeverityLow && lowTargetCounts[lowKey] >= temporalLowPerTargetCap {
+			continue
+		}
+		seenSlots[dedupKey] = true
+		if severity == model.SeverityLow {
+			lowTargetCounts[lowKey]++
+		}
 		observation := "process-start observation"
 		if ex.EventType == model.EventPrefetchExecution {
 			observation = "Prefetch approximate execution observation"
 			basis += " Prefetch is approximate execution evidence, not a precise process-start instant."
 		}
-		mechanism, techniques := persistenceMechanism(p)
 		title := fmt.Sprintf("%s: execution observation before %s configuration (temporal context)", target, mechanism)
 		desc := fmt.Sprintf("A %s for %q is recorded at %s on host %s; %s configuration referencing that target is recorded at %s (%s later). %s This temporal context does not establish the configuration writer, intentional persistence, malice, or successful payload effects. Configuration time is not proof of execution or of when the setting took effect.", observation, target, fmtTime(ex.Timestamp), p.Host, mechanism, fmtTime(p.Timestamp), humanizeDuration(p.Timestamp.Sub(ex.Timestamp)), basis)
 		findings = append(findings, newFinding(p.CaseID, r.ID(), title, severity, confidence, desc, techniques, []model.Event{ex, p}))

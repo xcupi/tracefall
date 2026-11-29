@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"fmt"
 	"math/rand"
 	"reflect"
 	"strings"
@@ -214,5 +215,109 @@ func TestTemporalContextPrefersExactPrefetchOverUnknownProcess(t *testing.T) {
 	got := (executionThenPersistence{}).Evaluate(es)
 	if len(got) != 1 || got[0].SupportingEvents[0] != "prefetch" || got[0].Confidence != "low" || !strings.Contains(got[0].Description, "not a precise process-start instant") {
 		t.Fatal(got)
+	}
+}
+
+func TestTemporalContextSuppressesRoutineSvchostBurstAndDedupes(t *testing.T) {
+	base := time.Date(2026, 2, 10, 12, 0, 0, 0, time.UTC)
+	events := []model.Event{
+		{
+			ID:           "pf-svchost",
+			CaseID:       "case",
+			CollectionID: "acq",
+			Host:         "WKSTN-01",
+			EventType:    model.EventPrefetchExecution,
+			ProcessName:  "svchost.exe",
+			Timestamp:    base,
+		},
+		{
+			ID:           "exec-implant",
+			CaseID:       "case",
+			CollectionID: "acq",
+			Host:         "WKSTN-01",
+			EventType:    model.EventProcessCreate,
+			ProcessName:  "updater.exe",
+			ProcessPath:  `C:\Users\Public\updater.exe`,
+			Timestamp:    base,
+		},
+	}
+
+	// 40 routine Windows svchost.exe -k <group> service snapshots across ControlSet001/002.
+	groups := []string{"netsvcs", "LocalServiceNetworkRestricted", "DcomLaunch", "UnistackSvcGroup"}
+	for i := 0; i < 40; i++ {
+		img := fmt.Sprintf(`%%SystemRoot%%\System32\svchost.exe -k %s -p`, groups[i%len(groups)])
+		if i%3 == 0 {
+			img = fmt.Sprintf(`C:\Windows\System32\svchost.exe -k %s -p -s Svc%02d`, groups[i%len(groups)], i)
+		}
+		events = append(events, model.Event{
+			ID:           fmt.Sprintf("svc-routine-%02d", i),
+			CaseID:       "case",
+			CollectionID: "acq",
+			Host:         "WKSTN-01",
+			EventType:    model.EventRegistryPersistence,
+			ProcessName:  "svchost.exe",
+			RegistryPath: fmt.Sprintf(`HKLM\SYSTEM\ControlSet001\Services\StockSvc%02d\ImagePath`, i),
+			FilePath:     img,
+			Timestamp:    base.Add(time.Duration(i+1) * time.Second),
+			Extra: map[string]string{
+				"registry_persistence_type": "service_image_path",
+				"registry_value_data":       img,
+			},
+		})
+	}
+
+	// Suspicious non-system binary written across ControlSet001 and ControlSet002:
+	// must still fire cleanly, deduplicated to 1 finding rather than 2.
+	events = append(events,
+		model.Event{
+			ID:           "svc-suspicious-cs1",
+			CaseID:       "case",
+			CollectionID: "acq",
+			Host:         "WKSTN-01",
+			EventType:    model.EventRegistryPersistence,
+			ProcessName:  "updater.exe",
+			ProcessPath:  `C:\Users\Public\updater.exe`,
+			RegistryPath: `HKLM\SYSTEM\ControlSet001\Services\CustomUpdater\ImagePath`,
+			FilePath:     `C:\Users\Public\updater.exe`,
+			Timestamp:    base.Add(2 * time.Minute),
+			Extra:        map[string]string{"registry_persistence_type": "service_image_path"},
+		},
+		model.Event{
+			ID:           "svc-suspicious-cs2",
+			CaseID:       "case",
+			CollectionID: "acq",
+			Host:         "WKSTN-01",
+			EventType:    model.EventRegistryPersistence,
+			ProcessName:  "updater.exe",
+			ProcessPath:  `C:\Users\Public\updater.exe`,
+			RegistryPath: `HKLM\SYSTEM\ControlSet002\Services\CustomUpdater\ImagePath`,
+			FilePath:     `C:\Users\Public\updater.exe`,
+			Timestamp:    base.Add(3 * time.Minute),
+			Extra:        map[string]string{"registry_persistence_type": "service_image_path"},
+		},
+	)
+
+	// Non-system svchost.exe path must NOT be suppressed.
+	events = append(events, model.Event{
+		ID:           "svc-fake-svchost",
+		CaseID:       "case",
+		CollectionID: "acq",
+		Host:         "WKSTN-01",
+		EventType:    model.EventServiceInstall,
+		ProcessName:  "svchost.exe",
+		FilePath:     `C:\Users\Public\svchost.exe -k netsvcs`,
+		Timestamp:    base.Add(4 * time.Minute),
+		Extra:        map[string]string{"service_name": "FakeHost"},
+	})
+
+	got := (executionThenPersistence{}).Evaluate(events)
+	if len(got) != 2 {
+		t.Fatalf("got %d findings, want 2 (1 deduped suspicious updater + 1 non-system svchost): %+v", len(got), got)
+	}
+	if got[0].SupportingEvents[1] != "svc-suspicious-cs1" || got[0].Severity != model.SeverityMedium {
+		t.Errorf("first finding = %+v, want medium svc-suspicious-cs1", got[0])
+	}
+	if got[1].SupportingEvents[1] != "svc-fake-svchost" {
+		t.Errorf("second finding = %+v, want svc-fake-svchost", got[1])
 	}
 }
