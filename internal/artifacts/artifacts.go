@@ -298,6 +298,13 @@ var supportedTypeInfo = map[string]typeInfo{
 			"an entry is application-presence evidence with strong identifying metadata -- not a process-creation " +
 			"record, and the key's write time is not an execution time.",
 	},
+	model.ArtifactShimcache: {
+		label: "Shimcache (AppCompatCache)", family: FamilyExecution, priority: PriorityHigh,
+		why: "Records file paths and their NTFS last-modified timestamps in cache-write order, surviving deletion of the binary itself.",
+		note: "Windows AppCompatCache records file paths on lookup, compatibility checks, and execution alike; " +
+			"presence alone does not prove execution, and the recorded timestamp is the file's NTFS LastModified " +
+			"time at cache-write time, not execution time.",
+	},
 	model.ArtifactRecentDocs: {
 		label: "RecentDocs", family: FamilyRegistry, priority: PriorityHigh,
 		why: "Names the documents a user opened through the shell, per file type, in most-recent-first order.",
@@ -408,6 +415,11 @@ var supportedTypeInfo = map[string]typeInfo{
 	model.ArtifactScheduledTask: {
 		label: "Scheduled Task XML", family: FamilyScheduledTask, priority: PriorityHigh,
 		why: "A scheduled task names a program, a trigger and an account: persistence with an execution schedule attached.",
+	},
+	model.ArtifactTaskCache: {
+		label: "Windows TaskCache (Registry)", family: FamilyScheduledTask, priority: PriorityHigh,
+		why:  "Records scheduled task definitions, GUIDs, binary Actions blobs, and DynamicInfo run timestamps in the SOFTWARE hive, surviving deletion of XML files under System32\\Tasks.",
+		note: "Registry configuration and scheduler state snapshot. DynamicInfo records the most recent run and last successful run timestamps maintained by Task Scheduler, not a complete execution history or process-creation record.",
 	},
 	model.ArtifactPrefetch: {
 		label: "Prefetch", family: FamilyPrefetch, priority: PriorityHigh,

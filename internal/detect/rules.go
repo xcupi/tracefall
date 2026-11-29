@@ -71,7 +71,7 @@ func All() []Rule {
 		rdpConnectionBurst{},
 		executableFromBareAddress{},
 		edrContainmentActivity{}, // responder activity; see rules_edr_containment.go
-	}, append(append(append(windowsServerRules(), sqlRules()...), containerRules()...), windowsToolRules()...)...)
+	}, append(append(append(append(windowsServerRules(), windowsServerExtRules()...), sqlRules()...), containerRules()...), windowsToolRules()...)...)
 }
 
 // ---------- Rule 1: Office application spawning PowerShell ----------

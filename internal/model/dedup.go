@@ -82,7 +82,8 @@ func (e Event) ComputeDedupHash() string {
 			parts = append(parts, e.Extra[key])
 		}
 		// Record-kind specific identity for event types added after the
-		// historical hash was fixed (see windowsIdentityExtras).
+		// historical hash was fixed (including G02 and Windows Server 2016-2025
+		// extended EVTX channels; see windowsIdentityExtras).
 		for _, key := range windowsIdentityExtras(e) {
 			parts = append(parts, e.Extra[key])
 		}
@@ -114,6 +115,12 @@ func (e Event) ComputeDedupHash() string {
 		if e.Timestamp.IsZero() && e.Extra["timestamp_local"] == "" {
 			parts = append(parts, e.Extra["timestamp_original"])
 		}
+	}
+	// TaskCache registry entries can share timestamps (or be undated) and
+	// identical actions across distinct tasks. The cached GUID and namespace
+	// path identify the task object across recollections.
+	if e.ArtifactType == ArtifactTaskCache || e.EventType == EventTaskCacheEntry {
+		parts = append(parts, e.Extra["task_guid"], e.Extra["task_path"])
 	}
 	// SQL text records can tie on timestamps, including explicit instants.
 	// Keep per-file ordinal and recorded source/message identity for SQL only.
@@ -254,6 +261,14 @@ func (e Event) ComputeDedupHash() string {
 	// Collection IDs and runtime/renderer notes do not split recollections.
 	if e.ArtifactType == ArtifactMSSQLExtendedEvents || e.ArtifactType == ArtifactMSSQLAudit {
 		parts = append(parts, e.SourceReference, e.Extra["sql_source_sha256"], e.Extra["sql_record_sha256"])
+	}
+	// Shimcache (AppCompatCache) entries can share the same LastModified
+	// timestamp or repeat the same file path at different cache positions or
+	// across control sets. Include cache position, recorded file path, and
+	// control set so distinct slots never collapse while a recollection of the
+	// same hive still deduplicates.
+	if e.EventType == EventShimcacheEntry {
+		parts = append(parts, e.Extra["cache_position"], e.Extra["file_path"], e.Extra["control_set"])
 	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, unitSep)))
 	return hex.EncodeToString(sum[:])

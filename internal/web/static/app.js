@@ -882,6 +882,7 @@ const ARTIFACT_TYPE_LABELS = {
   registry_run_key: "Registry (RECmd export)",
   registry_hive: "Windows Registry Hive",
   scheduled_task: "Scheduled Task XML",
+  task_cache: "Windows TaskCache (Registry)",
   powershell_history: "PowerShell console history",
   bash_history: "Bash history",
   wtmp: "Login records (wtmp)",
@@ -919,6 +920,7 @@ const ARTIFACT_TYPE_LABELS = {
   userassist: "UserAssist",
   shellbags: "ShellBags",
   amcache: "Amcache",
+  shimcache: "Shimcache (AppCompatCache)",
   recent_docs: "RecentDocs",
   run_mru: "Run dialog (RunMRU)",
   typed_paths: "TypedPaths",
@@ -1042,6 +1044,7 @@ const EVENT_CATEGORIES = {
   prefetch_execution: "execution",
   registry_run_key_set: "persistence",
   scheduled_task_created: "persistence",
+  task_cache_entry: "persistence",
   network_connection: "network",
   // An RDP client record is a connection attempt or a disconnect observed
   // BY THE CLIENT -- network activity, never authentication or connectivity
@@ -1118,6 +1121,10 @@ const EVENT_CATEGORIES = {
   // scanning the Category column nothing at all.
   userassist_activity: "execution",
   amcache_application: "execution",
+  // Shimcache (AppCompatCache) sits beside Amcache as application-compatibility
+  // evidence; its evidence_meaning states explicitly that presence alone does
+  // not prove execution and the timestamp is NTFS LastModified, not run time.
+  shimcache_entry: "execution",
   // BAM/DAM record an application path's last-execution time. Like
   // UserAssist and Amcache that is recorded application activity -- not a
   // process-creation record (see model/bam.go), and not a persistence claim.
@@ -1159,6 +1166,12 @@ const EVENT_CATEGORIES = {
   token_right_adjusted: "other",
   process_exit: "other",
   powershell_pipeline_error: "other",
+  // Windows Server 2016-2025 extended operational & AD/DC audit channels.
+  winrm_session: "authentication",
+  firewall_change: "system",
+  bits_transfer: "network",
+  directory_service_access: "account",
+  directory_service_modify: "account",
   session_end: "authentication",
   system_boot: "other",
   // An su attempt is a change of account, so it is an authentication event.

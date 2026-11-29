@@ -49,3 +49,19 @@ func TestPhase4Techniques_Resolve(t *testing.T) {
 		}
 	}
 }
+
+func TestWinServerExtTechniques_Resolve(t *testing.T) {
+	ids := []string{
+		"T1070.001", "T1070.006", "T1562.002",
+		"T1490", "T1558.003", "T1003.006", "T1021.006",
+	}
+	got := Resolve(ids)
+	if len(got) != len(ids) {
+		t.Fatalf("got %d resolved techniques, want %d (%v)", len(got), len(ids), ids)
+	}
+	for _, tech := range got {
+		if tech.Name == "" || tech.Tactic == "" || tech.URL == "" {
+			t.Errorf("technique %q missing fields: %+v", tech.ID, tech)
+		}
+	}
+}

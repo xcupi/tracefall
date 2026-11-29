@@ -136,6 +136,43 @@ var registry = map[string]Technique{
 		Tactic: "Lateral Movement",
 		URL:    "https://attack.mitre.org/techniques/T1021/001/",
 	},
+
+	// Windows Server 2016-2025 EVTX & detection rule additions.
+	"T1070.001": {
+		ID: "T1070.001", Name: "Indicator Removal: Clear Windows Event Logs",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1070/001/",
+	},
+	"T1070.006": {
+		ID: "T1070.006", Name: "Indicator Removal: Timestomp",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1070/006/",
+	},
+	"T1562.002": {
+		ID: "T1562.002", Name: "Impair Defenses: Disable Windows Event Logging",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1562/002/",
+	},
+	"T1490": {
+		ID: "T1490", Name: "Inhibit System Recovery",
+		Tactic: "Impact",
+		URL:    "https://attack.mitre.org/techniques/T1490/",
+	},
+	"T1558.003": {
+		ID: "T1558.003", Name: "Steal or Forge Kerberos Tickets: Kerberoasting",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1558/003/",
+	},
+	"T1003.006": {
+		ID: "T1003.006", Name: "OS Credential Dumping: DCSync",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1003/006/",
+	},
+	"T1021.006": {
+		ID: "T1021.006", Name: "Remote Services: Windows Remote Management",
+		Tactic: "Lateral Movement",
+		URL:    "https://attack.mitre.org/techniques/T1021/006/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.

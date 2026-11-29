@@ -97,6 +97,9 @@ func Normalize(ev *model.Event, in Input) bool {
 	if handled, mapped := normalizePowerShellErrorEvent(ev, in); handled {
 		return mapped
 	}
+	if handled, mapped := normalizeWinServerExtEvent(ev, in); handled {
+		return mapped
+	}
 	payload := in.Data
 	channel := strings.ToLower(in.Channel)
 	eventID := strconv.Itoa(in.EventID)
@@ -260,6 +263,11 @@ func Normalize(ev *model.Event, in Input) bool {
 		ev.NetworkSource = firstNonEmpty(payload["IpAddress"], in.RemoteHost)
 		ev.Extra["service_name"] = payload["ServiceName"]
 		ev.Extra["ticket_encryption_type"] = payload["TicketEncryptionType"]
+		setExtra(ev, "ticket_options", payload["TicketOptions"])
+		setExtra(ev, "status", payload["Status"])
+		setExtra(ev, "target_domain", payload["TargetDomainName"])
+		setExtra(ev, "service_sid", payload["ServiceSid"])
+		setExtra(ev, "source_port", payload["IpPort"])
 		return true
 
 	// 4776: the domain controller validated credentials for an NTLM
@@ -270,6 +278,8 @@ func Normalize(ev *model.Event, in Input) bool {
 		ev.Extra["auth_package"] = "NTLM"
 		ev.Extra["workstation_name"] = payload["Workstation"]
 		ev.Extra["error_code"] = payload["ErrorCode"]
+		setExtra(ev, "status", payload["Status"])
+		setExtra(ev, "package_name", payload["PackageName"])
 		return true
 
 	// PowerShell 4104 (script block logging, full text) and 4103 (module
