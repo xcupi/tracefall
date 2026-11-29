@@ -278,6 +278,35 @@ func (e Event) ComputeDedupHash() string {
 	if e.EventType == EventShimcacheEntry {
 		parts = append(parts, e.Extra["cache_position"], e.Extra["file_path"], e.Extra["control_set"])
 	}
+	// PowerShell transcripts may be converted with a host TimeBasis (making
+	// Timestamp non-zero) and can run identical commands within the same second.
+	// Retain the command text, source reference, and recorded local wall-clock.
+	if e.ArtifactType == ArtifactPowerShellTranscript {
+		parts = append(parts, e.CommandLine, e.SourceReference, e.Extra["local_time_recorded"])
+	}
+	// Firewall logs record 1-second resolution and many flows per second. Keep
+	// line reference, source endpoint, action, protocol, and local reading so
+	// distinct packets never collapse while identical re-imports deduplicate.
+	if e.ArtifactType == ArtifactWindowsFirewallLog {
+		parts = append(parts, e.SourceReference, e.NetworkSource, e.Extra["source_port"], e.Extra["action"], e.Extra["protocol"], e.Extra["local_time_recorded"])
+	}
+	// Linux auditd assigns a unique epoch.ms:serial audit_id per kernel event.
+	// Including audit_id, command line, and network source preserves distinct
+	// records even within the same millisecond.
+	if e.ArtifactType == ArtifactLinuxAuditLog {
+		parts = append(parts, e.Extra["audit_id"], e.CommandLine, e.NetworkSource)
+	}
+	// Linux persistence config files are undated, so zero-time already mixes
+	// CommandLine and SourceReference; also include key/unit/schedule identity
+	// so distinct entries remain distinct across normalized files.
+	switch e.ArtifactType {
+	case ArtifactLinuxCron:
+		parts = append(parts, e.Extra["schedule"], e.Extra["source_path"])
+	case ArtifactLinuxSystemdUnit:
+		parts = append(parts, e.Extra["unit_name"], e.Extra["exec_start_pre"], e.Extra["source_path"])
+	case ArtifactLinuxSSHAuthorizedKeys:
+		parts = append(parts, e.Extra["key_fingerprint_sha256"], e.Extra["key_options"], e.Extra["source_path"])
+	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, unitSep)))
 	return hex.EncodeToString(sum[:])
 }

@@ -193,6 +193,48 @@ var registry = map[string]Technique{
 		Tactic: "Persistence, Privilege Escalation, Defense Evasion",
 		URL:    "https://attack.mitre.org/techniques/T1574/",
 	},
+
+	// Windows Server & Linux Server artifact detection additions.
+	"T1003.001": {
+		ID: "T1003.001", Name: "OS Credential Dumping: LSASS Memory",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1003/001/",
+	},
+	"T1003.008": {
+		ID: "T1003.008", Name: "OS Credential Dumping: /etc/passwd and /etc/shadow",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1003/008/",
+	},
+	"T1053.003": {
+		ID: "T1053.003", Name: "Scheduled Task/Job: Cron",
+		Tactic: "Execution, Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1053/003/",
+	},
+	"T1059.004": {
+		ID: "T1059.004", Name: "Command and Scripting Interpreter: Unix Shell",
+		Tactic: "Execution",
+		URL:    "https://attack.mitre.org/techniques/T1059/004/",
+	},
+	"T1098.004": {
+		ID: "T1098.004", Name: "Account Manipulation: SSH Authorized Keys",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1098/004/",
+	},
+	"T1543.002": {
+		ID: "T1543.002", Name: "Create or Modify System Process: Systemd Service",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1543/002/",
+	},
+	"T1548.001": {
+		ID: "T1548.001", Name: "Abuse Elevation Control Mechanism: Setuid and Setgid",
+		Tactic: "Privilege Escalation, Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1548/001/",
+	},
+	"T1574.006": {
+		ID: "T1574.006", Name: "Hijack Execution Flow: Dynamic Linker Hijacking",
+		Tactic: "Persistence, Privilege Escalation, Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1574/006/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.

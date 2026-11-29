@@ -932,6 +932,13 @@ const ARTIFACT_TYPE_LABELS = {
   image_metadata: "Image metadata (EXIF)",
   image_gps: "Image location (EXIF GPS)",
   memory_analysis: "Memory Analysis",
+  powershell_transcript: "PowerShell transcript",
+  windows_firewall_log: "Host firewall log (pfirewall.log)",
+  linux_audit_log: "Linux audit log (auditd)",
+  linux_persistence: "Linux persistence configuration",
+  linux_cron: "Linux cron configuration",
+  linux_systemd_unit: "Linux systemd unit",
+  linux_ssh_authorized_keys: "Linux SSH authorized_keys",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1231,6 +1238,12 @@ const EVENT_CATEGORIES = {
   memory_command_fragment: "other",
   memory_evtx_record: "other",
   memory_pe_header: "other",
+  powershell_transcript_command: "execution",
+  firewall_connection: "network",
+  account_created: "account",
+  linux_cron_entry: "persistence",
+  linux_systemd_unit: "persistence",
+  ssh_authorized_key: "persistence",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",

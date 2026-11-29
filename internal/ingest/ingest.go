@@ -49,6 +49,8 @@ import (
 	imageparser "tracefall/internal/parsers/image"
 	"tracefall/internal/parsers/journal"
 	jumplistparser "tracefall/internal/parsers/jumplist"
+	"tracefall/internal/parsers/linuxaudit"
+	"tracefall/internal/parsers/linuxpersist"
 	lnkparser "tracefall/internal/parsers/lnk"
 	"tracefall/internal/parsers/logfile"
 	"tracefall/internal/parsers/mft"
@@ -58,8 +60,10 @@ import (
 	"tracefall/internal/parsers/netcapture"
 	"tracefall/internal/parsers/packagelog"
 	"tracefall/internal/parsers/pecmd"
+	"tracefall/internal/parsers/pfirewall"
 	"tracefall/internal/parsers/prefetchraw"
 	"tracefall/internal/parsers/pshistory"
+	"tracefall/internal/parsers/pstranscript"
 	"tracefall/internal/parsers/recmd"
 	recyclebinparser "tracefall/internal/parsers/recyclebin"
 	recyclebincontentparser "tracefall/internal/parsers/recyclebincontent"
@@ -101,13 +105,15 @@ func Registry() []parsers.ArtifactParser {
 		// came from classifies each by its own most specific match.
 		prefetchraw.New(),
 		pshistory.New(),
-		// Linux shell and login records. Both are recognised by file name
-		// only; neither format has a signature that is safe to sniff.
+		pstranscript.New(),
+		// Linux shell, login, audit, and persistence records.
 		bashhistory.New(),
 		wtmp.New(),
 		authlog.New(),
 		syslog.New(),
 		journal.New(),
+		linuxaudit.New(),
+		linuxpersist.New(),
 		// Package and web server logs. dpkg.log is name-only. The access
 		// log is claimed by name, and also by the layout of its first
 		// line, so a renamed log is still found while no other text file
@@ -131,6 +137,7 @@ func Registry() []parsers.ArtifactParser {
 		grafanadb.New(),
 		webaccess.New(),
 		iislog.New(),
+		pfirewall.New(),
 		// Name-claimed by folder and file name, and confirmed by their own header.
 		cryptneturl.New(),
 		srum.New(),

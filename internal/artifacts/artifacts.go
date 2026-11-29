@@ -521,6 +521,41 @@ var supportedTypeInfo = map[string]typeInfo{
 		label: "PowerShell console history", family: FamilyPowerShell, priority: PriorityHigh,
 		why: "Records the commands an operator actually typed, often verbatim and often after the event log was cleared.",
 	},
+	model.ArtifactPowerShellTranscript: {
+		label: "PowerShell transcript", family: FamilyPowerShell, priority: PriorityHigh,
+		why:  "A verbatim record of a PowerShell session including commands and bounded output, often surviving when the event log does not.",
+		note: "Transcript timestamps are local machine wall-clock readings without a zone offset unless converted via a collection SYSTEM hive TimeBasis. Output previews are capped at 512 bytes.",
+	},
+	model.ArtifactWindowsFirewallLog: {
+		label: "Host firewall log (pfirewall.log)", family: FamilyLog, priority: PriorityMedium,
+		why:  "Allowed and dropped connections at the host, corroborating network activity seen elsewhere and optionally naming the originating process path on Windows Server 2019+.",
+		note: "Logs declaring #Time Format: UTC carry UTC instants; Local-time logs preserve the recorded wall-clock reading and convert only when a SYSTEM hive TimeBasis is supplied.",
+	},
+	model.ArtifactLinuxAuditLog: {
+		label: "Linux audit log (auditd)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Records kernel-audited process executions with full arguments, authentication events, and account creation with exact UTC epoch timestamps.",
+		note: "Coalesces SYSCALL, EXECVE (including hex-encoded arguments), CWD, PATH, and PROCTITLE records sharing an audit(epoch.ms:serial) identifier alongside USER_AUTH, USER_LOGIN, USER_ACCT, and ADD_USER.",
+	},
+	model.ArtifactLinuxPersistence: {
+		label: "Linux persistence configuration", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Captures static cron schedules, systemd service/timer units, and SSH authorized_keys entries used to maintain access on Linux hosts.",
+		note: "Static configuration snapshot with no execution timestamps; individual records carry the specific cron, systemd unit, or SSH authorized_keys artifact type.",
+	},
+	model.ArtifactLinuxCron: {
+		label: "Linux cron configuration", family: FamilyScheduledTask, priority: PriorityHigh,
+		why:  "Defines recurring and @reboot commands configured under /etc/crontab, /etc/cron.d, and /var/spool/cron.",
+		note: "Static schedule configuration: proves what was configured to run, not when or whether cron executed it.",
+	},
+	model.ArtifactLinuxSystemdUnit: {
+		label: "Linux systemd unit", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Defines persistent services and timers configured to execute on boot or schedule via systemd.",
+		note: "Static unit configuration: proves what the unit was configured to start, not when or whether it ran.",
+	},
+	model.ArtifactLinuxSSHAuthorizedKeys: {
+		label: "Linux SSH authorized_keys", family: FamilyNetwork, priority: PriorityHigh,
+		why:  "Records public keys, SHA-256 fingerprints, and forced command options authorized to authenticate over SSH.",
+		note: "Static access configuration: proves a key was authorized for an account, not when it was added or used.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",
@@ -969,7 +1004,7 @@ var unsupportedRules = []unsupportedRule{
 	{
 		label: "PowerShell transcript", family: FamilyPowerShell, priority: PriorityHigh,
 		why:    "A verbatim record of a PowerShell session including command output, often surviving when the event log does not.",
-		reason: "Tracefall has no transcript parser; console history (ConsoleHost_history.txt) IS parsed.",
+		reason: "Tracefall reads PowerShell transcripts carrying a standard transcript header; this file did not match that header structure and was not read.",
 		match:  matchPowerShellTranscript,
 	},
 	{
@@ -1023,7 +1058,7 @@ var unsupportedRules = []unsupportedRule{
 	{
 		label: "Host firewall log", family: FamilyLog, priority: PriorityMedium,
 		why:    "Allowed and dropped connections at the host, corroborating network activity seen elsewhere.",
-		reason: "Tracefall has no firewall log parser.",
+		reason: "Tracefall reads Windows Defender Firewall W3C logs (pfirewall.log); this file did not match the W3C firewall header and was not read.",
 		match:  baseIs("pfirewall.log", "pfirewall.log.old"),
 	},
 	{

@@ -628,6 +628,31 @@ const (
 	// Everything in it is a statement about the machine's state AT THE
 	// MOMENT OF ACQUISITION; only some of it carries a time of its own.
 	ArtifactMemoryAnalysis = "memory_analysis"
+
+	// ArtifactPowerShellTranscript is a Windows PowerShell session transcript
+	// (PowerShell_transcript.*.txt) written by Start-Transcript or GPO
+	// transcription. Timestamps in transcript headers are local machine time
+	// without a zone offset.
+	ArtifactPowerShellTranscript = "powershell_transcript"
+
+	// ArtifactWindowsFirewallLog is a Windows Defender Firewall W3C log
+	// (pfirewall.log, pfirewall.log.old). Logs allowed and dropped connections
+	// and, on Windows Server 2019+, optionally the originating process path.
+	ArtifactWindowsFirewallLog = "windows_firewall_log"
+
+	// ArtifactLinuxAuditLog is a Linux auditd log (/var/log/audit/audit.log
+	// and plain numbered rotations). Records carry UTC epoch timestamps with
+	// millisecond precision and a unique per-event serial number.
+	ArtifactLinuxAuditLog = "linux_audit_log"
+
+	// ArtifactLinuxPersistence is the file-level artifact type for Linux
+	// persistence configuration files parsed by internal/parsers/linuxpersist
+	// (cron definitions, systemd service/timer units, and SSH authorized_keys).
+	// Individual emitted events carry the specific sub-artifact type below.
+	ArtifactLinuxPersistence       = "linux_persistence"
+	ArtifactLinuxCron              = "linux_cron"
+	ArtifactLinuxSystemdUnit       = "linux_systemd_unit"
+	ArtifactLinuxSSHAuthorizedKeys = "linux_ssh_authorized_keys"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1071,6 +1096,36 @@ const (
 	// ExecAction command lines when on-disk XML is deleted), and DynamicInfo
 	// last-run state — not a full execution history or process-creation record.
 	EventTaskCacheEntry = "task_cache_entry"
+
+	// EventPowerShellTranscript is one command (or non-interactive session
+	// header) recovered from a Windows PowerShell transcript file. Transcript
+	// timestamps are local machine wall-clock readings without a zone offset
+	// unless converted using a host SYSTEM hive TimeBasis.
+	EventPowerShellTranscript = "powershell_transcript_command"
+
+	// EventFirewallConnection is one allowed or dropped network packet/flow
+	// entry recorded by the host firewall (e.g., Windows Defender Firewall
+	// pfirewall.log).
+	EventFirewallConnection = "firewall_connection"
+
+	// EventAccountCreated is an explicit account-creation audit record
+	// (e.g., Linux auditd ADD_USER).
+	EventAccountCreated = "account_created"
+
+	// EventLinuxCronEntry is one scheduled job definition read from a Linux
+	// crontab or /etc/cron.d file. Static configuration: proves a schedule was
+	// configured, not when or whether it executed.
+	EventLinuxCronEntry = "linux_cron_entry"
+
+	// EventLinuxSystemdUnit is one systemd service or timer unit configuration
+	// read from a .service or .timer unit file. Static configuration: proves
+	// what the unit was configured to execute, not that it ran.
+	EventLinuxSystemdUnit = "linux_systemd_unit"
+
+	// EventSSHAuthorizedKey is one public key entry from an SSH authorized_keys
+	// file, with its decoded SHA-256 fingerprint, comment, and optional forced
+	// command or source restrictions.
+	EventSSHAuthorizedKey = "ssh_authorized_key"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits
