@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -250,65 +251,102 @@ func timelineCouldMatchTimestamp(folded string) bool {
 // stream: memory is one page, never the case. ctx is checked before every
 // event, so a cancelled request stops the scan at the next event instead of
 // running the case to the end.
+//
+// extra_json is decoded lazily: non-Extra fields are tested first, and if they
+// do not match, extra_json is skipped without JSON unmarshaling whenever it is
+// empty or contains neither a backslash escape nor the folded query substring
+// (without escapes, every decoded key/value is a verbatim substring of the raw
+// JSON text, so a miss on raw text guarantees a miss on every key and value).
 func (s *Service) forEachTimelineMatch(ctx context.Context, caseID, collectionID string, spec timelineQuery, fn func(model.Event) error) error {
-	return s.ForEachTimelineEvent(caseID, collectionID, func(e model.Event) error {
+	foldedASCII := timelineIsASCII(spec.folded)
+	return s.ForEachTimelineEventRaw(caseID, collectionID, func(e model.Event, extraJSON string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !eventMatchesTimelineQuery(e, spec) {
+		if eventMatchesTimelineNonExtra(e, spec, foldedASCII) {
+			e.Extra = decodeTimelineExtra(extraJSON)
+			return fn(e)
+		}
+		if extraJSON == "" || extraJSON == "{}" || extraJSON == "null" {
 			return nil
 		}
-		return fn(e)
+		if !strings.ContainsRune(extraJSON, '\\') && !timelineContainsFoldFast(extraJSON, spec.folded, foldedASCII) {
+			return nil
+		}
+		e.Extra = decodeTimelineExtra(extraJSON)
+		for k, v := range e.Extra {
+			if timelineContainsFoldFast(k, spec.folded, foldedASCII) || timelineContainsFoldFast(v, spec.folded, foldedASCII) {
+				return fn(e)
+			}
+		}
+		return nil
 	})
+}
+
+func decodeTimelineExtra(extraJSON string) map[string]string {
+	m := map[string]string{}
+	if extraJSON == "" || extraJSON == "{}" || extraJSON == "null" {
+		return m
+	}
+	_ = json.Unmarshal([]byte(extraJSON), &m)
+	return m
 }
 
 // eventMatchesTimelineQuery reports whether one event, as serialized by this
 // endpoint, contains the folded term. Every field JSON would emit is covered;
 // see the file comment for the domain and for what is deliberately outside it.
 func eventMatchesTimelineQuery(e model.Event, spec timelineQuery) bool {
-	f := spec.folded
-	if timelineContainsFold(e.ID, f) ||
-		timelineContainsFold(e.CaseID, f) ||
-		timelineContainsFold(e.Host, f) ||
-		timelineContainsFold(e.User, f) ||
-		timelineContainsFold(e.EventType, f) ||
-		timelineContainsFold(e.Provider, f) ||
-		timelineContainsFold(e.ProcessName, f) ||
-		timelineContainsFold(e.ProcessPath, f) ||
-		timelineContainsFold(e.ParentProcessName, f) ||
-		timelineContainsFold(e.ParentProcessPath, f) ||
-		timelineContainsFold(e.CommandLine, f) ||
-		timelineContainsFold(e.FilePath, f) ||
-		timelineContainsFold(e.RegistryPath, f) ||
-		timelineContainsFold(e.NetworkSource, f) ||
-		timelineContainsFold(e.NetworkDest, f) ||
-		timelineContainsFold(e.ArtifactType, f) ||
-		timelineContainsFold(e.CollectionID, f) ||
-		timelineContainsFold(e.SourceFileID, f) ||
-		timelineContainsFold(e.SourceReference, f) ||
-		timelineContainsFold(e.Parser, f) ||
-		timelineContainsFold(e.RawEvidenceID, f) ||
-		timelineContainsFold(e.DedupHash, f) {
+	foldedASCII := timelineIsASCII(spec.folded)
+	if eventMatchesTimelineNonExtra(e, spec, foldedASCII) {
 		return true
 	}
 	for k, v := range e.Extra {
-		if timelineContainsFold(k, f) || timelineContainsFold(v, f) {
+		if timelineContainsFoldFast(k, spec.folded, foldedASCII) || timelineContainsFoldFast(v, spec.folded, foldedASCII) {
 			return true
 		}
 	}
+	return false
+}
+
+func eventMatchesTimelineNonExtra(e model.Event, spec timelineQuery, foldedASCII bool) bool {
+	f := spec.folded
+	if timelineContainsFoldFast(e.ID, f, foldedASCII) ||
+		timelineContainsFoldFast(e.CaseID, f, foldedASCII) ||
+		timelineContainsFoldFast(e.Host, f, foldedASCII) ||
+		timelineContainsFoldFast(e.User, f, foldedASCII) ||
+		timelineContainsFoldFast(e.EventType, f, foldedASCII) ||
+		timelineContainsFoldFast(e.Provider, f, foldedASCII) ||
+		timelineContainsFoldFast(e.ProcessName, f, foldedASCII) ||
+		timelineContainsFoldFast(e.ProcessPath, f, foldedASCII) ||
+		timelineContainsFoldFast(e.ParentProcessName, f, foldedASCII) ||
+		timelineContainsFoldFast(e.ParentProcessPath, f, foldedASCII) ||
+		timelineContainsFoldFast(e.CommandLine, f, foldedASCII) ||
+		timelineContainsFoldFast(e.FilePath, f, foldedASCII) ||
+		timelineContainsFoldFast(e.RegistryPath, f, foldedASCII) ||
+		timelineContainsFoldFast(e.NetworkSource, f, foldedASCII) ||
+		timelineContainsFoldFast(e.NetworkDest, f, foldedASCII) ||
+		timelineContainsFoldFast(e.ArtifactType, f, foldedASCII) ||
+		timelineContainsFoldFast(e.CollectionID, f, foldedASCII) ||
+		timelineContainsFoldFast(e.SourceFileID, f, foldedASCII) ||
+		timelineContainsFoldFast(e.SourceReference, f, foldedASCII) ||
+		timelineContainsFoldFast(e.Parser, f, foldedASCII) ||
+		timelineContainsFoldFast(e.RawEvidenceID, f, foldedASCII) ||
+		timelineContainsFoldFast(e.DedupHash, f, foldedASCII) {
+		return true
+	}
 	// time.Time marshals as RFC3339Nano; that is the text the caller sees.
-	if spec.timestampLike && timelineContainsFold(e.Timestamp.Format(time.RFC3339Nano), f) {
+	if spec.timestampLike && timelineContainsFoldFast(e.Timestamp.Format(time.RFC3339Nano), f, foldedASCII) {
 		return true
 	}
 	if spec.numericLike {
 		// The JSON rendering of the numeric fields. Integers are exactly
 		// strconv's base-10 form; confidence goes through encoding/json so
 		// its rendering cannot drift from the body.
-		if timelineContainsFold(timelineItoa(e.EventID), f) ||
-			timelineContainsFold(timelineItoa64(e.PID), f) ||
-			timelineContainsFold(timelineItoa64(e.PPID), f) ||
-			timelineContainsFold(timelineItoa(e.NetworkDestPort), f) ||
-			timelineContainsFold(timelineJSONFloat(e.Confidence), f) {
+		if timelineContainsFoldFast(timelineItoa(e.EventID), f, foldedASCII) ||
+			timelineContainsFoldFast(timelineItoa64(e.PID), f, foldedASCII) ||
+			timelineContainsFoldFast(timelineItoa64(e.PPID), f, foldedASCII) ||
+			timelineContainsFoldFast(timelineItoa(e.NetworkDestPort), f, foldedASCII) ||
+			timelineContainsFoldFast(timelineJSONFloat(e.Confidence), f, foldedASCII) {
 			return true
 		}
 	}
@@ -319,20 +357,17 @@ func eventMatchesTimelineQuery(e model.Event, spec timelineQuery) bool {
 // folded MUST already be folded by timelineFoldLower. It allocates nothing: the ASCII
 // path walks bytes, and the non-ASCII path walks runes on both sides.
 func timelineContainsFold(s, folded string) bool {
+	return timelineContainsFoldFast(s, folded, timelineIsASCII(folded))
+}
+
+func timelineContainsFoldFast(s, folded string, foldedASCII bool) bool {
 	if folded == "" {
 		return true
 	}
 	if len(folded) > len(s) {
 		return false
 	}
-	ascii := true
-	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			ascii = false
-			break
-		}
-	}
-	if ascii && timelineIsASCII(folded) {
+	if foldedASCII && timelineIsASCII(s) {
 		return timelineContainsFoldASCII(s, folded)
 	}
 	return timelineContainsFoldRunes(s, folded)

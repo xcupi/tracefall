@@ -160,6 +160,11 @@ func (e *DuplicateCaseError) Unwrap() error { return ErrDuplicateCase }
 type Service struct {
 	// Shared across request-bound Service copies; stores derived models only.
 	investigationModels *investigationModelCache
+	// Separate ChangeToken-validated cache for CaseSummary and Investigations
+	// list reads so dashboard/list reads never rescan all events on unchanged
+	// database revisions while keeping Investigation detail's cache isolated.
+	listInvestigations *investigationModelCache
+	summaryCache       *caseSummaryCache
 
 	parserStagingDir string
 	// seg holds the segmented-import policy and its in-memory live set. A
@@ -278,6 +283,8 @@ func (s *Service) SetParserStagingDir(dir string) { s.parserStagingDir = dir }
 func NewService(s *store.Store, files *casefiles.Store) *Service {
 	return &Service{
 		investigationModels: &investigationModelCache{},
+		listInvestigations:  &investigationModelCache{},
+		summaryCache:        &caseSummaryCache{},
 		seg:                 newSegmentedImport(),
 
 		store: s, files: files, vt: &vtConfiguration{gate: make(chan struct{}, 1)},
@@ -458,6 +465,19 @@ type Summary struct {
 }
 
 func (s *Service) CaseSummary(id string) (Summary, error) {
+	ctx := s.reqCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.summaryCache == nil {
+		return s.computeCaseSummary(ctx, id)
+	}
+	return s.summaryCache.get(ctx, id, s.store.ChangeToken, func() (Summary, error) {
+		return s.computeCaseSummary(ctx, id)
+	})
+}
+
+func (s *Service) computeCaseSummary(ctx context.Context, id string) (Summary, error) {
 	collections, err := s.store.ListCollections(id)
 	if err != nil {
 		return Summary{}, err
@@ -505,9 +525,18 @@ func (s *Service) CaseSummary(id string) (Summary, error) {
 		return Summary{}, err
 	}
 
-	investigations, err := s.caseInvestigations(id, findings, correlations)
-	if err != nil {
-		return Summary{}, err
+	var investigations []model.Investigation
+	if len(findings) > 0 || len(correlations) > 0 {
+		if s.listInvestigations != nil {
+			investigations, err = s.listInvestigations.get(ctx, id, s.store.ChangeToken, func() ([]model.Investigation, error) {
+				return s.caseInvestigationsCtx(ctx, id, findings, correlations)
+			})
+		} else {
+			investigations, err = s.caseInvestigationsCtx(ctx, id, findings, correlations)
+		}
+		if err != nil {
+			return Summary{}, err
+		}
 	}
 	invSevCounts := map[string]int{model.SeverityCritical: 0, model.SeverityHigh: 0, model.SeverityMedium: 0, model.SeverityLow: 0}
 	for _, inv := range investigations {
@@ -2944,6 +2973,13 @@ func (s *Service) ForEachTimelineEvent(caseID, collectionID string, fn func(mode
 	return s.store.ForEachEvent(caseID, fn)
 }
 
+func (s *Service) ForEachTimelineEventRaw(caseID, collectionID string, fn func(model.Event, string) error) error {
+	if collectionID != "" {
+		return s.store.ForEachEventInCollectionRaw(collectionID, fn)
+	}
+	return s.store.ForEachEventRaw(caseID, fn)
+}
+
 // MaxEventLookup bounds one EventsLookup request.
 const MaxEventLookup = 1000
 
@@ -3174,7 +3210,16 @@ func (s *Service) EventProvenance(caseID, eventID string) (EventProvenance, erro
 // with a deterministic risk score, confidence, and narrative. See
 // internal/investigate for the grouping/scoring/narrative algorithms.
 func (s *Service) Investigations(caseID string) ([]model.Investigation, error) {
-	return s.investigationsCtx(context.Background(), caseID)
+	ctx := s.reqCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.listInvestigations == nil {
+		return s.investigationsCtx(ctx, caseID)
+	}
+	return s.listInvestigations.get(ctx, caseID, s.store.ChangeToken, func() ([]model.Investigation, error) {
+		return s.investigationsCtx(ctx, caseID)
+	})
 }
 
 func (s *Service) investigationsCtx(ctx context.Context, caseID string) ([]model.Investigation, error) {
