@@ -3833,6 +3833,18 @@ function renderLLMIntegrationForm(st) {
   const destNote = st.configured && st.destination
     ? ` · ${esc(st.destination)} (${st.local ? "local" : "external"})`
     : "";
+  const presets = [
+    { id: "custom", label: "Custom OpenAI-compatible", base_url: "", model_placeholder: "e.g. deepseek-chat, gpt-4o-mini, llama3.1" },
+    { id: "deepseek", label: "DeepSeek", base_url: "https://api.deepseek.com", model_placeholder: "deepseek-chat" },
+    { id: "openai", label: "OpenAI", base_url: "https://api.openai.com/v1", model_placeholder: "gpt-4o-mini" },
+    { id: "gemini", label: "Google Gemini (OpenAI-compat)", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", model_placeholder: "gemini-2.5-flash" },
+    { id: "openrouter", label: "OpenRouter", base_url: "https://openrouter.ai/api/v1", model_placeholder: "anthropic/claude-sonnet-4" },
+    { id: "ollama", label: "Local Ollama", base_url: "http://127.0.0.1:11434/v1", model_placeholder: "llama3.1" },
+  ];
+  const normBase = String(st.base_url || "").trim().replace(/\/+$/, "");
+  const matched = presets.find((p) => p.base_url && p.base_url === normBase);
+  const selectedPreset = matched ? matched.id : "custom";
+  const modelPlaceholder = matched ? matched.model_placeholder : presets[0].model_placeholder;
   return `<section class="panel integration-settings" aria-labelledby="llm-integration-title">
     <h2 id="llm-integration-title">LLM API Integration</h2>
     <p id="llm-state" role="status"><strong>${st.configured ? "Configured" : "Not configured"}</strong> · ${managed ? "Managed by server environment" : st.configured ? "Saved on this server" : "No API key saved"}${destNote}</p>
@@ -3842,12 +3854,20 @@ function renderLLMIntegrationForm(st) {
     <form id="llm-settings-form" autocomplete="off">
       <div class="row">
         <div style="flex:1;min-width:220px">
+          <label for="llm-provider-preset">Provider preset (API key only)</label>
+          <select id="llm-provider-preset" ${st.editable ? "" : "disabled"}>
+            ${presets.map((p) => `<option value="${esc(p.id)}" data-base-url="${esc(p.base_url)}" data-model-placeholder="${esc(p.model_placeholder)}"${p.id === selectedPreset ? " selected" : ""}>${esc(p.label)}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <div style="flex:1;min-width:220px">
           <label for="llm-base-url">Base URL</label>
           <input type="url" id="llm-base-url" spellcheck="false" autocapitalize="off" placeholder="https://api.deepseek.com" value="${esc(st.base_url || "")}" ${st.editable ? "" : "disabled"} />
         </div>
         <div style="flex:1;min-width:180px">
           <label for="llm-model">Model</label>
-          <input type="text" id="llm-model" spellcheck="false" autocapitalize="off" placeholder="e.g. deepseek-chat, gpt-4o-mini, llama3.1" value="${esc(st.model || "")}" required ${st.editable ? "" : "disabled"} />
+          <input type="text" id="llm-model" spellcheck="false" autocapitalize="off" placeholder="${esc(modelPlaceholder)}" value="${esc(st.model || "")}" required ${st.editable ? "" : "disabled"} />
         </div>
       </div>
       <label for="llm-api-key">${st.configured && !managed ? "API key (leave blank to keep saved key)" : "API key"}</label>
@@ -3868,6 +3888,25 @@ function renderLLMIntegrationForm(st) {
   </section>`;
 }
 
+function applyLLMProviderPreset(presetSelect, baseInput, modelInput) {
+  if (!presetSelect || !baseInput || !modelInput) return;
+  const opt = presetSelect.options && presetSelect.selectedIndex >= 0
+    ? presetSelect.options[presetSelect.selectedIndex]
+    : null;
+  if (!opt) return;
+  const presetBase = (opt.getAttribute("data-base-url") || "").trim();
+  const presetModel = (opt.getAttribute("data-model-placeholder") || "").trim();
+  if (presetBase) {
+    baseInput.value = presetBase;
+  }
+  if (presetModel) {
+    modelInput.placeholder = presetModel;
+    if (presetBase && !modelInput.value.trim()) {
+      modelInput.value = presetModel;
+    }
+  }
+}
+
 async function renderLLMIntegration(root) {
   const content = root.querySelector("#llm-settings-content");
   const endpoint = "/admin/integrations/llm";
@@ -3877,6 +3916,7 @@ async function renderLLMIntegration(root) {
     const mount = () => {
       content.innerHTML = renderLLMIntegrationForm(st);
       const form = content.querySelector("#llm-settings-form");
+      const presetSelect = content.querySelector("#llm-provider-preset");
       const baseInput = content.querySelector("#llm-base-url");
       const modelInput = content.querySelector("#llm-model");
       const keyInput = content.querySelector("#llm-api-key");
@@ -3887,6 +3927,7 @@ async function renderLLMIntegration(root) {
       const msg = content.querySelector("#llm-settings-msg");
       let busy = false;
       const sync = () => {
+        if (presetSelect) presetSelect.disabled = busy || !st.editable;
         baseInput.disabled = busy || !st.editable;
         modelInput.disabled = busy || !st.editable;
         keyInput.disabled = busy || !st.editable;
@@ -3895,6 +3936,24 @@ async function renderLLMIntegration(root) {
         ack.disabled = busy || !st.configured;
         test.disabled = busy || !st.configured || !ack.checked || keyInput.value.length > 0;
       };
+      if (presetSelect) {
+        presetSelect.addEventListener("change", () => {
+          applyLLMProviderPreset(presetSelect, baseInput, modelInput);
+        });
+      }
+      baseInput.addEventListener("input", () => {
+        if (!presetSelect) return;
+        const norm = baseInput.value.trim().replace(/\/+$/, "");
+        let matched = "custom";
+        for (const opt of presetSelect.options) {
+          const b = (opt.getAttribute("data-base-url") || "").trim();
+          if (b && b === norm) {
+            matched = opt.value;
+            break;
+          }
+        }
+        presetSelect.value = matched;
+      });
       ack.addEventListener("change", sync);
       keyInput.addEventListener("input", sync);
       const act = async (method, suffix, body) => {

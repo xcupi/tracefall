@@ -112,6 +112,9 @@ func TestPipeline_AutoUploadToVerifiedReportEndToEnd(t *testing.T) {
 	if done.Result["ai_status"] != PipelineAISkippedUnconfigured || done.Result["ai_insight_added"] != false {
 		t.Fatalf("unexpected AI status when unconfigured: %+v", done.Result)
 	}
+	if done.Result["ai_review_status"] != PipelineAISkippedUnconfigured || done.Result["ai_review_insight_added"] == true {
+		t.Fatalf("unexpected AI review status when unconfigured: %+v", done.Result)
+	}
 
 	files := verifyStoredReportBundle(t, mux, c.ID, reportSHA)
 	if !strings.Contains(string(files["report.html"]), "Auto Upload Report") {
@@ -142,6 +145,11 @@ func TestPipeline_AutoEnrichWithFakeLLMAndPseudonymization(t *testing.T) {
 		if u == "" {
 			u = "[USER_1]"
 		}
+		if strings.Contains(user, "BOUNDED PARSED CASE REVIEW:") {
+			return http.StatusOK, chatBody(
+				"gap | Additional script-block telemetry is not recorded on " + h + " for the " + u + " execution window. [F1, K1]\n" +
+					"next_check | Review surrounding persistence artifacts on " + h + " for follow-on activity. [F2, E1]")
+		}
 		return http.StatusOK, chatBody(
 			u + " launched suspicious activity on " + h + " matching the deterministic detections. [F1, E1]\n" +
 				"Persistence and execution artifacts corroborate the primary finding. [F2]")
@@ -170,17 +178,25 @@ func TestPipeline_AutoEnrichWithFakeLLMAndPseudonymization(t *testing.T) {
 	if done.Result["ai_status"] != PipelineAIAdded || done.Result["ai_insight_added"] != true {
 		t.Fatalf("expected ai_status=added ai_insight_added=true, got %+v", done.Result)
 	}
-	if stub.count() != 1 {
-		t.Fatalf("expected 1 outbound LLM call, got %d", stub.count())
+	if done.Result["ai_review_status"] != PipelineAIAdded || done.Result["ai_review_insight_added"] != true {
+		t.Fatalf("expected ai_review_status=added ai_review_insight_added=true, got %+v", done.Result)
 	}
-	sentLower := strings.ToLower(string(stub.last().Raw))
-	for _, rawVal := range []string{"wkstn-042", "jdoe"} {
-		if strings.Contains(sentLower, rawVal) {
-			t.Fatalf("raw identifying value %q leaked to fake LLM payload: %s", rawVal, stub.last().User)
+	if stub.count() != 2 {
+		t.Fatalf("expected 2 outbound LLM calls (narrative + case review), got %d", stub.count())
+	}
+	stub.mu.Lock()
+	reqs := append([]llmReq(nil), stub.reqs...)
+	stub.mu.Unlock()
+	for i, rq := range reqs {
+		sentLower := strings.ToLower(string(rq.Raw))
+		for _, rawVal := range []string{"wkstn-042", "jdoe"} {
+			if strings.Contains(sentLower, rawVal) {
+				t.Fatalf("raw identifying value %q leaked to fake LLM payload #%d: %s", rawVal, i+1, rq.User)
+			}
 		}
-	}
-	if !hostTokRe.MatchString(stub.last().User) {
-		t.Errorf("expected pseudonymized host token in LLM payload, got: %s", stub.last().User)
+		if !hostTokRe.MatchString(rq.User) {
+			t.Errorf("expected pseudonymized host token in LLM payload #%d, got: %s", i+1, rq.User)
+		}
 	}
 
 	reportSHA, _ := done.Result["report_sha256"].(string)
@@ -188,6 +204,9 @@ func TestPipeline_AutoEnrichWithFakeLLMAndPseudonymization(t *testing.T) {
 	html := string(files["report.html"])
 	if !strings.Contains(html, "launched suspicious activity on") {
 		t.Error("expected validated AI narrative sentence to be included in generated report Appendix E")
+	}
+	if !strings.Contains(html, "<h3>Appendix F") || !strings.Contains(html, "Additional script-block telemetry is not recorded on") {
+		t.Error("expected validated Additional AI Case Review commentary to be included in generated report Appendix F")
 	}
 }
 
@@ -221,6 +240,9 @@ func TestPipeline_AutoEnrichLLMErrorIsNonFatalAndReportStillGenerated(t *testing
 	if done.Result["ai_status"] != PipelineAIFailedNonFatal || done.Result["ai_insight_added"] != false {
 		t.Fatalf("expected ai_status=failed_nonfatal ai_insight_added=false, got %+v", done.Result)
 	}
+	if done.Result["ai_review_status"] != PipelineAIFailedNonFatal || done.Result["ai_review_insight_added"] == true {
+		t.Fatalf("expected ai_review_status=failed_nonfatal, got %+v", done.Result)
+	}
 	reportFile, _ := done.Result["report_file"].(string)
 	reportSHA, _ := done.Result["report_sha256"].(string)
 	if reportFile == "" || reportSHA == "" {
@@ -252,8 +274,14 @@ func TestPipeline_AutoEnrichNoAdditionalInsightIsNonFatal(t *testing.T) {
 	if done.Result["ai_status"] != PipelineAINoAdditionalInsight || done.Result["ai_insight_added"] != false {
 		t.Fatalf("expected no_additional_insight, got %+v", done.Result)
 	}
+	if done.Result["ai_review_status"] != PipelineAINoAdditionalInsight || done.Result["ai_review_insight_added"] == true {
+		t.Fatalf("expected ai_review_status=no_additional_insight, got %+v", done.Result)
+	}
 	reportSHA, _ := done.Result["report_sha256"].(string)
-	verifyStoredReportBundle(t, mux, c.ID, reportSHA)
+	files := verifyStoredReportBundle(t, mux, c.ID, reportSHA)
+	if strings.Contains(string(files["report.html"]), "Appendix F") {
+		t.Fatal("Appendix F must be omitted when case review added no additional insight")
+	}
 }
 
 func TestPipeline_AutoEnrichRespectsEgressNoneAndMakesZeroLLMCalls(t *testing.T) {
@@ -272,6 +300,9 @@ func TestPipeline_AutoEnrichRespectsEgressNoneAndMakesZeroLLMCalls(t *testing.T)
 	}
 	if done.Result["ai_status"] != PipelineAISkippedEgress || done.Result["ai_insight_added"] != false {
 		t.Fatalf("expected skipped_egress, got %+v", done.Result)
+	}
+	if done.Result["ai_review_status"] != PipelineAISkippedEgress || done.Result["ai_review_insight_added"] == true {
+		t.Fatalf("expected ai_review_status=skipped_egress, got %+v", done.Result)
 	}
 	if stub.count() != 0 {
 		t.Fatalf("remote LLM was called %d times despite egress=none", stub.count())
@@ -533,7 +564,7 @@ func TestPipeline_AutoEnrichDisableAndLocalAndBatchValidation(t *testing.T) {
 	cDisabled := mustCreateCase(t, mux, "AI Disabled")
 	_, jobDis := enqueue(t, mux, cDisabled.ID, map[string]any{"local_path": synthPath, "include_ai": false})
 	doneDis := waitPipelineJob(t, mux, cDisabled.ID, jobDis.ID)
-	if doneDis.Status != model.JobSucceeded || doneDis.Result["ai_status"] != PipelineAISkippedDisabled || doneDis.Result["ai_insight_added"] != false {
+	if doneDis.Status != model.JobSucceeded || doneDis.Result["ai_status"] != PipelineAISkippedDisabled || doneDis.Result["ai_insight_added"] != false || doneDis.Result["ai_review_status"] != PipelineAISkippedDisabled {
 		t.Fatalf("expected skipped_disabled, got %+v", doneDis)
 	}
 	if stub.count() != 0 {
@@ -543,11 +574,11 @@ func TestPipeline_AutoEnrichDisableAndLocalAndBatchValidation(t *testing.T) {
 	cLocal := mustCreateCase(t, mux, "Local LLM Auto")
 	_, jobLoc := enqueue(t, mux, cLocal.ID, map[string]any{"local_path": synthPath})
 	doneLoc := waitPipelineJob(t, mux, cLocal.ID, jobLoc.ID)
-	if doneLoc.Status != model.JobSucceeded || doneLoc.Result["ai_status"] != PipelineAIAdded || doneLoc.Result["ai_insight_added"] != true {
-		t.Fatalf("expected local LLM auto-enrich added, got %+v", doneLoc)
+	if doneLoc.Status != model.JobSucceeded || doneLoc.Result["ai_status"] != PipelineAIAdded || doneLoc.Result["ai_insight_added"] != true || doneLoc.Result["ai_review_status"] != PipelineAIAdded || doneLoc.Result["ai_review_insight_added"] != true {
+		t.Fatalf("expected local LLM auto-enrich added for both narrative and review, got %+v", doneLoc)
 	}
-	if stub.count() != 1 {
-		t.Fatalf("expected 1 local LLM call, got %d", stub.count())
+	if stub.count() != 2 {
+		t.Fatalf("expected 2 local LLM calls (narrative + case review), got %d", stub.count())
 	}
 
 	// 2. Batch upload_ids validation: duplicates, mixed modes, and cross-case uploads are rejected.
@@ -574,5 +605,93 @@ func TestPipeline_AutoEnrichDisableAndLocalAndBatchValidation(t *testing.T) {
 	st, err := svc.store.GetUploadSession(u1.ID)
 	if err != nil || st.Status != model.UploadComplete {
 		t.Fatalf("u1 status after rejected batch = %q (err=%v), want complete", st.Status, err)
+	}
+}
+
+func TestPipeline_AutoEnrichCaseReviewNoAdditionalInsightOmitsAppendixF(t *testing.T) {
+	svc := newTestService(t)
+	svc.pipe.poll = 10 * time.Millisecond
+	mux := routerFor(svc)
+	startWorker(t, svc)
+	c := mustCreateCase(t, mux, "Case Review No Additional Insight")
+
+	stub := newLLMStub(t, svc, false)
+	stub.answer = func(user string) (int, string) {
+		if strings.Contains(user, "BOUNDED PARSED CASE REVIEW:") {
+			return http.StatusOK, chatBody("NO_ADDITIONAL_INSIGHT")
+		}
+		h := hostTokRe.FindString(user)
+		if h == "" {
+			h = "[HOST_1]"
+		}
+		return http.StatusOK, chatBody("Cross-artifact execution on " + h + " links the primary findings. [F1, E1]")
+	}
+	if rec := doJSON(t, mux, "PUT", "/api/cases/"+c.ID+"/egress", map[string]string{"level": "pseudonymized"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("set egress: %d %s", rec.Code, rec.Body.String())
+	}
+
+	_, job := enqueue(t, mux, c.ID, map[string]any{"local_path": synthPath})
+	done := waitPipelineJob(t, mux, c.ID, job.ID)
+	if done.Status != model.JobSucceeded || done.Stage != model.StageComplete {
+		t.Fatalf("job = %+v", done)
+	}
+	if done.Result["ai_status"] != PipelineAIAdded || done.Result["ai_insight_added"] != true {
+		t.Fatalf("expected narrative added, got %+v", done.Result)
+	}
+	if done.Result["ai_review_status"] != PipelineAINoAdditionalInsight || done.Result["ai_review_insight_added"] == true {
+		t.Fatalf("expected ai_review_status=no_additional_insight and ai_review_insight_added=false, got %+v", done.Result)
+	}
+	if stub.count() != 2 {
+		t.Fatalf("expected 2 LLM calls, got %d", stub.count())
+	}
+
+	reportSHA, _ := done.Result["report_sha256"].(string)
+	files := verifyStoredReportBundle(t, mux, c.ID, reportSHA)
+	html := string(files["report.html"])
+	if !strings.Contains(html, "<h3>Appendix E") {
+		t.Error("expected Appendix E to remain present when narrative added insight")
+	}
+	if strings.Contains(html, "Appendix F") {
+		t.Fatal("Appendix F must be completely omitted when Case Review replied NO_ADDITIONAL_INSIGHT")
+	}
+}
+
+func TestPipeline_AutoEnrichCaseReviewHTTP500IsNonFatal(t *testing.T) {
+	svc := newTestService(t)
+	svc.pipe.poll = 10 * time.Millisecond
+	mux := routerFor(svc)
+	startWorker(t, svc)
+	c := mustCreateCase(t, mux, "Case Review HTTP 500")
+
+	stub := newLLMStub(t, svc, false)
+	stub.answer = func(user string) (int, string) {
+		if strings.Contains(user, "BOUNDED PARSED CASE REVIEW:") {
+			return http.StatusInternalServerError, `{"error":{"message":"upstream review outage"}}`
+		}
+		h := hostTokRe.FindString(user)
+		if h == "" {
+			h = "[HOST_1]"
+		}
+		return http.StatusOK, chatBody("Correlated detections observed on " + h + ". [F1]")
+	}
+	if rec := doJSON(t, mux, "PUT", "/api/cases/"+c.ID+"/egress", map[string]string{"level": "pseudonymized"}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("set egress: %d %s", rec.Code, rec.Body.String())
+	}
+
+	_, job := enqueue(t, mux, c.ID, map[string]any{"local_path": synthPath})
+	done := waitPipelineJob(t, mux, c.ID, job.ID)
+	if done.Status != model.JobSucceeded || done.Stage != model.StageComplete {
+		t.Fatalf("pipeline must succeed even when Case Review returns HTTP 500: %+v", done)
+	}
+	if done.Result["ai_status"] != PipelineAIAdded || done.Result["ai_insight_added"] != true {
+		t.Fatalf("expected narrative added, got %+v", done.Result)
+	}
+	if done.Result["ai_review_status"] != PipelineAIFailedNonFatal || done.Result["ai_review_insight_added"] == true {
+		t.Fatalf("expected ai_review_status=failed_nonfatal, got %+v", done.Result)
+	}
+	reportSHA, _ := done.Result["report_sha256"].(string)
+	files := verifyStoredReportBundle(t, mux, c.ID, reportSHA)
+	if strings.Contains(string(files["report.html"]), "Appendix F") {
+		t.Fatal("Appendix F must be omitted when Case Review failed with HTTP 500")
 	}
 }

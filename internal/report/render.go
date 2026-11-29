@@ -62,6 +62,7 @@ var reportTmpl = template.Must(template.New("report").Funcs(template.FuncMap{
 		}
 		return "sev-none"
 	},
+	"overviewSVG": RenderOverviewSVG,
 }).Parse(reportHTML))
 
 const reportHTML = `{{define "observation"}}
@@ -115,6 +116,8 @@ const reportHTML = `{{define "observation"}}
   .warn { border: 2px solid #9a6700; background: #fff8e1; padding: 10px 14px; margin: 14px 0; }
   .finding { border: 1px solid var(--line); padding: 4px 16px 10px; margin: 16px 0; }
   .finding h3 { margin-top: 12px; }
+  .overview-chart { margin: 14px 0 18px; break-inside: avoid; }
+  .overview-chart svg { width: 100%; max-width: 880px; height: auto; display: block; }
   ul { margin: 4px 0 8px 20px; padding: 0; }
   nav ol { margin: 6px 0 0 20px; padding: 0; }
   footer { margin-top: 40px; border-top: 1px solid var(--line); padding-top: 10px; color: var(--muted); font-size: 12px; }
@@ -124,7 +127,7 @@ const reportHTML = `{{define "observation"}}
     tr { page-break-inside: avoid; }
     .finding h3 { break-after: avoid; }
     h3, h4 { break-after: avoid; }
-    .warn, .sev-critical, .sev-high, .sev-medium, .sev-low { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .warn, .sev-critical, .sev-high, .sev-medium, .sev-low, .overview-chart svg { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   }
   @page { size: A4; margin: 16mm 14mm; }
 </style>
@@ -174,6 +177,7 @@ const reportHTML = `{{define "observation"}}
   <tr>{{range .Summary.Severity}}<th class="num">{{.Name}}</th>{{end}}</tr>
   <tr>{{range .Summary.Severity}}<td class="num">{{.N}}</td>{{end}}</tr>
 </table>
+{{with overviewSVG .}}<figure class="overview-chart">{{.}}</figure>{{end}}
 {{if .Investigations}}
 <h4>Highest-ranked investigations</h4>
 <table>
@@ -391,9 +395,12 @@ const reportHTML = `{{define "observation"}}
   <li>A recorded digest shows that two reads of the evidence agree. It is not a third-party timestamp or a signature, and it says nothing about the evidence before ingestion.</li>
   <li>A timestamp is meaningful only with its recorded clock basis. Local readings with an unknown zone and partial dates are preserved without an invented UTC instant. Recorded host time zones and capture-clock estimates are stated separately; original timestamps are not silently corrected.</li>
   <li>Findings are indications produced by fixed rules. A finding may be a false positive, and the absence of a finding is not proof of absence.</li>
-  {{if .Narrative.Usable}}<li>A language model drafted the summary in Appendix E, which is labelled as a draft and is not evidence. No other part of this report was produced with one. Every other statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>
-  {{else if .Narrative.NoAdditionalInsight}}<li>A language model was queried for supplementary analysis but added no additional insight beyond deterministic findings, so no AI narrative prose is included in this report. Every statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>
+  {{if and .Narrative.Usable (and .CaseReview.Usable (not .CaseReview.NoAdditionalInsight))}}<li>A language model drafted the summary in Appendix E and the additional case review commentary in Appendix F, both labelled as non-evidence drafts. No other part of this report was produced with one. Every other statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>
+  {{else if .Narrative.Usable}}<li>A language model drafted the summary in Appendix E, which is labelled as a draft and is not evidence. No other part of this report was produced with one. Every other statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>
+  {{else if and .CaseReview.Usable (not .CaseReview.NoAdditionalInsight)}}<li>A language model drafted the additional case review commentary in Appendix F, which is labelled as non-evidence commentary. No other part of this report was produced with one. Every other statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>
+  {{else if or .Narrative.NoAdditionalInsight .CaseReview.NoAdditionalInsight}}<li>A language model was queried for supplementary analysis but added no additional insight beyond deterministic findings, so no AI narrative prose is included in this report. Every statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>
   {{else if .Narrative.Requested}}<li>A language model was asked for a summary (Appendix E) and returned nothing usable, so no part of this report was produced with one. Every statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>
+  {{else if .CaseReview.Requested}}<li>A language model was asked for an additional case review and returned nothing usable, so no part of this report was produced with one. Every statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>
   {{else}}<li>No artificial intelligence or large language model was used to produce any part of this report. Every statement is either fixed text or a value taken from the case data, with one labelled exception: Appendix D quotes what an outside reputation service answered about file hashes, and says so.</li>{{end}}
 </ul>
 
@@ -468,6 +475,21 @@ const reportHTML = `{{define "observation"}}
 {{else}}
 <p>No language-model summary was requested for this case.</p>
 {{end}}
+{{end}}
+{{end}}
+
+{{if and .CaseReview.Usable (not .CaseReview.NoAdditionalInsight)}}
+<h3>Appendix F &mdash; Additional AI Case Review (not evidence)</h3>
+{{with .CaseReview}}
+<p class="small"><strong>Requested:</strong> {{.RequestedAt}} UTC &middot; <strong>Model:</strong> <span class="mono">{{.Model}}</span> &middot;
+  {{if .Local}}<strong>Ran on:</strong> a model on the machine that made this report ({{.Destination}}){{else}}<strong>Sent to:</strong> <span class="mono">{{.Destination}}</span>, another machine{{end}}.
+  Bounded partial parsed-case review ({{.EventsIncluded}}/{{.EventsTotal}} event(s), {{.FindingsIncluded}} finding(s), {{.CorrelationsIncluded}} correlation(s)). Names, addresses, identifiers and hashes were replaced by tokens before the packet left, and restored here; secrets and prohibited raw bodies were removed. The exact text sent is stored with the case; its SHA-256 is <span class="mono wrap">{{.PayloadSHA256}}</span>.{{if or .PromptTokens .CompletionTokens}} Tokens used: {{.PromptTokens}} in, {{.CompletionTokens}} out.{{end}}</p>
+{{if .Stale}}<p><strong>The case data changed after this review was written.</strong> It describes an earlier state and should be requested again.</p>{{end}}
+<p class="small"><strong>This is optional AI commentary on bounded parsed data, not a finding and not evidence.</strong> Each kept item was checked mechanically for valid references, issued tokens, and numbers present in the packet. <strong>Whether an item is true was not checked.</strong> Read each item against the cited records.</p>
+<ol>
+  {{range .Sentences}}<li>{{if .Kind}}<span class="badge sev-none">{{.Kind}}</span> {{end}}{{.Text}} <span class="small mono muted">[{{.Cites}}]</span></li>{{end}}
+</ol>
+{{if .Rejected}}<p class="small muted">{{.Rejected}} line(s) of the model's answer were dropped by validation:{{range .Reasons}} {{.Key}} ({{.Value}});{{end}}</p>{{end}}
 {{end}}
 {{end}}
 

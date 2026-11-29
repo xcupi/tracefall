@@ -41,3 +41,39 @@ type NarrativeSentence struct {
 	// Cites are labels such as "F-003" or "event 3f2a..." .
 	Cites string
 }
+
+// CaseReview is Appendix F: optional additional AI commentary on bounded parsed
+// case data (events, findings, correlations, coverage). It is ONLY rendered in
+// the report when Usable is true and NoAdditionalInsight is false; otherwise
+// Appendix F is omitted completely.
+type CaseReview struct {
+	Requested           bool
+	Usable              bool
+	NoAdditionalInsight bool
+
+	RequestedAt          string
+	Destination          string
+	Local                bool
+	Model                string
+	Error                string
+	Scope                string
+	EventsIncluded       int
+	EventsTotal          int
+	FindingsIncluded     int
+	CorrelationsIncluded int
+
+	Sentences        []CaseReviewSentence
+	Rejected         int
+	Reasons          []KV
+	PayloadSHA256    string
+	PromptTokens     int
+	CompletionTokens int
+	Stale            bool
+}
+
+// CaseReviewSentence is one validated commentary item from Appendix F.
+type CaseReviewSentence struct {
+	Kind  string
+	Text  string
+	Cites string
+}

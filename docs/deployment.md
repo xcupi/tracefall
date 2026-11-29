@@ -310,3 +310,100 @@ A self-signed certificate for a lab:
 Checked against a running server: HTTPS (HTTP/2) answers, TLS 1.1 is rejected
 by the server, a plain HTTP request to the TLS port is refused, and the
 startup of a LAN bind without TLS fails with an explanation.
+
+## Production deployment packaging
+
+Ready-to-use container and bare-metal packaging lives under `deploy/`:
+
+- `deploy/Dockerfile`: multi-stage build (`golang:1.26-bookworm` builder to
+  `debian:bookworm-slim` runtime) bundling `tracefall`, `tracefall-inspect`,
+  `bubblewrap`, `chromium` (for headless PDF reports), and Python 3 +
+  Volatility 3 in `/opt/volatility3`. Runs as non-root user `tracefall` with
+  persistent volume `/var/lib/tracefall`, exposes port `8080`, and defines a
+  `HEALTHCHECK` against `/api/healthz`.
+- `deploy/docker-compose.yml`: ready-to-run Compose stack mounting
+  `/var/lib/tracefall` as a named volume, mounting `./evidence:/evidence:ro`
+  read-only for server-path ingestion (`TRACEFALL_EVIDENCE_ROOTS=/evidence`),
+  and documenting commented environment variables for `TRACEFALL_LLM_BASE_URL`,
+  `TRACEFALL_LLM_MODEL`, `TRACEFALL_LLM_API_KEY`, `TRACEFALL_VOLATILITY`, and
+  `TRACEFALL_VT_API_KEY`.
+- `deploy/tracefall.service`: hardened `systemd` unit file for bare-metal Linux
+  forensic servers running `/usr/local/bin/tracefall --status-read-isolation`
+  with `EnvironmentFile=/etc/tracefall/tracefall.env` and `Restart=on-failure`.
+
+### Running with Docker Compose
+
+```bash
+mkdir -p deploy/evidence
+docker compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.yml logs -f tracefall
+```
+
+Check container health:
+
+```bash
+curl -fsS http://127.0.0.1:8080/api/healthz
+```
+
+**Note on `bubblewrap` (`bwrap`) sandboxing inside Docker:** Tracefall isolates
+untrusted parser workers and Volatility 3 executions using `bwrap` user/mount
+namespaces. Docker's default seccomp profile blocks `unshare(2)`/`clone(2)`.
+To keep `bwrap` isolation active inside Docker, either supply a custom seccomp
+profile permitting user/mount namespaces or uncomment `cap_add: [SYS_ADMIN]`
+and `security_opt: [seccomp=unconfined]` in `deploy/docker-compose.yml`.
+Never expose port `8080` directly to an untrusted network without a TLS reverse
+proxy (or native `-tls-cert`/`-tls-key`) and `TRACEFALL_AUTH=on`.
+
+### Running on bare-metal Linux with systemd
+
+1. Build and install binaries:
+
+   ```bash
+   go build -trimpath -o /usr/local/bin/tracefall ./cmd/tracefall
+   go build -trimpath -o /usr/local/bin/tracefall-inspect ./cmd/tracefall-inspect
+   ```
+
+2. Create the service user, state directory, and environment file:
+
+   ```bash
+   sudo useradd --system --home-dir /var/lib/tracefall --shell /usr/sbin/nologin tracefall
+   sudo install -d -m 0700 -o tracefall -g tracefall /var/lib/tracefall /var/lib/tracefall/data
+   sudo install -d -m 0750 -o root -g tracefall /etc/tracefall
+   ```
+
+3. Populate `/etc/tracefall/tracefall.env` (`chmod 0640`, owned by `root:tracefall`):
+
+   ```dotenv
+   TRACEFALL_HOST=127.0.0.1
+   TRACEFALL_PORT=8080
+   TRACEFALL_DB=/var/lib/tracefall/tracefall.db
+   TRACEFALL_DATA_DIR=/var/lib/tracefall/data
+   TRACEFALL_AUTH=on
+   TRACEFALL_EVIDENCE_ROOTS=/srv/evidence
+   # Optional: TLS (required for non-loopback binds unless behind a TLS reverse proxy)
+   # TRACEFALL_TLS_CERT=/etc/tracefall/cert.pem
+   # TRACEFALL_TLS_KEY=/etc/tracefall/key.pem
+   # Optional: Volatility 3
+   # TRACEFALL_VOLATILITY=/opt/volatility3/bin/vol
+   # TRACEFALL_VOLATILITY_SYMBOLS=/var/lib/tracefall/vol-symbols
+   # TRACEFALL_VOLATILITY_CACHE=/var/lib/tracefall/vol-cache
+   # Optional: API-key-only LLM integration
+   # TRACEFALL_LLM_BASE_URL=https://api.deepseek.com
+   # TRACEFALL_LLM_MODEL=deepseek-chat
+   # TRACEFALL_LLM_API_KEY=your-provider-api-key
+   ```
+
+4. Install and start the `systemd` service:
+
+   ```bash
+   sudo install -m 0644 deploy/tracefall.service /etc/systemd/system/tracefall.service
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now tracefall.service
+   sudo systemctl status tracefall.service
+   ```
+
+`deploy/tracefall.service` starts Tracefall with `--status-read-isolation` so
+status/read endpoints stay responsive during heavy imports, and applies
+filesystem/kernel hardening (`ProtectSystem=strict`, `ProtectHome=yes`,
+`PrivateTmp=yes`, `UMask=0077`) while preserving unprivileged namespace support
+for `bubblewrap` parser and Volatility isolation.

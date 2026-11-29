@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -371,4 +372,181 @@ func (s *Service) admitCaseReviewOutcome(ctx context.Context, caseID string, row
 	run.mu.Lock()
 	run.st.State, run.st.Reason, run.st.FinishedAt = state, reason, time.Now().UTC().Format(time.RFC3339)
 	run.mu.Unlock()
+}
+
+// runCaseReviewForPipeline runs Tracefall's bounded, pseudonymized Additional AI
+// Case Review synchronously inside the ingest pipeline's optional StageEnrich.
+//
+// It enforces the exact same fail-closed egress, pseudonymization, prohibited-body
+// scrubbing, leak gate (narrative.PrepareReview / ErrLeak), mechanical validation
+// (pr.Validate), and Value-Add Gate (NO_ADDITIONAL_INSIGHT / NoAdditionalInsight)
+// as StartCaseReview (ZERO bypass).
+//
+// Every error, refusal, timeout, or no_additional_insight result is strictly
+// non-fatal so the ingest pipeline always proceeds to deterministic report
+// generation.
+func (s *Service) runCaseReviewForPipeline(ctx context.Context, caseID string) (string, bool) {
+	c, release, leaseErr := s.llm.acquire()
+	if leaseErr != nil {
+		slog.Warn("pipeline: case review skipped; llm provider busy", "case", caseID, "error", leaseErr)
+		return PipelineAIFailedNonFatal, false
+	}
+	released := false
+	releaseOnce := func() {
+		if !released {
+			released = true
+			release()
+		}
+	}
+	defer releaseOnce()
+
+	lvl, err := s.EgressLevel(caseID)
+	if err != nil {
+		slog.Warn("pipeline: case review failed to read egress level", "case", caseID, "error", err)
+		return PipelineAIFailedNonFatal, false
+	}
+	configured, allowed, local := narrativeAllowed(c, lvl)
+	if !configured {
+		return PipelineAISkippedUnconfigured, false
+	}
+	if !allowed {
+		return PipelineAISkippedEgress, false
+	}
+
+	s.review.mu.Lock()
+	if r := s.review.runs[caseID]; r != nil && r.snapshot().State == "running" {
+		s.review.mu.Unlock()
+		slog.Warn("pipeline: case review skipped; another review run is active", "case", caseID)
+		return PipelineAIFailedNonFatal, false
+	}
+	s.review.mu.Unlock()
+
+	pr, err := s.prepareCaseReview(caseID)
+	if err != nil {
+		if errors.Is(err, errReviewEmpty) {
+			return PipelineAISkippedNoFindings, false
+		}
+		slog.Warn("pipeline: case review refused or failed before send (non-fatal)", "case", caseID, "error", err)
+		return PipelineAIFailedNonFatal, false
+	}
+
+	host, _ := c.Destination()
+	sum := payloadHash(pr.System, pr.User)
+	now := time.Now().UTC()
+	row := store.CaseReview{
+		FrozenVT: pr.FrozenVT,
+		Privacy:  &pr.Privacy,
+		Narrative: model.Narrative{
+			ID:            uuid.NewString(),
+			CaseID:        caseID,
+			CreatedAt:     now,
+			Destination:   host,
+			Local:         local,
+			Model:         c.ModelName(),
+			PayloadSystem: pr.System,
+			PayloadUser:   pr.User,
+			PayloadSHA256: sum,
+			FindingIDs:    pr.FindingIDs,
+			RequestedBy:   s.auditActor(),
+			SentencesJSON: "[]",
+			Status:        model.NarrativeError,
+			Error:         "request not completed (running or interrupted); no automatic resume",
+		},
+		Coverage:    pr.Coverage,
+		Fingerprint: pr.Fingerprint,
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	run := &narrativeRun{
+		cancel:         cancel,
+		externalReview: !local,
+		st:             NarrativeRun{State: "running", StartedAt: now.Format(time.RFC3339)},
+	}
+
+	s.review.mu.Lock()
+	if r := s.review.runs[caseID]; r != nil && r.snapshot().State == "running" {
+		s.review.mu.Unlock()
+		cancel()
+		slog.Warn("pipeline: case review skipped; another review run started concurrently", "case", caseID)
+		return PipelineAIFailedNonFatal, false
+	}
+	if curLvl, policyErr := s.EgressLevel(caseID); policyErr != nil {
+		s.review.mu.Unlock()
+		cancel()
+		slog.Warn("pipeline: case review failed to re-check egress level", "case", caseID, "error", policyErr)
+		return PipelineAIFailedNonFatal, false
+	} else if _, stillAllowed, _ := narrativeAllowed(c, curLvl); !stillAllowed {
+		s.review.mu.Unlock()
+		cancel()
+		return PipelineAISkippedEgress, false
+	}
+	if err := s.store.SaveCaseReview(row); err != nil {
+		s.review.mu.Unlock()
+		cancel()
+		slog.Warn("pipeline: case review failed to persist initial request (non-fatal)", "case", caseID, "error", err)
+		return PipelineAIFailedNonFatal, false
+	}
+	s.review.runs[caseID] = run
+	s.audit(caseID, "case_review_requested", model.TargetCase, caseID, fmt.Sprintf(
+		"Automated pipeline prepared one bounded partial parsed-case review to %s, model %s, egress %s: %d/%d events, %d findings, %d correlations. Payload SHA-256 %s. Optional commentary, not findings/evidence; no raw-image or exhaustive review.",
+		host, c.ModelName(), lvl, pr.Coverage.EventsIncluded, pr.Coverage.EventsTotal, pr.Coverage.FindingsIncluded, pr.Coverage.CorrelationsIncluded, sum))
+	s.review.mu.Unlock()
+
+	defer run.cancel()
+
+	msgs := []llm.Message{{Role: "system", Content: pr.System}, {Role: "user", Content: pr.User}}
+	res, err := c.Chat(runCtx, msgs)
+	var rl *llm.RateLimitError
+	if errors.As(err, &rl) {
+		select {
+		case <-runCtx.Done():
+			err = runCtx.Err()
+		case <-time.After(rl.RetryAfter):
+			res, err = c.Chat(runCtx, msgs)
+		}
+	}
+
+	n := &row.Narrative
+	n.RawAnswer, n.PromptTokens, n.CompletionTokens = res.Content, res.PromptTokens, res.CompletionTokens
+	if res.Model != "" {
+		n.Model = res.Model
+	}
+
+	state, reason := "finished", ""
+	aiStatus, added := PipelineAIFailedNonFatal, false
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		slog.Warn("pipeline: case review timed out or cancelled (non-fatal)", "case", caseID, "error", err)
+		state, reason = "failed", safeEnrichError(err)
+		aiStatus, added = PipelineAIFailedNonFatal, false
+	case err != nil:
+		slog.Warn("pipeline: case review request failed (non-fatal)", "case", caseID, "error", err)
+		state, reason = "failed", safeEnrichError(err)
+		aiStatus, added = PipelineAIFailedNonFatal, false
+	default:
+		d, verr := pr.Validate(res.Content)
+		n.Rejected = d.Rejected
+		b, _ := json.Marshal(d.Reasons)
+		n.ReasonsJSON = string(b)
+		if d.NoAdditionalInsight {
+			n.SentencesJSON = "[]"
+			n.Status = model.NarrativeNoAdditionalInsight
+			n.Error = "AI analysis had no additional insight beyond deterministic findings"
+			state, reason = "finished", "no additional insight beyond deterministic findings"
+			aiStatus, added = PipelineAINoAdditionalInsight, false
+		} else if verr != nil || len(d.Sentences) == 0 {
+			state, reason = "failed", "no commentary sentence passed validation"
+			aiStatus, added = PipelineAINoAdditionalInsight, false
+		} else {
+			b, _ = json.Marshal(d.Sentences)
+			n.SentencesJSON = string(b)
+			n.Status = model.NarrativeOK
+			n.Error = ""
+			state, reason = "finished", ""
+			aiStatus, added = PipelineAIAdded, true
+		}
+	}
+
+	s.admitCaseReviewOutcome(runCtx, caseID, row, run, state, reason)
+	return aiStatus, added
 }
