@@ -939,6 +939,7 @@ const ARTIFACT_TYPE_LABELS = {
   linux_cron: "Linux cron configuration",
   linux_systemd_unit: "Linux systemd unit",
   linux_ssh_authorized_keys: "Linux SSH authorized_keys",
+  mongodb_log: "MongoDB JSON log (mongod.log)",
 };
 
 // artifactLabel names an artifact type for display.

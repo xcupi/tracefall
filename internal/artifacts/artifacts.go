@@ -556,6 +556,11 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Records public keys, SHA-256 fingerprints, and forced command options authorized to authenticate over SSH.",
 		note: "Static access configuration: proves a key was authorized for an account, not when it was added or used.",
 	},
+	model.ArtifactMongoDBLog: {
+		label: "MongoDB JSON log (mongod.log)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Records MongoDB startup and build lifecycle, authentication successes and failures, and high-volume per-IP connection bursts with RFC 3339 timestamps.",
+		note: "High-volume per-IP connection activity (>= 25 accepted connections) is summarized into bounded connection-burst events to stay fast during exploit or scan floods.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",

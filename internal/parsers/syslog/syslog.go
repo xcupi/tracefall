@@ -68,22 +68,43 @@ const parserName = "syslog@1"
 
 const maxFileBytes = 256 << 20
 
-// header is "Mon DD HH:MM:SS host program[pid]: message". The program is
-// required; a line without one is not claimed.
-var header = regexp.MustCompile(`^([A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (\S+) ([^:\[ ]+)(?:\[([0-9]+)\])?: (.*)$`)
+// syslogFacilityLevel matches an optional BusyBox/Alpine "<facility>.<level> "
+// token between host and program (e.g. "auth.info sshd-session[4852]: ...").
+const syslogFacilityLevel = `(?:(?:kern|user|mail|daemon|auth|syslog|lpr|news|uucp|cron|authpriv|ftp|ntp|security|console|local[0-7])\.(?:emerg|alert|crit|err|warn|warning|notice|info|debug) )?`
+
+// header is "Mon DD HH:MM:SS host [facility.level] program[pid]: message".
+// The program is required; a line without one is not claimed.
+var header = regexp.MustCompile(`^([A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (\S+) ` + syslogFacilityLevel + `([^:\[ ]+)(?:\[([0-9]+)\])?: (.*)$`)
 
 // isoHeader matches ISO-8601 / RFC 3339 syslog lines written by modern rsyslog
 // configurations (e.g. "2026-03-21T16:25:01.123456+00:00 host proc[1]: msg").
-var isoHeader = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})) (\S+) ([^:\[ ]+)(?:\[([0-9]+)\])?: (.*)$`)
+var isoHeader = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})) (\S+) ` + syslogFacilityLevel + `([^:\[ ]+)(?:\[([0-9]+)\])?: (.*)$`)
 
 // headerLineSniff matches standard BSD or ISO-8601 syslog line prefixes in a
-// file header so ConfirmContent can accept real syslog/kern.log/messages files
-// while rejecting unrelated text or binary files sharing a generic name.
-var headerLineSniff = regexp.MustCompile(`^(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})) \S+ [^:\n]+: `)
+// file header (with optional BusyBox/Alpine facility.level token) so
+// ConfirmContent can accept real syslog/kern.log/messages files while
+// rejecting unrelated text or binary files sharing a generic name.
+var headerLineSniff = regexp.MustCompile(`^(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})) \S+ ` + syslogFacilityLevel + `[^:\n]+: `)
 
 // cronCmd matches "(user) CMD (command)". The command is everything between
 // the outer parentheses, greedily, because commands contain parentheses.
 var cronCmd = regexp.MustCompile(`^\(([^)]+)\) CMD \((.*)\)$`)
+
+// Authentication and account patterns for systems (Alpine, BusyBox, RHEL)
+// that write auth messages into /var/log/messages or syslog.
+var (
+	sshAccept    = regexp.MustCompile(`^Accepted (\S+) for (\S+) from (\S+) port ([0-9]+)`)
+	sshFail      = regexp.MustCompile(`^Failed (\S+) for (invalid user )?(\S+) from (\S+) port ([0-9]+)`)
+	passwdChange = regexp.MustCompile("^password for [`']?([^'`\\s]+)[`']? changed by [`']?([^'`\\s]+)[`']?")
+	sudoCmd      = regexp.MustCompile(`^\s*(\S+) : .*?TTY=(\S+) ; PWD=(.*?) ; USER=(\S+) ; COMMAND=(.*)$`)
+	suSuccess    = regexp.MustCompile(`^Successful su for (\S+) by (\S+)$`)
+	suFailed     = regexp.MustCompile(`^FAILED su for (\S+) by (\S+)$`)
+
+	kvSRC   = regexp.MustCompile(`\bSRC=([^\s]+)`)
+	kvDST   = regexp.MustCompile(`\bDST=([^\s]+)`)
+	kvDPT   = regexp.MustCompile(`\bDPT=([0-9]+)`)
+	kvPROTO = regexp.MustCompile(`\bPROTO=([^\s]+)`)
+)
 
 // Parser implements parsers.ArtifactParser, parsers.ContextualParser,
 // parsers.ContentDetector, and parsers.ContentConfirmer.
@@ -199,7 +220,9 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 			extra["timestamp_basis"] = "syslog lines carry no year; month, day and time are kept as written, and the year is deliberately not inferred"
 		}
 		var ev model.Event
-		if program == "CRON" {
+		baseProg := baseProgram(program)
+		switch baseProg {
+		case "CRON":
 			c := cronCmd.FindStringSubmatch(msg)
 			if c == nil {
 				continue
@@ -212,13 +235,71 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 				CommandLine: strings.TrimSpace(c[2]),
 				Confidence:  0.9,
 			}
-		} else {
+		case "sshd", "sshd-session":
+			parsed, ok := parseSSHEvent(baseProg, msg, extra)
+			if !ok {
+				continue
+			}
+			ev = parsed
+		case "passwd":
+			m := passwdChange.FindStringSubmatch(msg)
+			if m == nil {
+				continue
+			}
+			extra["action"] = "password_changed"
+			extra["object_type"] = "user"
+			extra["object_name"] = m[1]
+			ev = model.Event{
+				EventType:   model.EventAccountChange,
+				User:        m[2],
+				ProcessName: "passwd",
+				Confidence:  0.9,
+			}
+		case "sudo":
+			m := sudoCmd.FindStringSubmatch(msg)
+			if m == nil {
+				continue
+			}
+			extra["target_user"] = m[4]
+			extra["tty"] = m[2]
+			extra["working_dir"] = m[3]
+			extra["records_execution"] = "false: sudo records the authorisation of the command, not that it ran or succeeded"
+			ev = model.Event{
+				EventType:   model.EventSudoCommand,
+				User:        m[1],
+				ProcessName: "sudo",
+				CommandLine: strings.TrimSpace(m[5]),
+				Confidence:  0.8,
+			}
+		case "su":
+			if m := suSuccess.FindStringSubmatch(msg); m != nil {
+				extra["outcome"] = "success"
+				extra["target_user"] = m[1]
+				ev = model.Event{
+					EventType:   model.EventPrivilegeSwitch,
+					User:        m[2],
+					ProcessName: "su",
+					Confidence:  0.9,
+				}
+			} else if m := suFailed.FindStringSubmatch(msg); m != nil {
+				extra["outcome"] = "failed"
+				extra["target_user"] = m[1]
+				ev = model.Event{
+					EventType:   model.EventPrivilegeSwitch,
+					User:        m[2],
+					ProcessName: "su",
+					Confidence:  0.9,
+				}
+			} else {
+				continue
+			}
+		default:
 			rule, ok := matchServiceRule(program, msg)
 			if !ok {
 				continue
 			}
 			extra["category"] = rule.category
-			extra["program"] = baseProgram(program)
+			extra["program"] = baseProg
 			extra["message"] = clip(msg, 500)
 			extra["meaning"] = rule.meaning
 			if em := embeddedStamp.FindString(msg); em != "" {
@@ -226,8 +307,11 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 			}
 			ev = model.Event{
 				EventType:   model.EventServiceMessage,
-				ProcessName: baseProgram(program),
+				ProcessName: baseProg,
 				Confidence:  0.9,
+			}
+			if rule.category == "kernel_firewall_block" {
+				populateFirewallFields(&ev, msg, extra)
 			}
 		}
 		if isISO {
@@ -293,6 +377,7 @@ type serviceRule struct {
 }
 
 var mysqlPrograms = []string{"mysqld", "mysqld_safe", "mysqlcheck", "debian-start", "mysql"}
+var kernelPrograms = []string{"kernel"}
 
 // serviceRules is the whole allow-list. Order matters only for readability:
 // a message matches at most one rule, the first.
@@ -317,6 +402,72 @@ var serviceRules = []serviceRule{
 		pattern: regexp.MustCompile(`Starting mysqld daemon|mysqld .*ended|Shutdown complete|ready for connections`),
 		meaning: "The database server started or stopped. It dates a restart; it does not say who requested it.",
 	},
+	{
+		category: "kernel_firewall_block", programs: kernelPrograms,
+		pattern: regexp.MustCompile(`(?i)\[UFW (?:BLOCK|AUDIT)\]|\b(?:iptables|ip6tables|nftables|nft)\b[^\n]*\b(?:drop|dropped|reject|rejected|block|blocked)\b|\b(?:DROP|REJECT)\b[^\n]*\bSRC=\S+\s+DST=\S+`),
+		meaning: "The kernel firewall logged a blocked, dropped, or audited packet. It records the network packet headers observed by the host firewall rule.",
+	},
+	{
+		category: "kernel_promiscuous_mode", programs: kernelPrograms,
+		pattern: regexp.MustCompile(`(?i)entered promiscuous mode`),
+		meaning: "The kernel reported a network interface entering promiscuous mode. Packet capture utilities, container bridges, and network sniffers all produce this message.",
+	},
+	{
+		category: "kernel_module_taint", programs: kernelPrograms,
+		pattern: regexp.MustCompile(`(?i)taints kernel|loading out-of-tree module`),
+		meaning: "The kernel logged an out-of-tree or unsigned module tainting the kernel. Proprietary drivers and kernel-mode rootkits can both produce this message.",
+	},
+	{
+		category: "kernel_oom_kill", programs: kernelPrograms,
+		pattern: regexp.MustCompile(`Out of memory: Killed process`),
+		meaning: "The kernel out-of-memory killer terminated a process due to memory exhaustion.",
+	},
+}
+
+func parseSSHEvent(proc, msg string, extra map[string]string) (model.Event, bool) {
+	if m := sshAccept.FindStringSubmatch(msg); m != nil {
+		extra["auth_method"] = m[1]
+		extra["source_port"] = m[4]
+		extra["outcome"] = "success"
+		return model.Event{
+			EventType:     model.EventLogonSuccess,
+			User:          m[2],
+			NetworkSource: m[3],
+			ProcessName:   proc,
+			Confidence:    0.9,
+		}, true
+	}
+	if m := sshFail.FindStringSubmatch(msg); m != nil {
+		extra["auth_method"] = m[1]
+		extra["source_port"] = m[5]
+		extra["invalid_user"] = strconv.FormatBool(m[2] != "")
+		extra["outcome"] = "failure"
+		return model.Event{
+			EventType:     model.EventLogonFailure,
+			User:          m[3],
+			NetworkSource: m[4],
+			ProcessName:   proc,
+			Confidence:    0.9,
+		}, true
+	}
+	return model.Event{}, false
+}
+
+func populateFirewallFields(ev *model.Event, msg string, extra map[string]string) {
+	if m := kvSRC.FindStringSubmatch(msg); m != nil {
+		ev.NetworkSource = m[1]
+	}
+	if m := kvDST.FindStringSubmatch(msg); m != nil {
+		ev.NetworkDest = m[1]
+	}
+	if m := kvDPT.FindStringSubmatch(msg); m != nil {
+		if p, err := strconv.Atoi(m[1]); err == nil && p > 0 {
+			ev.NetworkDestPort = p
+		}
+	}
+	if m := kvPROTO.FindStringSubmatch(msg); m != nil {
+		extra["protocol"] = m[1]
+	}
 }
 
 func matchServiceRule(program, msg string) (serviceRule, bool) {

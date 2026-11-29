@@ -51,6 +51,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"tracefall/internal/model"
 	"tracefall/internal/normalize"
@@ -62,10 +63,18 @@ const parserName = "authlog@1"
 
 const maxFileBytes = 64 << 20 // a busy host's auth.log can be tens of MB
 
+// syslogFacilityLevel matches an optional BusyBox/syslog "<facility>.<level> "
+// token between host and program (e.g. "auth.info sshd-session[4852]: ...").
+const syslogFacilityLevel = `(?:(?:kern|user|mail|daemon|auth|syslog|lpr|news|uucp|cron|authpriv|ftp|ntp|security|console|local[0-7])\.(?:emerg|alert|crit|err|warn|warning|notice|info|debug) )?`
+
 // header is the syslog prefix: "Mar 20 11:26:22 host proc[pid]: message".
 // The timestamp is one group so it is kept exactly as written, including the
 // padding of single-digit days ("Mar  5").
-var header = regexp.MustCompile(`^([A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (\S+) ([^:\[ ]+)(?:\[[0-9]+\])?: (.*)$`)
+var header = regexp.MustCompile(`^([A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (\S+) ` + syslogFacilityLevel + `([^:\[ ]+)(?:\[[0-9]+\])?: (.*)$`)
+
+// isoHeader matches ISO-8601 / RFC 3339 syslog lines written by modern rsyslog
+// configurations (e.g. "2025-12-29T05:40:03.123456+00:00 host proc[1]: msg").
+var isoHeader = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})) (\S+) ` + syslogFacilityLevel + `([^:\[ ]+)(?:\[[0-9]+\])?: (.*)$`)
 
 var (
 	suSuccess = regexp.MustCompile(`^Successful su for (\S+) by (\S+)$`)
@@ -80,7 +89,7 @@ var (
 const q = "[`']"
 
 var (
-	acctNewUser    = regexp.MustCompile(`^new user: name=([^,]+), UID=([0-9]+), GID=([0-9]+), home=([^,]*), shell=(.*)$`)
+	acctNewUser    = regexp.MustCompile(`^new user: name=([^,]+), UID=([0-9]+), GID=([0-9]+), home=([^,]*), shell=([^,]*)(?:,.*)?$`)
 	acctNewGroup   = regexp.MustCompile(`^new group: name=([^,]+), GID=([0-9]+)`)
 	acctDelUser    = regexp.MustCompile("^delete user " + q + "([^'`]+)" + q)
 	acctDelGroupA  = regexp.MustCompile("^removed group " + q + "([^'`]+)" + q)
@@ -155,12 +164,23 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		m := header.FindStringSubmatch(line)
-		if m == nil {
+		var stamp, host, proc, msg string
+		var parsedTS time.Time
+		isISO := false
+		if m := header.FindStringSubmatch(line); m != nil {
+			stamp, host, proc, msg = m[1], m[2], m[3], m[4]
+			stamps = append(stamps, stamp)
+		} else if m := isoHeader.FindStringSubmatch(line); m != nil {
+			stamp, host, proc, msg = m[1], m[2], m[3], m[4]
+			ts, ok := parseISOSyslogTime(stamp)
+			if !ok {
+				continue
+			}
+			parsedTS = ts
+			isISO = true
+		} else {
 			continue
 		}
-		stamp, host, proc, msg := m[1], m[2], m[3], m[4]
-		stamps = append(stamps, stamp)
 		ref := "line:" + strconv.Itoa(i+1)
 
 		var ev *model.Event
@@ -169,8 +189,8 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 			ev = suEvent(msg)
 		case "sudo":
 			ev = sudoEvent(msg)
-		case "sshd":
-			ev = sshEvent(msg)
+		case "sshd", "sshd-session":
+			ev = sshEvent(proc, msg)
 		default:
 			if accountProcs[proc] {
 				ev = accountEvent(proc, msg)
@@ -185,10 +205,16 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		ev.Parser = parserName
 		ev.FilePath = sourceName
 		ev.SourceReference = ref
-		// Zero time, always. The year is not in the file.
-		ev.Extra["timestamp_known"] = "false"
-		ev.Extra["timestamp_partial"] = stamp
-		ev.Extra["timestamp_basis"] = "auth.log lines carry no year; month, day and time are kept as written, and the year is deliberately not inferred"
+		if isISO {
+			ev.Timestamp = parsedTS
+			ev.Extra["timestamp_known"] = "true"
+			ev.Extra["timestamp_basis"] = "ISO-8601 timestamp with timezone offset in auth.log"
+		} else {
+			// Zero time, always. The year is not in the file.
+			ev.Extra["timestamp_known"] = "false"
+			ev.Extra["timestamp_partial"] = stamp
+			ev.Extra["timestamp_basis"] = "auth.log lines carry no year; month, day and time are kept as written, and the year is deliberately not inferred"
+		}
 		ev.Extra["line_number"] = strconv.Itoa(i + 1)
 		ev.Extra["history_file"] = sourceName
 
@@ -196,12 +222,28 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		out.Raw = append(out.Raw, model.RawEvidence{SourceReference: ref, Raw: line})
 	}
 	// The calendar needs the whole file: one "Feb 29" anywhere makes it a
-	// leap-year log, and every event is read against the same calendar.
-	cal := partialtime.CalendarFor(stamps)
-	for i := range out.Events {
-		partialtime.Annotate(out.Events[i].Extra, out.Events[i].Extra["timestamp_partial"], cal)
+	// leap-year log, and every BSD-stamped event is read against the same
+	// calendar. ISO-8601 events already carry a full UTC timestamp and must
+	// not be overwritten with partialtime metadata.
+	if len(stamps) > 0 {
+		cal := partialtime.CalendarFor(stamps)
+		for i := range out.Events {
+			if tp := out.Events[i].Extra["timestamp_partial"]; tp != "" {
+				partialtime.Annotate(out.Events[i].Extra, tp, cal)
+			}
+		}
 	}
 	return out, nil
+}
+
+func parseISOSyslogTime(s string) (time.Time, bool) {
+	if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return ts.UTC(), true
+	}
+	if ts, err := time.Parse("2006-01-02T15:04:05.999999999-0700", s); err == nil {
+		return ts.UTC(), true
+	}
+	return time.Time{}, false
 }
 
 // accountEvent maps one shadow-utils or PAM account line to an
@@ -299,18 +341,18 @@ func sudoEvent(msg string) *model.Event {
 	}
 }
 
-func sshEvent(msg string) *model.Event {
+func sshEvent(proc, msg string) *model.Event {
 	if m := sshAccept.FindStringSubmatch(msg); m != nil {
 		return &model.Event{
 			EventType: model.EventLogonSuccess, User: m[2], NetworkSource: m[3],
-			ProcessName: "sshd", Confidence: 0.9,
+			ProcessName: proc, Confidence: 0.9,
 			Extra: map[string]string{"auth_method": m[1], "source_port": m[4]},
 		}
 	}
 	if m := sshFail.FindStringSubmatch(msg); m != nil {
 		return &model.Event{
 			EventType: model.EventLogonFailure, User: m[3], NetworkSource: m[4],
-			ProcessName: "sshd", Confidence: 0.9,
+			ProcessName: proc, Confidence: 0.9,
 			Extra: map[string]string{
 				"auth_method":  m[1],
 				"source_port":  m[5],

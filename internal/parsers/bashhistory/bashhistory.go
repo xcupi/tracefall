@@ -51,6 +51,10 @@ const (
 // comment someone typed) is never mistaken for a timestamp.
 var epochLine = regexp.MustCompile(`^#([0-9]{1,12})$`)
 
+// zshExtendedLine matches zsh extended_history entries:
+// ": <epoch>:<elapsed>;<command>".
+var zshExtendedLine = regexp.MustCompile(`^: ([0-9]{1,12}):([0-9]+);(.*)$`)
+
 // Parser implements parsers.ArtifactParser.
 type Parser struct{}
 
@@ -59,10 +63,29 @@ func New() *Parser { return &Parser{} }
 func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactBashHistory }
 
-// Detect matches the file name bash uses. Triage collections flatten and
-// rename directories, so the name is the reliable fast path.
+// Detect matches POSIX shell history filenames (.bash_history, .ash_history,
+// .zsh_history, .sh_history). Triage collections flatten and rename
+// directories, so the filename is the reliable fast path.
 func (Parser) Detect(relPath string) bool {
-	return strings.EqualFold(filepath.Base(strings.ReplaceAll(relPath, `\`, "/")), ".bash_history")
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(relPath, `\`, "/")))
+	switch base {
+	case ".bash_history", ".ash_history", ".zsh_history", ".sh_history":
+		return true
+	}
+	return false
+}
+
+func shellNameForFile(base string) string {
+	switch strings.ToLower(base) {
+	case ".ash_history":
+		return "ash"
+	case ".zsh_history":
+		return "zsh"
+	case ".sh_history":
+		return "sh"
+	default:
+		return "bash"
+	}
 }
 
 // DetectContent returns false: a history file is plain text with no
@@ -95,6 +118,7 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	text := strings.ToValidUTF8(string(raw), "\uFFFD")
 
 	sourceName := filepath.Base(absPath)
+	shellName := shellNameForFile(sourceName)
 	user := linuxUserFromEvidencePath(ctx.EvidencePath)
 
 	var out parsers.ParseResult
@@ -113,27 +137,42 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		if len(out.Events) >= maxCommands {
 			break
 		}
-		if utf8.RuneCountInString(line) > maxCommandRune {
-			line = string([]rune(line)[:maxCommandRune]) + "..."
-		}
 
+		rawLine := line
+		cmd := line
 		ts := pending
 		pending = time.Time{}
 		known := "false"
-		basis := "bash history records no timestamps by default; the file's modification time is not an execution time and is deliberately not used"
-		if !ts.IsZero() {
+		basis := shellName + " history records no timestamps by default; the file's modification time is not an execution time and is deliberately not used"
+		var elapsed string
+
+		if m := zshExtendedLine.FindStringSubmatch(line); m != nil {
+			sec, _ := strconv.ParseInt(m[1], 10, 64)
+			ts = time.Unix(sec, 0).UTC()
+			elapsed = m[2]
+			cmd = strings.TrimRight(m[3], " \t\r")
+			if strings.TrimSpace(cmd) == "" {
+				continue
+			}
 			known = "true"
-			basis = "epoch from the '#<epoch>' line bash writes under HISTTIMEFORMAT, immediately before this command"
+			basis = "epoch from zsh extended_history prefix ': <epoch>:<elapsed>;' on this line"
+		} else if !ts.IsZero() {
+			known = "true"
+			basis = "epoch from the '#<epoch>' line " + shellName + " writes under HISTTIMEFORMAT, immediately before this command"
+		}
+
+		if utf8.RuneCountInString(cmd) > maxCommandRune {
+			cmd = string([]rune(cmd)[:maxCommandRune]) + "..."
 		}
 
 		ev := model.Event{
-			// Zero unless the history carried a '#<epoch>' line. An unknown
-			// time stays zero, never the file's mtime.
+			// Zero unless the history carried an explicit epoch timestamp. An
+			// unknown time stays zero, never the file's mtime.
 			Timestamp:    ts,
 			EventType:    model.EventBashHistoryCommand,
 			User:         user,
-			ProcessName:  "bash",
-			CommandLine:  line,
+			ProcessName:  shellName,
+			CommandLine:  cmd,
 			FilePath:     sourceName,
 			ArtifactType: model.ArtifactBashHistory,
 			Parser:       parserName,
@@ -146,8 +185,11 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 				"timestamp_basis":   basis,
 				"history_file":      sourceName,
 				"line_number":       strconv.Itoa(i + 1),
-				"records_execution": "false: bash writes a line when it is accepted at the prompt, which does not prove it ran or succeeded",
+				"records_execution": "false: " + shellName + " writes a line when it is accepted at the prompt, which does not prove it ran or succeeded",
 			},
+		}
+		if elapsed != "" {
+			ev.Extra["elapsed_seconds"] = elapsed
 		}
 		if user != "" {
 			ev.Extra["user_from_path"] = user
@@ -155,7 +197,7 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		out.Events = append(out.Events, ev)
 		out.Raw = append(out.Raw, model.RawEvidence{
 			SourceReference: ev.SourceReference,
-			Raw:             line,
+			Raw:             rawLine,
 		})
 	}
 	return out, nil

@@ -78,3 +78,16 @@ func TestWinServerEnterpriseTechniques_Resolve(t *testing.T) {
 		}
 	}
 }
+
+func TestLinuxPostExploitAndDBTechniques_Resolve(t *testing.T) {
+	ids := []string{"T1082", "T1041", "T1048", "T1070.003", "T1070.004", "T1046", "T1190", "T1499"}
+	got := Resolve(ids)
+	if len(got) != len(ids) {
+		t.Fatalf("got %d resolved techniques, want %d (%v)", len(got), len(ids), ids)
+	}
+	for _, tech := range got {
+		if tech.Name == "" || tech.Tactic == "" || tech.URL == "" {
+			t.Errorf("technique %q missing fields: %+v", tech.ID, tech)
+		}
+	}
+}

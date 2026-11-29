@@ -250,6 +250,46 @@ var registry = map[string]Technique{
 		Tactic: "Defense Evasion",
 		URL:    "https://attack.mitre.org/techniques/T1562/004/",
 	},
+	"T1082": {
+		ID: "T1082", Name: "System Information Discovery",
+		Tactic: "Discovery",
+		URL:    "https://attack.mitre.org/techniques/T1082/",
+	},
+	"T1041": {
+		ID: "T1041", Name: "Exfiltration Over C2 Channel",
+		Tactic: "Exfiltration",
+		URL:    "https://attack.mitre.org/techniques/T1041/",
+	},
+	"T1048": {
+		ID: "T1048", Name: "Exfiltration Over Alternative Protocol",
+		Tactic: "Exfiltration",
+		URL:    "https://attack.mitre.org/techniques/T1048/",
+	},
+	"T1070.003": {
+		ID: "T1070.003", Name: "Indicator Removal: Clear Command History",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1070/003/",
+	},
+	"T1070.004": {
+		ID: "T1070.004", Name: "Indicator Removal: File Deletion",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1070/004/",
+	},
+	"T1046": {
+		ID: "T1046", Name: "Network Service Discovery",
+		Tactic: "Discovery",
+		URL:    "https://attack.mitre.org/techniques/T1046/",
+	},
+	"T1190": {
+		ID: "T1190", Name: "Exploit Public-Facing Application",
+		Tactic: "Initial Access",
+		URL:    "https://attack.mitre.org/techniques/T1190/",
+	},
+	"T1499": {
+		ID: "T1499", Name: "Endpoint Denial of Service",
+		Tactic: "Impact",
+		URL:    "https://attack.mitre.org/techniques/T1499/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.

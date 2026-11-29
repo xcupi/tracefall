@@ -54,6 +54,7 @@ import (
 	lnkparser "tracefall/internal/parsers/lnk"
 	"tracefall/internal/parsers/logfile"
 	"tracefall/internal/parsers/mft"
+	"tracefall/internal/parsers/mongodblog"
 	"tracefall/internal/parsers/msdb"
 	"tracefall/internal/parsers/mssql"
 	"tracefall/internal/parsers/mssqlxe"
@@ -114,6 +115,7 @@ func Registry() []parsers.ArtifactParser {
 		journal.New(),
 		linuxaudit.New(),
 		linuxpersist.New(),
+		mongodblog.New(),
 		// Package and web server logs. dpkg.log is name-only. The access
 		// log is claimed by name, and also by the layout of its first
 		// line, so a renamed log is still found while no other text file

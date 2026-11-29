@@ -72,7 +72,7 @@ func All() []Rule {
 		executableFromBareAddress{},
 		browserDownloadOffensiveTool{},
 		edrContainmentActivity{}, // responder activity; see rules_edr_containment.go
-	}, append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...)...)
+	}, append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...)...)
 }
 
 // ---------- Rule 1: Office application spawning PowerShell ----------
