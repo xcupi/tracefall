@@ -782,7 +782,53 @@ func (s *Store) GetRawEvidence(id string) (model.RawEvidence, error) {
 
 // ---------- Events ----------
 
+const (
+	// Batch sizes stay far below SQLite's SQLITE_MAX_VARIABLE_NUMBER (32766):
+	// 100 * 29 = 2900 bind parameters for events; 250 * 7 = 1750 for observations.
+	eventInsertBatchSize       = 100
+	observationInsertBatchSize = 250
+)
+
+func buildBatchInsertSQL(prefix, rowTuple string, rows int) string {
+	var b strings.Builder
+	b.Grow(len(prefix) + rows*(len(rowTuple)+1))
+	b.WriteString(prefix)
+	for i := 0; i < rows; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(rowTuple)
+	}
+	return b.String()
+}
+
+func marshalExtraJSON(extra map[string]string) (string, error) {
+	if extra == nil {
+		return "null", nil
+	}
+	if len(extra) == 0 {
+		return "{}", nil
+	}
+	b, err := json.Marshal(extra)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func decodeExtraJSON(extraJSON string) map[string]string {
+	m := map[string]string{}
+	if extraJSON == "" || extraJSON == "{}" || extraJSON == "null" {
+		return m
+	}
+	_ = json.Unmarshal([]byte(extraJSON), &m)
+	return m
+}
+
 func (s *Store) SaveEvents(events []model.Event) error {
+	if len(events) == 0 {
+		return nil
+	}
 	tx, err := s.beginSourceWrite()
 	if err != nil {
 		return err
@@ -802,29 +848,49 @@ func (s *Store) SaveEvents(events []model.Event) error {
 		}
 	}
 
-	stmt, err := tx.Prepare(`INSERT INTO events (
+	const eventInsertPrefix = `INSERT INTO events (
 		id, case_id, collection_id, timestamp, host, user, event_type, provider, event_id,
 		process_name, process_path, parent_process, parent_process_path, pid, ppid, command_line,
 		file_path, registry_path, network_source, network_dest, network_dest_port,
 		artifact_type, source_file_id, source_reference, parser, confidence, raw_evidence_id, dedup_hash, extra_json
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
+	) VALUES `
+	const eventRowTuple = `(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+	const eventColsCount = 29
 
-	for _, e := range events {
-		extraJSON, err := json.Marshal(e.Extra)
+	var fullStmt *sql.Stmt
+	if len(events) >= eventInsertBatchSize {
+		fullStmt, err = tx.Prepare(buildBatchInsertSQL(eventInsertPrefix, eventRowTuple, eventInsertBatchSize))
 		if err != nil {
 			return err
 		}
-		if _, err := stmt.Exec(
-			e.ID, e.CaseID, e.CollectionID, fmtTime(e.Timestamp), e.Host, e.User, e.EventType, e.Provider, e.EventID,
-			e.ProcessName, e.ProcessPath, e.ParentProcessName, e.ParentProcessPath, e.PID, e.PPID, e.CommandLine,
-			e.FilePath, e.RegistryPath, e.NetworkSource, e.NetworkDest, e.NetworkDestPort,
-			e.ArtifactType, e.SourceFileID, e.SourceReference, e.Parser, e.Confidence, e.RawEvidenceID, e.DedupHash, string(extraJSON),
-		); err != nil {
-			return err
+		defer fullStmt.Close()
+	}
+
+	args := make([]any, 0, min(len(events), eventInsertBatchSize)*eventColsCount)
+	for start := 0; start < len(events); start += eventInsertBatchSize {
+		end := min(start+eventInsertBatchSize, len(events))
+		chunk := events[start:end]
+		args = args[:0]
+		for _, e := range chunk {
+			extraJSON, err := marshalExtraJSON(e.Extra)
+			if err != nil {
+				return err
+			}
+			args = append(args,
+				e.ID, e.CaseID, e.CollectionID, fmtTime(e.Timestamp), e.Host, e.User, e.EventType, e.Provider, e.EventID,
+				e.ProcessName, e.ProcessPath, e.ParentProcessName, e.ParentProcessPath, e.PID, e.PPID, e.CommandLine,
+				e.FilePath, e.RegistryPath, e.NetworkSource, e.NetworkDest, e.NetworkDestPort,
+				e.ArtifactType, e.SourceFileID, e.SourceReference, e.Parser, e.Confidence, e.RawEvidenceID, e.DedupHash, extraJSON,
+			)
+		}
+		if len(chunk) == eventInsertBatchSize {
+			if _, err := fullStmt.Exec(args...); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(buildBatchInsertSQL(eventInsertPrefix, eventRowTuple, len(chunk)), args...); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -840,8 +906,7 @@ func scanEvent(row interface{ Scan(...any) error }) (model.Event, error) {
 	if err != nil {
 		return model.Event{}, err
 	}
-	e.Extra = map[string]string{}
-	_ = json.Unmarshal([]byte(extraJSON), &e.Extra)
+	e.Extra = decodeExtraJSON(extraJSON)
 	return e, nil
 }
 
@@ -1068,6 +1133,9 @@ func (s *Store) DeleteRawEvidenceBySourceFile(sourceFileID string) error {
 // ---------- Event observations ----------
 
 func (s *Store) SaveEventObservations(observations []model.EventObservation) error {
+	if len(observations) == 0 {
+		return nil
+	}
 	tx, err := s.beginSourceWrite()
 	if err != nil {
 		return err
@@ -1087,17 +1155,37 @@ func (s *Store) SaveEventObservations(observations []model.EventObservation) err
 		}
 	}
 
-	stmt, err := tx.Prepare(`INSERT INTO event_observations
+	const obsInsertPrefix = `INSERT INTO event_observations
 		(id, event_id, case_id, collection_id, source_file_id, raw_evidence_id, source_reference)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
+		VALUES `
+	const obsRowTuple = `(?,?,?,?,?,?,?)`
+	const obsColsCount = 7
 
-	for _, o := range observations {
-		if _, err := stmt.Exec(o.ID, o.EventID, o.CaseID, o.CollectionID, o.SourceFileID, o.RawEvidenceID, o.SourceReference); err != nil {
+	var fullStmt *sql.Stmt
+	if len(observations) >= observationInsertBatchSize {
+		fullStmt, err = tx.Prepare(buildBatchInsertSQL(obsInsertPrefix, obsRowTuple, observationInsertBatchSize))
+		if err != nil {
 			return err
+		}
+		defer fullStmt.Close()
+	}
+
+	args := make([]any, 0, min(len(observations), observationInsertBatchSize)*obsColsCount)
+	for start := 0; start < len(observations); start += observationInsertBatchSize {
+		end := min(start+observationInsertBatchSize, len(observations))
+		chunk := observations[start:end]
+		args = args[:0]
+		for _, o := range chunk {
+			args = append(args, o.ID, o.EventID, o.CaseID, o.CollectionID, o.SourceFileID, o.RawEvidenceID, o.SourceReference)
+		}
+		if len(chunk) == observationInsertBatchSize {
+			if _, err := fullStmt.Exec(args...); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(buildBatchInsertSQL(obsInsertPrefix, obsRowTuple, len(chunk)), args...); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

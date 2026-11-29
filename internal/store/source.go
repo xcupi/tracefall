@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -218,12 +217,73 @@ func (s *Store) ForEachEventLazy(caseID string, needExtra func(eventType string)
 			return model.Event{}, err
 		}
 		if needExtra(e.EventType) {
-			e.Extra = map[string]string{}
-			_ = json.Unmarshal([]byte(extraJSON), &e.Extra)
+			e.Extra = decodeExtraJSON(extraJSON)
 		}
 		return e, nil
 	}
 	return s.pageEvents("case_id", caseID, scan, fn)
+}
+
+type rawEventRow struct {
+	ev        model.Event
+	extraJSON string
+}
+
+func (s *Store) pageEventsRaw(scopeCol, scope string, fn func(model.Event, string) error) error {
+	var afterTS, afterID string
+	started := false
+	for {
+		q := `SELECT ` + eventCols + ` FROM events WHERE ` + scopeCol + ` = ? AND ` + srcVisible("source_file_id")
+		args := []any{scope}
+		if started {
+			q += ` AND (timestamp, id) > (?, ?)`
+			args = append(args, afterTS, afterID)
+		}
+		q += ` ORDER BY timestamp ASC, id ASC LIMIT ?`
+		args = append(args, eventPageSize)
+
+		rows, err := s.db.Query(q, args...)
+		if err != nil {
+			return fmt.Errorf("streaming events: %w", err)
+		}
+		tap := &tapRow{rows: rows}
+		page := make([]rawEventRow, 0, 256)
+		for rows.Next() {
+			e, extraJSON, err := scanEventRaw(tap)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			page = append(page, rawEventRow{ev: e, extraJSON: extraJSON})
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+
+		for _, r := range page {
+			if err := fn(r.ev, r.extraJSON); err != nil {
+				return err
+			}
+		}
+		if len(page) < eventPageSize {
+			return nil
+		}
+		afterTS, afterID, started = tap.ts, tap.id, true
+	}
+}
+
+// ForEachEventRaw streams every event of the case in (timestamp, id) order
+// without unmarshaling extra_json, allowing callers to pre-filter rows before
+// paying JSON decode cost.
+func (s *Store) ForEachEventRaw(caseID string, fn func(model.Event, string) error) error {
+	return s.pageEventsRaw("case_id", caseID, fn)
+}
+
+// ForEachEventInCollectionRaw is ForEachEventRaw scoped to one collection.
+func (s *Store) ForEachEventInCollectionRaw(collectionID string, fn func(model.Event, string) error) error {
+	return s.pageEventsRaw("collection_id", collectionID, fn)
 }
 
 // likeEscape escapes the characters LIKE treats specially, for use with
