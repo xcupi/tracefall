@@ -202,16 +202,20 @@ what they used to return moved to `/sources` and `/events/{id}`. See
 ## Running the tests
 
 ```bash
-go test ./...
+go test -timeout 25m ./...
 # or: make test
 ```
 
 For coverage and the race detector:
 
 ```bash
-go test -race -cover ./...
+go test -race -cover -timeout 30m ./...
 # or: make test-race (without -cover)
 ```
+
+JavaScript UI assertions (`TestUI_*` in `internal/api`) use Node.js when
+available and skip cleanly on machines without `node` in `PATH`. Set
+`TRACEFALL_REQUIRE_NODE=1` (enabled in CI) to require them to run.
 
 This includes unit tests for every layer (archive extraction safety,
 casefiles, config, parsers, normalization, detection, correlation,

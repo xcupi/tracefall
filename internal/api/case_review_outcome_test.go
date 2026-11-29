@@ -182,9 +182,11 @@ func TestCaseReviewRevocationWinsValidatedOutcome(t *testing.T) {
 				script += extract(name) + "\n"
 			}
 			script += "const assert=require('node:assert/strict');const html=renderCaseReviewSection(" + string(b) + ");assert.match(html,/cancelled/);assert.ok(!html.includes('Stored opinion flagged'));"
-			if out, err := exec.Command("node", "-e", script).CombinedOutput(); err != nil {
-				t.Fatalf("API -> cancelled UI: %v %s", err, out)
-			}
+			t.Run("ui", func(t *testing.T) {
+				if out, err := exec.Command(requireNode(t), "-e", script).CombinedOutput(); err != nil {
+					t.Fatalf("API -> cancelled UI: %v %s", err, out)
+				}
+			})
 			// A fresh runtime reads the durable failure but never resumes a request.
 			restarted := NewService(svc.store, svc.files)
 			st, err := restarted.CaseReviewStatus(id)

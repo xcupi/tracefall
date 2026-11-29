@@ -26,10 +26,7 @@ func TestUI_ReviewClaimTypesNeverInferLegacyTypes(t *testing.T) {
 		}
 		return rest
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal("node is required for UI behavior assertions")
-	}
+	node := requireNode(t)
 	script := extract("esc") + "\n" + extract("externalCitation") + "\n" + extract("renderReviewClaimGroups") + `
 const assert = require('node:assert/strict');
 const html = renderReviewClaimGroups([

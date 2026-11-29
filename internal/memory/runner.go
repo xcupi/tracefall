@@ -293,10 +293,9 @@ func (r *Runner) command(ctx context.Context, t runTarget, args []string) (*exec
 		}
 	}
 	b = append(b, "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp")
-	seen := map[string]bool{"/usr": true}
-	ro := func(p string) {
+	resolvePath := func(p string) string {
 		if p == "" {
-			return
+			return ""
 		}
 		if abs, err := filepath.Abs(p); err == nil {
 			p = abs
@@ -304,7 +303,12 @@ func (r *Runner) command(ctx context.Context, t runTarget, args []string) (*exec
 		if real, err := filepath.EvalSymlinks(p); err == nil {
 			p = real
 		}
-		if seen[p] || strings.HasPrefix(p, "/usr/") {
+		return p
+	}
+	seen := map[string]bool{"/usr": true}
+	ro := func(p string) {
+		p = resolvePath(p)
+		if p == "" || seen[p] || strings.HasPrefix(p, "/usr/") {
 			return
 		}
 		seen[p] = true
@@ -317,8 +321,32 @@ func (r *Runner) command(ctx context.Context, t runTarget, args []string) (*exec
 	for _, p := range r.cfg.SymbolDirs {
 		ro(p)
 	}
+	// If an evidence file lives in a subdirectory of /tmp, mounting only the
+	// file read-only leaves its parent directory writable inside the sandbox's
+	// private --tmpfs /tmp. Give each such parent directory its own private
+	// tmpfs mount, bind the evidence file(s) inside it, and remount that parent
+	// read-only (unless CacheDir itself sits under that same directory).
+	cacheReal := resolvePath(r.cfg.CacheDir)
+	var tmpEvidenceDirs []string
+	tmpEvidenceSeen := map[string]bool{}
+	for _, p := range t.binds {
+		rp := resolvePath(p)
+		dir := filepath.Dir(rp)
+		if !strings.HasPrefix(dir, "/tmp/") || tmpEvidenceSeen[dir] {
+			continue
+		}
+		if cacheReal == dir || strings.HasPrefix(cacheReal, dir+"/") {
+			continue
+		}
+		tmpEvidenceSeen[dir] = true
+		tmpEvidenceDirs = append(tmpEvidenceDirs, dir)
+		b = append(b, "--tmpfs", dir)
+	}
 	for _, p := range t.binds {
 		ro(p)
+	}
+	for _, dir := range tmpEvidenceDirs {
+		b = append(b, "--remount-ro", dir)
 	}
 	if t.shim != "" {
 		ro(filepath.Dir(t.python))

@@ -42,7 +42,7 @@ assert.doesNotMatch(escaped, /<script>x<\/script>/);
 assert.equal(memoryNoveltyPanel({source_type:"kape_upload"}), "");
 assert.match(memoryNoveltyPanel({source_type:"memory_image", collection_id:"c1"}), /Memory-only findings/);
 console.log("memory novelty ui ok");`
-	out, err := exec.Command("node", "-e", js).CombinedOutput()
+	out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "memory novelty ui ok") {
 		t.Fatalf("%v\n%s", err, out)
 	}

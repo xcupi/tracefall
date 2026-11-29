@@ -46,7 +46,7 @@ assert.match(renderStoredVTCoverage({vt_recorded:false,vt_included:0}),/included
 const hostile=renderStoredVTSource({status:'found',indicator:'<img>',fetched_at:'<svg>',verdicts_recorded:true,malicious:'<img>',error:'SECRET',source_event_ids:['<event>']});assert.ok(!hostile.includes('<img'));assert.ok(!hostile.includes('<svg>'));assert.ok(!hostile.includes('SECRET'));assert.match(hostile,/malicious: not recorded/);
 assert.match(renderStoredVTSource({status:'constructor'}),/Status not recorded/);
 `
-	if out, err := exec.Command("node", "-e", script).CombinedOutput(); err != nil {
+	if out, err := exec.Command(requireNode(t), "-e", script).CombinedOutput(); err != nil {
 		t.Fatalf("citation assertions: %v\n%s", err, out)
 	}
 }

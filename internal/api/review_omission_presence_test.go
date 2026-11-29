@@ -77,9 +77,11 @@ func TestUI_ReviewProseOmissionStoredPresence(t *testing.T) {
 			}
 			b, _ := json.Marshal(rows)
 			script += "const assert=require('node:assert/strict');const rows=" + string(b) + `;for(const c of rows){const html=renderCaseReviewSection({latest:{status:'ok',coverage:c,sentences:[]}});assert.ok(html.length>0);assert.match(html,/Command lines omitted by privacy guards: 0/);const count=c.prose_values_omitted??'not recorded';assert.ok(html.includes('Prose values omitted by privacy guards: '+count),html);assert.ok(!html.includes('body guard'));if(count===1)assert.match(html,/Incomplete input/);else assert.ok(!html.includes('<strong>Incomplete input:</strong>'));}for(const c of [{},{prose_values_omitted:null},{prose_values_omitted:-1},{prose_values_omitted:'<img src=x>'}]){const html=renderReviewPrivacyOmissions(c);assert.match(html,/Prose values omitted by privacy guards: not recorded/);assert.ok(!html.includes('<img'));assert.ok(!html.includes('<strong>Incomplete input:</strong>'));}assert.match(renderReviewPrivacyOmissions({command_lines_omitted:1,prose_values_omitted:0}),/Incomplete input/);`
-			if out, err := exec.Command("node", "-e", script).CombinedOutput(); err != nil {
-				t.Fatalf("stored API -> renderer: %v\n%s", err, out)
-			}
+			t.Run("ui", func(t *testing.T) {
+				if out, err := exec.Command(requireNode(t), "-e", script).CombinedOutput(); err != nil {
+					t.Fatalf("stored API -> renderer: %v\n%s", err, out)
+				}
+			})
 			var after string
 			if err := svc.store.DB().QueryRow(`SELECT record_json FROM case_reviews WHERE id=?`, "stored-single").Scan(&after); err != nil || after != raw {
 				t.Fatalf("stored history backfilled: %v", err)

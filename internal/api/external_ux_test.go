@@ -41,7 +41,7 @@ func TestUI_ExternalCitationsResolveFullIDs(t *testing.T) {
 	}
 	if strings.Contains(string(s), "function externalCitation(") {
 		js := "const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('\\\"','&quot;');\nfunction externalCitation(" + functionBody(t, s, "function externalCitation(") + "\nconsole.log(externalCitation('event', 'event-long-id-1234567890')); console.log(externalCitation('finding', '\"<img>'));"
-		out, err := exec.Command("node", "-e", js).CombinedOutput()
+		out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s: %v", out, err)
 		}
@@ -84,7 +84,7 @@ func TestUI_ExternalCardsAndRefreshKeepReadingState(t *testing.T) {
   assert.equal(state.focusId,'nv-ack');
   assert.equal(captureExternalState(root,'provider-b'),null);
   `
-		out, err := exec.Command("node", "-e", js).CombinedOutput()
+		out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s: %v", out, err)
 		}
@@ -92,12 +92,10 @@ func TestUI_ExternalCardsAndRefreshKeepReadingState(t *testing.T) {
 }
 
 func TestUI_SummarySetupMentionsBothProviders(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node unavailable")
-	}
+	node := requireNode(t)
 	s := appJS(t)
 	js := "const esc=s=>String(s); const fmtTime=s=>s;\nfunction renderNarrativeSection(" + functionBody(t, s, "function renderNarrativeSection(") + "\nconsole.log(renderNarrativeSection({configured:false,findings:0}));"
-	out, err := exec.Command("node", "-e", js).CombinedOutput()
+	out, err := exec.Command(node, "-e", js).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s: %v", out, err)
 	}

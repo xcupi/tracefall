@@ -314,6 +314,36 @@ func TestNewRunner_RejectsAMissingExecutable(t *testing.T) {
 	}
 }
 
+func TestCommand_TmpEvidenceParentRemountedReadOnly(t *testing.T) {
+	vol, _ := newFake(t)
+	r := newRunner(t, vol, func(c *Config) { c.AllowUnsandboxed = true })
+	r.isolation = IsolationSandbox
+	r.bwrap = "/usr/bin/bwrap"
+
+	imgDir := filepath.Join("/tmp", "tracefall-sandbox-unit-dir")
+	imgPath := filepath.Join(imgDir, "mem.raw")
+	cmd, err := r.command(context.Background(), runTarget{
+		location: imgPath,
+		binds:    []string{imgPath},
+	}, []string{"-f", imgPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := strings.Join(cmd.Args, "\n")
+	wantTmpfs := "--tmpfs\n" + imgDir
+	wantBind := "--ro-bind\n" + imgPath + "\n" + imgPath
+	wantRO := "--remount-ro\n" + imgDir
+	iTmpfs := strings.Index(argv, wantTmpfs)
+	iBind := strings.Index(argv, wantBind)
+	iRO := strings.Index(argv, wantRO)
+	if iTmpfs < 0 || iBind < 0 || iRO < 0 {
+		t.Fatalf("missing tmp evidence dir isolation args in:\n%s", argv)
+	}
+	if !(iTmpfs < iBind && iBind < iRO) {
+		t.Fatalf("expected order --tmpfs < --ro-bind < --remount-ro, got %d, %d, %d", iTmpfs, iBind, iRO)
+	}
+}
+
 func TestParseRows_FlattensChildrenAndToleratesTheLeadingBlankLine(t *testing.T) {
 	rows, err := ParseRows([]byte("\n" + `[{"PID": 4, "__children": [{"PID": 5, "__children": []}]}, {"PID": 6, "__children": []}]`))
 	if err != nil || len(rows) != 3 {

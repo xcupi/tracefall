@@ -59,7 +59,7 @@ func assertCoverageUI(t *testing.T, rows []model.SourceFile) {
  if(s.parse_coverage?.notes?.length) assert.ok(out.includes(s.parse_coverage.notes[0]),out);
  } catch(e) {failures.push(consumer+': '+e.message);} }
  } assert.deepEqual(failures,[]); assert.match(parseCoverageText({notes:['caveat'],future:0,future_flag:false}),/Coverage not recorded/); console.log('coverage parity and all four consumers: '+fixtures.length+' fixtures');`
-	out, err := exec.Command("node", "-e", js).CombinedOutput()
+	out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 	if err != nil {
 		t.Fatalf("coverage UI assertion: %v\n%s", err, out)
 	}

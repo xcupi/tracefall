@@ -48,7 +48,7 @@ const fixtures=` + string(data) + `;
 for (const f of fixtures) { const text=parseCoverageText(f.c); assert.ok(text.includes(f.sum), 'JS lacks the server sentence:\n'+f.sum+'\n--\n'+text); assert.match(text,/^read=\d+ mapped=\d+/); }
 assert.equal(parseCoverageText({records_read:5,mapped:5}).includes('records read'), false);
 console.log('ntfs summary parity '+fixtures.length);`
-	out, err := exec.Command("node", "-e", js).CombinedOutput()
+	out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "ntfs summary parity") {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -70,7 +70,7 @@ assert.match(evidenceDetails(failed),/NTFS coverage detail: not recorded/);
 const other={artifact_type:'evtx',import_status:'imported',parse_coverage:{records_read:5,mapped:5}};
 assert.doesNotMatch(evidenceDetails(other),/NTFS coverage detail/);
 console.log('ntfs old import ok');`
-	out, err := exec.Command("node", "-e", js).CombinedOutput()
+	out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "ntfs old import ok") {
 		t.Fatalf("%v\n%s", err, out)
 	}
