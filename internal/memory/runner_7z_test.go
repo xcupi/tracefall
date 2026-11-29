@@ -30,12 +30,14 @@ func mustNotRunVol(t *testing.T) (volPath, marker string) {
 	return volPath, marker
 }
 
-// recordingPython stands in for the interpreter: it records its argv and
-// prints an empty JSON result, which is what ParseRows accepts.
-func recordingPython(t *testing.T) (path, argsFile string) {
+// recordingPython stands in for the interpreter: it records its argv into
+// outDir (which the caller passes as Config.CacheDir so it remains writable
+// even inside the bubblewrap sandbox) and prints an empty JSON result, which
+// is what ParseRows accepts.
+func recordingPython(t *testing.T, outDir string) (path, argsFile string) {
 	t.Helper()
 	dir := t.TempDir()
-	argsFile = filepath.Join(dir, "python-args")
+	argsFile = filepath.Join(outDir, "python-args")
 	path = filepath.Join(dir, "python")
 	script := "#!/bin/sh\n: > " + argsFile + "\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> " + argsFile + "; done\nprintf '[]\\n'\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
@@ -44,10 +46,10 @@ func recordingPython(t *testing.T) (path, argsFile string) {
 	return path, argsFile
 }
 
-func recordingVol(t *testing.T) (volPath, argsFile string) {
+func recordingVol(t *testing.T, outDir string) (volPath, argsFile string) {
 	t.Helper()
 	dir := t.TempDir()
-	argsFile = filepath.Join(dir, "vol-args")
+	argsFile = filepath.Join(outDir, "vol-args")
 	volPath = filepath.Join(dir, "vol")
 	script := "#!/bin/sh\n: > " + argsFile + "\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> " + argsFile + "; done\nprintf '[]\\n'\n"
 	if err := os.WriteFile(volPath, []byte(script), 0o755); err != nil {
@@ -103,8 +105,9 @@ func archiveImage(t *testing.T, data []byte) string {
 
 func TestRun_ArchiveImageIsOpenedThroughTheShim(t *testing.T) {
 	vol, volRan := mustNotRunVol(t)
-	py, pyArgs := recordingPython(t)
-	r := archiveRunner(t, vol, func(c *Config) { c.Python = py })
+	cacheDir := t.TempDir()
+	py, pyArgs := recordingPython(t, cacheDir)
+	r := archiveRunner(t, vol, func(c *Config) { c.Python = py; c.CacheDir = cacheDir })
 
 	arch := archiveImage(t, []byte("memory bytes"))
 	out, _, err := r.Run(context.Background(), arch, "windows.info.Info")
@@ -138,9 +141,10 @@ func TestRun_ArchiveImageIsOpenedThroughTheShim(t *testing.T) {
 }
 
 func TestRun_RawImageStillRunsVolDirectly(t *testing.T) {
-	vol, volArgs := recordingVol(t)
-	py, pyArgs := recordingPython(t)
-	r := archiveRunner(t, vol, func(c *Config) { c.Python = py })
+	cacheDir := t.TempDir()
+	vol, volArgs := recordingVol(t, cacheDir)
+	py, pyArgs := recordingPython(t, cacheDir)
+	r := archiveRunner(t, vol, func(c *Config) { c.Python = py; c.CacheDir = cacheDir })
 
 	raw := writeImage(t, t.TempDir(), "rows")
 	if _, _, err := r.Run(context.Background(), raw, "windows.pslist.PsList"); err != nil {
@@ -156,8 +160,9 @@ func TestRun_RawImageStillRunsVolDirectly(t *testing.T) {
 
 func TestRun_ArchiveLocationEscapesThePath(t *testing.T) {
 	vol, _ := mustNotRunVol(t)
-	py, pyArgs := recordingPython(t)
-	r := archiveRunner(t, vol, func(c *Config) { c.Python = py })
+	cacheDir := t.TempDir()
+	py, pyArgs := recordingPython(t, cacheDir)
+	r := archiveRunner(t, vol, func(c *Config) { c.Python = py; c.CacheDir = cacheDir })
 
 	dir := filepath.Join(t.TempDir(), "01 - Original Evidence")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -187,8 +192,9 @@ func TestRun_ArchiveLocationEscapesThePath(t *testing.T) {
 
 func TestRun_ArchiveWithAMissingVolumeFailsBeforeVolatility(t *testing.T) {
 	vol, volRan := mustNotRunVol(t)
-	py, pyArgs := recordingPython(t)
-	r := archiveRunner(t, vol, func(c *Config) { c.Python = py })
+	cacheDir := t.TempDir()
+	py, pyArgs := recordingPython(t, cacheDir)
+	r := archiveRunner(t, vol, func(c *Config) { c.Python = py; c.CacheDir = cacheDir })
 
 	dir := t.TempDir()
 	first, err := sevenziptest.WriteSplit(dir, "TEST-Memory.7z", []sevenziptest.File{
@@ -256,8 +262,9 @@ func TestShimIsWrittenOncePerContent(t *testing.T) {
 
 func TestCommand_SandboxBindsEveryVolumeAndTheShim(t *testing.T) {
 	vol, _ := mustNotRunVol(t)
-	py, _ := recordingPython(t)
-	r := archiveRunner(t, vol, func(c *Config) { c.Python = py })
+	cacheDir := t.TempDir()
+	py, _ := recordingPython(t, cacheDir)
+	r := archiveRunner(t, vol, func(c *Config) { c.Python = py; c.CacheDir = cacheDir })
 	// Build the sandbox command line without running bwrap: what matters is
 	// that every volume and the interpreter are visible inside it.
 	r.isolation = IsolationSandbox

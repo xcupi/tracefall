@@ -17,7 +17,7 @@ func TestUI_VTIntegrationSettingsAreDiscoverableAndSecretSafe(t *testing.T) {
 		return
 	}
 	js := "const esc=s=>String(s);\nfunction renderVTIntegrationForm(" + strings.Split(functionBody(t, src, "function renderVTIntegrationForm("), "\nasync function ")[0] + "\nconsole.log(renderVTIntegrationForm({configured:true,source:'saved',editable:true}));"
-	out, err := exec.Command("node", "-e", js).CombinedOutput()
+	out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s: %v", out, err)
 	}

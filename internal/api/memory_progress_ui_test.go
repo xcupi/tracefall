@@ -120,7 +120,7 @@ assert.match(failed, /Memory scan failed/);
 assert.match(failed, /input\/output error/);
 console.log("pending memory scan card rendered with a progress bar");`
 
-	outBytes, err := exec.Command("node", "-e", js).CombinedOutput()
+	outBytes, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 	if err != nil {
 		t.Fatalf("card render assertion: %v\n%s", err, outBytes)
 	}

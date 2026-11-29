@@ -61,7 +61,7 @@ for (const t of ["memory_image_coverage","memory_string_indicator","memory_comma
   assert.equal(eventCategory({event_type:t}), "other", t+" must not read as execution or network activity");
 }
 console.log("memory native labels ok");`
-	out, err := exec.Command("node", "-e", js).CombinedOutput()
+	out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "memory native labels ok") {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -116,7 +116,7 @@ const diskHTML = rowForEvent(disk, [], []);
 assert.doesNotMatch(diskHTML, /from memory/);
 assert.doesNotMatch(diskHTML, />carved</);
 console.log("memory native badges ok");`
-	out, err := exec.Command("node", "-e", js).CombinedOutput()
+	out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "memory native badges ok") {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -139,7 +139,7 @@ assert.match(html, /role="note"/);
 assert.match(html, /image &lt;truncated&gt; at 9\.42 GiB/);
 assert.doesNotMatch(html, /<truncated>/);
 console.log("memory coverage warning ok");`
-	out, err := exec.Command("node", "-e", js).CombinedOutput()
+	out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "memory coverage warning ok") {
 		t.Fatalf("%v\n%s", err, out)
 	}

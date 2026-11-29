@@ -59,9 +59,11 @@ func TestUI_ReviewVTHistoricalStoredPresence(t *testing.T) {
 	}
 	b, _ := json.Marshal(coverage)
 	script := rest + "\nconst assert=require('node:assert/strict');const rows=" + string(b) + `;for(const c of rows){const html=renderStoredVTCoverage(c);assert.match(html,/included not recorded/);assert.ok(!/included 0/.test(html),html);}`
-	if out, err := exec.Command("node", "-e", script).CombinedOutput(); err != nil {
-		t.Fatalf("historical stored API -> renderer: %v\n%s", err, out)
-	}
+	t.Run("ui", func(t *testing.T) {
+		if out, err := exec.Command(requireNode(t), "-e", script).CombinedOutput(); err != nil {
+			t.Fatalf("historical stored API -> renderer: %v\n%s", err, out)
+		}
+	})
 	for i, c := range coverage[:5] {
 		if c.(map[string]any)["vt_recorded"] != false {
 			t.Errorf("typed old location %d must serialize vt_recorded=false: %+v", i, c)

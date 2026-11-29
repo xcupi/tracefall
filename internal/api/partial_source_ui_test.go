@@ -61,9 +61,7 @@ func partialUISourceFile(t *testing.T, withTail bool) string {
 // functions are the ones that render a source's status or coverage.
 func partialUIHarness(t *testing.T, body string) string {
 	t.Helper()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node unavailable")
-	}
+	node := requireNode(t)
 	src := appJS(t)
 	js := `const assert=require('node:assert/strict');
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -82,7 +80,7 @@ const renderProvenanceCollection=()=>'', renderSourceFileRecords=()=>'', renderA
 		js += "function " + name + "(" + functionBody(t, src, "function "+name+"(") + "\n"
 	}
 	js += body
-	out, err := exec.Command("node", "-e", js).CombinedOutput()
+	out, err := exec.Command(node, "-e", js).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node assertion: %v\n%s", err, out)
 	}

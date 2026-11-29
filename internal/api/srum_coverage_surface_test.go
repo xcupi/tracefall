@@ -60,7 +60,7 @@ assert.match(parseCoverageText(c),/dirty shutdown/);
 assert.match(parseCoverageText({...c,tables_unlisted:2}),/2 more tables not listed/);
 assert.doesNotMatch(parseCoverageText({records_read:1,mapped:1}),/tables/);
 console.log('srum census ui ok');`
-	out, err := exec.Command("node", "-e", js).CombinedOutput()
+	out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 	if err != nil {
 		t.Fatalf("UI assertion: %v\n%s", err, out)
 	}

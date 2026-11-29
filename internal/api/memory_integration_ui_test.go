@@ -84,7 +84,7 @@ assert.match(html, /2 event\(s\) from memscan@test/);
 assert.match(html, /Collection #1/);
 console.log("memory collection card rendered: coverage, mode, bytes, native events");`
 
-	out, err := exec.Command("node", "-e", js).CombinedOutput()
+	out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
 	if err != nil {
 		t.Fatalf("card render assertion: %v\n%s", err, out)
 	}
