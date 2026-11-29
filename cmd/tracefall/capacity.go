@@ -24,24 +24,31 @@ type serverCapacity struct {
 // serverCapacityFromEnv reads the limits. A value that is not a positive number
 // is ignored, not trusted: the default is the safe side.
 func serverCapacityFromEnv() serverCapacity {
+	return serverCapacityFromLookup(os.Getenv)
+}
+
+func serverCapacityFromLookup(getenv func(string) string) serverCapacity {
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
 	c := serverCapacity{Imports: api.DefaultImports, HeavyOps: api.DefaultHeavyOps}
-	if v := positiveEnv("TRACEFALL_MAX_IMPORTS"); v > 0 {
+	if v := positiveEnvLookup(getenv, "TRACEFALL_MAX_IMPORTS"); v > 0 {
 		c.Imports = v
 	}
-	if v := positiveEnv("TRACEFALL_MAX_HEAVY_OPS"); v > 0 {
+	if v := positiveEnvLookup(getenv, "TRACEFALL_MAX_HEAVY_OPS"); v > 0 {
 		c.HeavyOps = v
 	}
 	// Each import parses one file at a time, so by default the workers never
 	// outnumber the imports; raise it to allow more parses beside them.
 	c.ParserWorkers = c.Imports
-	if v := positiveEnv("TRACEFALL_PARSER_CONCURRENCY"); v > 0 {
+	if v := positiveEnvLookup(getenv, "TRACEFALL_PARSER_CONCURRENCY"); v > 0 {
 		c.ParserWorkers = v
 	}
 	return c
 }
 
-func positiveEnv(name string) int {
-	n, err := strconv.Atoi(os.Getenv(name))
+func positiveEnvLookup(getenv func(string) string, name string) int {
+	n, err := strconv.Atoi(getenv(name))
 	if err != nil || n < 1 {
 		return 0
 	}

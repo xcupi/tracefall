@@ -158,6 +158,18 @@ const (
 // passed on the command line.
 func Load(args []string, getenv func(string) string) (Config, error) {
 	fs := flag.NewFlagSet("tracefall", flag.ContinueOnError)
+	fs.Usage = func() {
+		out := fs.Output()
+		fmt.Fprintln(out, "Usage:")
+		fmt.Fprintln(out, "  tracefall [server flags]             Start the Tracefall API and web dashboard")
+		fmt.Fprintln(out, "  tracefall analyze [flags]            Run headless batch ingest, analysis, and report generation")
+		fmt.Fprintln(out, "  tracefall verify-report <bundle.zip> Verify a report bundle against its SHA-256 manifest")
+		fmt.Fprintln(out, "  tracefall memory-symbols <cmd>       Identify, convert, or fetch offline Volatility 3 symbols")
+		fmt.Fprintln(out, "  tracefall memory-watch [flags]       Manage durable memory-image watches on a running server")
+		fmt.Fprintln(out, "")
+		fmt.Fprintln(out, "Server flags:")
+		fs.PrintDefaults()
+	}
 
 	host := fs.String("host", envOr(getenv, "TRACEFALL_HOST", defaultHost),
 		"host/IP to listen on. Use 0.0.0.0 to accept connections from other machines on the LAN.")
