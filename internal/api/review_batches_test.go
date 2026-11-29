@@ -242,6 +242,9 @@ func TestReviewBatchesCancelIsDurableAndCannotBeRevived(t *testing.T) {
 	if err != nil || ok {
 		t.Fatalf("cancelled run revived: %v %v", ok, err)
 	}
+	// Ensure the cancelled background batch runner finishes closing out before
+	// SQLite closes and TempDir cleanup runs.
+	svc.batches.wg.Wait()
 }
 
 func TestReviewBatchesProviderReplacementInvalidatesPlan(t *testing.T) {

@@ -101,8 +101,16 @@ func RunFrom(caseID string, src model.EventSource) ([]model.Correlation, error) 
 	// into the same distinct-tuple inventory used by investigations, without
 	// retaining whole untyped observations or erasing their contradictions.
 	inventory := hostid.Inventory{}
-	if err := src.Each(NeedsExtra, func(e model.Event) error { inventory.Add(e); return nil }); err != nil {
-		return nil, fmt.Errorf("loading correlation identity inventory: %w", err)
+	var idErr error
+	if fast, ok := src.(interface {
+		EachIdentity(func(model.Event) error) error
+	}); ok {
+		idErr = fast.EachIdentity(func(e model.Event) error { inventory.Add(e); return nil })
+	} else {
+		idErr = src.Each(NeedsExtra, func(e model.Event) error { inventory.Add(e); return nil })
+	}
+	if idErr != nil {
+		return nil, fmt.Errorf("loading correlation identity inventory: %w", idErr)
 	}
 	typed = append(typed, inventory.Events()...)
 	nameKey := func(coll, host string) string { return coll + "\x00" + host }

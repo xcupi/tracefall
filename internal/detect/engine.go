@@ -165,29 +165,134 @@ func Run(caseID string, events []model.Event) []model.Finding {
 // that declares no inputs reads every event, which is the safe default for
 // a rule added without a declaration; the regression tests check that a
 // declared filter gives each rule the same findings as the full set.
+//
+// When src is not already an in-memory indexedSliceSource, RunFrom prefetches
+// the exact union of EventTypes and ArtifactTypes shared by 2+ rules once and
+// serves overlapping rules from that per-run index, avoiding redundant SQL
+// scans across 60+ rules while keeping single-use types (such as bulk NTFS
+// filesystem_created) scoped to the single rule that needs them.
 func RunFrom(caseID string, src model.EventSource) ([]model.Finding, error) {
+	rules := All()
+	filters := make([]model.EventFilter, len(rules))
+	anyAll := false
+	for i, rule := range rules {
+		if in, ok := rule.(interface{ Inputs() model.EventFilter }); ok {
+			filters[i] = in.Inputs()
+		} else {
+			filters[i] = model.EventFilter{All: true}
+		}
+		if filters[i].All {
+			anyAll = true
+		}
+	}
+
+	var (
+		sharedIdx       *indexedSliceSource
+		sharedTypeSet   map[string]bool
+		sharedArtSet    map[string]bool
+		fullFallbackIdx *indexedSliceSource
+	)
+	if _, alreadyIndexed := src.(*indexedSliceSource); !alreadyIndexed {
+		if anyAll {
+			allEvents, err := src.Load(model.EventFilter{All: true})
+			if err != nil {
+				return nil, fmt.Errorf("loading full event set: %w", err)
+			}
+			fullFallbackIdx = newIndexedSliceSource(allEvents)
+		} else {
+			typeCounts := make(map[string]int)
+			artCounts := make(map[string]int)
+			for _, f := range filters {
+				seenT := make(map[string]bool, len(f.Types))
+				for _, t := range f.Types {
+					if !seenT[t] {
+						seenT[t] = true
+						typeCounts[t]++
+					}
+				}
+				seenA := make(map[string]bool, len(f.Artifacts))
+				for _, a := range f.Artifacts {
+					if !seenA[a] {
+						seenA[a] = true
+						artCounts[a]++
+					}
+				}
+			}
+			var sharedTypes, sharedArts []string
+			for t, n := range typeCounts {
+				if n >= 2 {
+					sharedTypes = append(sharedTypes, t)
+				}
+			}
+			for a, n := range artCounts {
+				if n >= 2 {
+					sharedArts = append(sharedArts, a)
+				}
+			}
+			sort.Strings(sharedTypes)
+			sort.Strings(sharedArts)
+			if len(sharedTypes) > 0 || len(sharedArts) > 0 {
+				sharedEvents, err := src.Load(model.EventFilter{Types: sharedTypes, Artifacts: sharedArts})
+				if err != nil {
+					return nil, fmt.Errorf("loading shared rule inputs: %w", err)
+				}
+				sharedIdx = newIndexedSliceSource(sharedEvents)
+				sharedTypeSet = make(map[string]bool, len(sharedTypes))
+				for _, t := range sharedTypes {
+					sharedTypeSet[t] = true
+				}
+				sharedArtSet = make(map[string]bool, len(sharedArts))
+				for _, a := range sharedArts {
+					sharedArtSet[a] = true
+				}
+			}
+		}
+	}
+
 	var findings []model.Finding
 	var identity []model.Event
 	identityLoaded := false
-	for _, rule := range All() {
-		filter := model.EventFilter{All: true}
-		if in, ok := rule.(interface{ Inputs() model.EventFilter }); ok {
-			filter = in.Inputs()
+	for i, rule := range rules {
+		filter := filters[i]
+		var (
+			events []model.Event
+			err    error
+		)
+		switch {
+		case fullFallbackIdx != nil:
+			events, err = fullFallbackIdx.Load(filter)
+		case sharedIdx != nil:
+			events, err = loadWithSharedCache(src, sharedIdx, sharedTypeSet, sharedArtSet, filter)
+		default:
+			events, err = src.Load(filter)
 		}
-		events, err := src.Load(filter)
 		if err != nil {
 			return nil, fmt.Errorf("loading inputs for rule %s: %w", rule.ID(), err)
 		}
 		if in, ok := rule.(interface{ NeedsIdentityInventory() bool }); ok && in.NeedsIdentityInventory() {
 			if !identityLoaded {
 				inventory := hostid.Inventory{}
-				// Any normalized type may carry these identity facts. Each's
-				// selector chooses event types, not individual Extra keys.
-				if err := src.Each(func(string) bool { return true }, func(e model.Event) error {
-					inventory.Add(e)
-					return nil
-				}); err != nil {
-					return nil, fmt.Errorf("loading identity inventory for rule %s: %w", rule.ID(), err)
+				// Prefer the store's distinct SQL identity projection when
+				// available so large NTFS/USN cases avoid decoding every row's
+				// Extra JSON in Go. Other EventSources fall back to Each.
+				var idErr error
+				if fast, ok := src.(interface {
+					EachIdentity(func(model.Event) error) error
+				}); ok {
+					idErr = fast.EachIdentity(func(e model.Event) error {
+						inventory.Add(e)
+						return nil
+					})
+				} else {
+					// Any normalized type may carry these identity facts. Each's
+					// selector chooses event types, not individual Extra keys.
+					idErr = src.Each(func(string) bool { return true }, func(e model.Event) error {
+						inventory.Add(e)
+						return nil
+					})
+				}
+				if idErr != nil {
+					return nil, fmt.Errorf("loading identity inventory for rule %s: %w", rule.ID(), idErr)
 				}
 				identity, identityLoaded = inventory.Events(), true
 			}
@@ -230,4 +335,91 @@ func RunFrom(caseID string, src model.EventSource) ([]model.Finding, error) {
 		return findings[i].RuleID < findings[j].RuleID
 	})
 	return findings, nil
+}
+
+// loadWithSharedCache serves filter from sharedIdx for any Types/Artifacts
+// already prefetched in this run, and queries src only for the remaining
+// single-use Types/Artifacts. Disjointness is exact by predicate exclusion,
+// so no event is duplicated even if its ID is empty.
+func loadWithSharedCache(src model.EventSource, sharedIdx *indexedSliceSource, sharedTypes, sharedArts map[string]bool, f model.EventFilter) ([]model.Event, error) {
+	if f.All {
+		return src.Load(f)
+	}
+	if len(f.Types) == 0 && len(f.Artifacts) == 0 {
+		return nil, nil
+	}
+	var inTypes, extraTypes []string
+	for _, t := range f.Types {
+		if sharedTypes[t] {
+			inTypes = append(inTypes, t)
+		} else {
+			extraTypes = append(extraTypes, t)
+		}
+	}
+	var inArts, extraArts []string
+	for _, a := range f.Artifacts {
+		if sharedArts[a] {
+			inArts = append(inArts, a)
+		} else {
+			extraArts = append(extraArts, a)
+		}
+	}
+	if len(extraTypes) == 0 && len(extraArts) == 0 {
+		return sharedIdx.Load(f)
+	}
+	if len(inTypes) == 0 && len(inArts) == 0 {
+		return src.Load(f)
+	}
+	fromShared, err := sharedIdx.Load(model.EventFilter{
+		Types:     inTypes,
+		Artifacts: inArts,
+		Names:     f.Names,
+		Within:    f.Within,
+	})
+	if err != nil {
+		return nil, err
+	}
+	fromExtra, err := src.Load(model.EventFilter{
+		Types:     extraTypes,
+		Artifacts: extraArts,
+		Names:     f.Names,
+		Within:    f.Within,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(fromExtra) == 0 {
+		return fromShared, nil
+	}
+	inTypeSet := make(map[string]bool, len(inTypes))
+	for _, t := range inTypes {
+		inTypeSet[t] = true
+	}
+	inArtSet := make(map[string]bool, len(inArts))
+	for _, a := range inArts {
+		inArtSet[a] = true
+	}
+	disjointExtra := make([]model.Event, 0, len(fromExtra))
+	for _, e := range fromExtra {
+		if inTypeSet[e.EventType] || inArtSet[e.ArtifactType] {
+			continue
+		}
+		disjointExtra = append(disjointExtra, e)
+	}
+	if len(disjointExtra) == 0 {
+		return fromShared, nil
+	}
+	if len(fromShared) == 0 {
+		return disjointExtra, nil
+	}
+	merged := make([]model.Event, 0, len(fromShared)+len(disjointExtra))
+	merged = append(merged, fromShared...)
+	merged = append(merged, disjointExtra...)
+	sort.SliceStable(merged, func(i, j int) bool {
+		if !merged[i].Timestamp.Equal(merged[j].Timestamp) {
+			return merged[i].Timestamp.Before(merged[j].Timestamp)
+		}
+		return merged[i].ID < merged[j].ID
+	})
+	return merged, nil
 }

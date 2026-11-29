@@ -168,27 +168,67 @@ type Mismatch struct {
 	Reason string
 }
 
-// Verify checks delivered files against a manifest's JSON. It returns
-// every discrepancy: a file whose digest differs, a listed file that is
-// absent, and a delivered file the manifest does not list. A manifest
-// that cannot be read is an error, never a pass.
-func Verify(manifestJSON []byte, files []File) ([]Mismatch, error) {
+func parseManifest(manifestJSON []byte) (Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(manifestJSON, &m); err != nil {
-		return nil, fmt.Errorf("report: manifest is not valid JSON: %w", err)
+		return Manifest{}, fmt.Errorf("report: manifest is not valid JSON: %w", err)
 	}
 	if m.Schema != ManifestSchema {
-		return nil, fmt.Errorf("report: unsupported manifest schema %q", m.Schema)
+		return Manifest{}, fmt.Errorf("report: unsupported manifest schema %q", m.Schema)
 	}
 	if m.Report.Name == "" || m.Report.SHA256 == "" {
-		return nil, errors.New("report: manifest does not describe a report")
+		return Manifest{}, errors.New("report: manifest does not describe a report")
+	}
+	return m, nil
+}
+
+// VerifyDigests checks pre-computed SHA-256 digests (keyed by flat bundle file
+// name, excluding manifest.json) against a manifest's JSON. It returns every
+// discrepancy: a file whose digest differs, a listed file that is absent, and
+// a delivered file the manifest does not list. A manifest that cannot be read
+// is an error, never a pass.
+func VerifyDigests(manifestJSON []byte, digests map[string]string) ([]Mismatch, error) {
+	m, err := parseManifest(manifestJSON)
+	if err != nil {
+		return nil, err
 	}
 
 	want := map[string]string{m.Report.Name: m.Report.SHA256}
 	for _, a := range m.Attachments {
 		want[a.Name] = a.SHA256
 	}
-	have := map[string]string{}
+
+	var out []Mismatch
+	for name, sum := range want {
+		got, ok := digests[name]
+		switch {
+		case !ok:
+			out = append(out, Mismatch{name, "listed in the manifest but not present"})
+		case got != sum:
+			out = append(out, Mismatch{name, "SHA-256 differs from the manifest"})
+		}
+	}
+	for name := range digests {
+		if name == ManifestName {
+			continue
+		}
+		if _, ok := want[name]; !ok {
+			out = append(out, Mismatch{name, "present but not listed in the manifest"})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// Verify checks delivered files against a manifest's JSON. It returns
+// every discrepancy: a file whose digest differs, a listed file that is
+// absent, and a delivered file the manifest does not list. A manifest
+// that cannot be read is an error, never a pass.
+func Verify(manifestJSON []byte, files []File) ([]Mismatch, error) {
+	if _, err := parseManifest(manifestJSON); err != nil {
+		return nil, err
+	}
+	have := make(map[string]string, len(files))
 	for _, f := range files {
 		if f.Name == ManifestName {
 			continue
@@ -199,24 +239,7 @@ func Verify(manifestJSON []byte, files []File) ([]Mismatch, error) {
 		}
 		have[f.Name] = sum
 	}
-
-	var out []Mismatch
-	for name, sum := range want {
-		got, ok := have[name]
-		switch {
-		case !ok:
-			out = append(out, Mismatch{name, "listed in the manifest but not present"})
-		case got != sum:
-			out = append(out, Mismatch{name, "SHA-256 differs from the manifest"})
-		}
-	}
-	for name := range have {
-		if _, ok := want[name]; !ok {
-			out = append(out, Mismatch{name, "present but not listed in the manifest"})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
+	return VerifyDigests(manifestJSON, have)
 }
 
 // Bundle packs files into a ZIP in memory. See BundleTo.

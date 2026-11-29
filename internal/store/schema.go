@@ -162,7 +162,11 @@ CREATE TABLE IF NOT EXISTS events (
 	extra_json          TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_events_case ON events(case_id);
-CREATE INDEX IF NOT EXISTS idx_events_case_type ON events(case_id, event_type);
+-- idx_events_case_type_ts supersedes the earlier idx_events_case_type (dropped
+-- in migrate.go): (case_id, event_type) is a strict prefix of this composite
+-- index, so keeping both would double B-tree maintenance on every insert.
+CREATE INDEX IF NOT EXISTS idx_events_case_type_ts ON events(case_id, event_type, timestamp);
+CREATE INDEX IF NOT EXISTS idx_events_case_artifact_ts ON events(case_id, artifact_type, timestamp);
 -- Phase 14 REPLACES idx_events_case_ts (case_id, timestamp) with the
 -- same index plus the primary key. The old one is dropped in migrate.go,
 -- so this is a swap and not an addition: the events table carries the
