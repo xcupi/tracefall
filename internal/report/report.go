@@ -333,6 +333,9 @@ type Data struct {
 	// Narrative is a draft summary written by a language model, if one was
 	// requested. It is not evidence and nothing else in the report depends on it.
 	Narrative Narrative
+	// CaseReview is an optional additional AI case review (Appendix F), rendered
+	// only when usable and adding insight beyond deterministic findings.
+	CaseReview CaseReview
 	// Limitations are case-specific caveats the caller computed (stale
 	// analysis, parse failures...). Fixed caveats live in the template.
 	Limitations []string

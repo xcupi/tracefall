@@ -1,0 +1,44 @@
+[Unit]
+Description=Tracefall Digital Forensic Triage Server
+Documentation=https://github.com/xcupi/tracefall
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tracefall
+Group=tracefall
+WorkingDirectory=/var/lib/tracefall
+StateDirectory=tracefall
+StateDirectoryMode=0700
+
+# Create /etc/tracefall/tracefall.env (chmod 0600, owned by root:tracefall or tracefall:tracefall)
+# containing TRACEFALL_HOST, TRACEFALL_AUTH, TLS or reverse-proxy settings, TRACEFALL_EVIDENCE_ROOTS,
+# and optional TRACEFALL_VOLATILITY / TRACEFALL_LLM_* variables.
+EnvironmentFile=/etc/tracefall/tracefall.env
+
+ExecStart=/usr/local/bin/tracefall --status-read-isolation
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Filesystem and kernel hardening compatible with bubblewrap (bwrap) parser/Volatility sandboxing
+# and headless Chromium PDF generation.
+# Note: RestrictNamespaces and NoNewPrivileges are intentionally omitted so bwrap can create
+# unprivileged user/mount namespaces for isolated parser workers and Volatility 3 runs.
+UMask=0077
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/tracefall
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictRealtime=yes
+LockPersonality=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

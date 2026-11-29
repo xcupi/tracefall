@@ -211,6 +211,10 @@ func (s *Service) assembleAndRender(caseID string, now time.Time, spools *[]stri
 	if err != nil {
 		return reportBuild{}, fmt.Errorf("loading the model-drafted summary: %w", err)
 	}
+	d.CaseReview, err = s.reportCaseReview(caseID, d.Findings, d.Correlations)
+	if err != nil {
+		return reportBuild{}, fmt.Errorf("loading the additional AI case review: %w", err)
+	}
 	if err := s.checkpoint("render"); err != nil {
 		return reportBuild{}, err
 	}

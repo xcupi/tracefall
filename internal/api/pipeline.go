@@ -160,6 +160,10 @@ type PipelineResult struct {
 	// AIStatus records the outcome of the optional StageEnrich narrative step.
 	AIStatus       string `json:"ai_status,omitempty"`
 	AIInsightAdded bool   `json:"ai_insight_added"`
+	// AIReviewStatus records the outcome of the optional StageEnrich additional
+	// AI case review step (bounded parsed-case review with value-add gate).
+	AIReviewStatus       string `json:"ai_review_status,omitempty"`
+	AIReviewInsightAdded bool   `json:"ai_review_insight_added,omitempty"`
 	// ReportFile, ReportSHA256 and the ready-to-use report paths describe the
 	// report bundle produced when analysis ran.
 	ReportFile     string `json:"report_file,omitempty"`
@@ -656,13 +660,15 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 	}
 	res.Analyzed, res.Findings, res.Correlations = true, len(sum.Findings), len(sum.Correlations)
 
-	// ---- enrich (optional pseudonymized AI narrative synthesis; always non-fatal)
+	// ---- enrich (optional pseudonymized AI narrative + additional case review; always non-fatal)
 	if st := cancelled(); st != nil {
 		return st
 	}
 	if p.IncludeAI != nil && !*p.IncludeAI {
 		res.AIStatus = PipelineAISkippedDisabled
 		res.AIInsightAdded = false
+		res.AIReviewStatus = PipelineAISkippedDisabled
+		res.AIReviewInsightAdded = false
 	} else {
 		enrichCtx, enrichCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		res.AIStatus, res.AIInsightAdded = svc.runNarrativeForPipeline(enrichCtx, job.CaseID, func() {
@@ -670,6 +676,7 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 				Stage: model.StageEnrich, ItemsTotal: totalItems, ItemsDone: totalItems, CollectionIDs: append([]string(nil), discovered...),
 			})
 		})
+		res.AIReviewStatus, res.AIReviewInsightAdded = svc.runCaseReviewForPipeline(enrichCtx, job.CaseID)
 		enrichCancel()
 	}
 
