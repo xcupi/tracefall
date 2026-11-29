@@ -124,11 +124,22 @@ func (d *directoryReader) path(ctx context.Context, n ntfs.FileName) (string, bo
 	return finish("<depth-limit>\\"), false, nil
 }
 
-// ParseStream emits every eligible base record, with no in-memory result or
-// event-count truncation. The existing byte, process, deadline, transport and
-// staging ceilings remain authoritative. Slot count is derived from the byte
-// ceiling (minimum valid stride 512), not a memory-retention ceiling.
+// ParseStream emits baseline eligible base records unconditionally up to
+// DefaultStreamPriorityThreshold (strictly above legacy Parse's
+// DefaultMaxEvents). Beyond that threshold, ParseStream switches into
+// forensic-priority-only overflow mode up to DefaultMaxOverflowEvents so high-
+// value artifacts (executables, scripts, archives, credential dumps, tasks, and
+// timestomped entries) are retained without unbounded volume bloat.
 func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseContext, sink parsers.RecordSink) (*model.ParseCoverage, error) {
+	streamThreshold := p.streamPriorityThreshold
+	if streamThreshold <= 0 {
+		streamThreshold = DefaultStreamPriorityThreshold
+	}
+	maxOverflow := p.maxOverflowEvents
+	if maxOverflow <= 0 {
+		maxOverflow = DefaultMaxOverflowEvents
+	}
+
 	emitted := 0
 	cov := &model.ParseCoverage{EmittedEvents: &emitted, Ntfs: &model.NtfsCoverage{Source: model.NtfsSourceMFT}}
 	lim := p.limits
@@ -159,6 +170,7 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 		return err
 	}
 	cancelled := func() bool { return ctx.Err() != nil || (p.cancelled != nil && p.cancelled()) }
+	var regularEmitted, overflowEmitted, overflowFiltered int
 	err = ntfs.Scan(path, ntfs.ScanOptions{Strict: true, Limits: lim, Cancelled: cancelled, EmptySlot: func(int) { cov.Ntfs.ZeroSlots++ }}, func(r ntfs.Record) error {
 		cov.RecordsRead++
 		if len(r.Warnings) > 0 {
@@ -178,6 +190,65 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 		case !r.HasSI || !r.SI.Any():
 			cov.Unmapped++
 			cov.Ntfs.UnmappedNoTime++
+			return nil
+		}
+		inOverflow := regularEmitted >= streamThreshold
+		if inOverflow {
+			if r.IsDirectory || overflowEmitted >= maxOverflow {
+				overflowFiltered++
+				cov.Unmapped++
+				return nil
+			}
+			timestomped := isTimestompedMFTRecord(r, n)
+			if !timestomped && !isPriorityMFTNameCandidate(n.Name) {
+				overflowFiltered++
+				cov.Unmapped++
+				return nil
+			}
+			full, complete, err := d.path(ctx, n)
+			if err != nil {
+				return err
+			}
+			if timestomped {
+				if strings.Contains(strings.ToLower(strings.ReplaceAll(full, "/", `\`)), `\windows\winsxs\`) {
+					overflowFiltered++
+					cov.Unmapped++
+					return nil
+				}
+			} else if !isPriorityMFTFile(full, n.Name) {
+				overflowFiltered++
+				cov.Unmapped++
+				return nil
+			}
+			events, raw := p.eventsFor(r, n, full, complete, filepath.Base(path))
+			if remaining := maxOverflow - overflowEmitted; len(events) > remaining {
+				events = events[:remaining]
+				raw = raw[:remaining]
+			}
+			for i := range events {
+				events[i].Extra["mft_record_offset"] = strconv.FormatUint(r.RecordNumber*uint64(d.stride), 10)
+				events[i].Extra["mft_record_size"] = strconv.Itoa(d.stride)
+				events[i].Extra["mft_overflow_priority"] = "true"
+			}
+			if len(batch.Events)+len(events) > 128 {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+			cov.Mapped++
+			if !r.InUse {
+				cov.Ntfs.FreeMapped++
+			}
+			if r.HasAttributeList {
+				cov.Ntfs.AttributeListRecords++
+			}
+			emitted += len(events)
+			overflowEmitted += len(events)
+			batch.Events = append(batch.Events, events...)
+			batch.Raw = append(batch.Raw, raw...)
+			if len(batch.Events) >= 128 {
+				return flush()
+			}
 			return nil
 		}
 		full, complete, err := d.path(ctx, n)
@@ -202,6 +273,7 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 			cov.Ntfs.AttributeListRecords++
 		}
 		emitted += len(events)
+		regularEmitted += len(events)
 		batch.Events = append(batch.Events, events...)
 		batch.Raw = append(batch.Raw, raw...)
 		if len(batch.Events) >= 128 {
@@ -209,6 +281,9 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 		}
 		return nil
 	})
+	if overflowFiltered > 0 {
+		cov.Notes = append(cov.Notes, fmt.Sprintf("MFT forensic priority overflow mode activated after %d baseline events: retained %d high-priority overflow events and filtered %d lower-priority records out of %d total records.", streamThreshold, overflowEmitted, overflowFiltered, cov.RecordsRead))
+	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}

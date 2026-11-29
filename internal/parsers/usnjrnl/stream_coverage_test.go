@@ -106,9 +106,9 @@ func TestStreamCoverage_UnsupportedVersionClass(t *testing.T) {
 	}
 }
 
-// More than the legacy 300,000-event ceiling goes through the streaming path.
+// More than the legacy Parse event ceiling goes through the streaming path.
 func TestStreamCoverage_RecordsExceedLegacyCeiling(t *testing.T) {
-	const n = 300_050
+	const n = usnjrnl.DefaultMaxEvents + 50
 	var out []byte
 	rec := mftgen.BuildUsnRecord(entry(0, "same.txt"))
 	out = make([]byte, 0, n*len(rec))

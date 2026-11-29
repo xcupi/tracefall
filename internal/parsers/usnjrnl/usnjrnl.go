@@ -41,23 +41,43 @@ import (
 
 const parserName = "ntfs_usnjrnl@1"
 
-// DefaultMaxEvents bounds one journal's contribution to the timeline. A
-// production $J holds millions of records; beyond this ceiling the
-// parser stops and reports how far it got rather than silently
-// truncating.
-const DefaultMaxEvents = 300_000
+// DefaultMaxEvents bounds how many regular change events one journal may
+// contribute via legacy Parse. Beyond this ceiling the parser marks the result
+// truncated and performs a bounded priority overflow scan for high-value
+// forensic records across the remainder of the journal.
+const DefaultMaxEvents = 20_000
+
+// DefaultMaxOverflowEvents bounds how many additional high-value forensic
+// priority events Parse (and ParseStream after DefaultStreamPriorityThreshold)
+// may emit so late-journal executables, scripts, archives, credential targets,
+// and high-signal deletes/renames are retained without unbounded churn bloat.
+const DefaultMaxOverflowEvents = 15_000
+
+// DefaultStreamPriorityThreshold bounds how many baseline events ParseStream
+// emits unconditionally before switching into forensic-priority-only overflow
+// mode (strictly above DefaultMaxEvents+100 so streaming exceeds legacy Parse).
+const DefaultStreamPriorityThreshold = 25_000
 
 // Parser implements parsers.ArtifactParser and parsers.ContentDetector.
 type Parser struct {
 	// EnableSparse opts ParseStream into filesystem-verified sparse ranges.
 	// It does not change legacy Parse or the default parser configuration.
-	EnableSparse bool
-	limits       ntfs.Limits
-	maxEvents    int
-	cancelled    func() bool
+	EnableSparse            bool
+	limits                  ntfs.Limits
+	maxEvents               int
+	maxOverflowEvents       int
+	streamPriorityThreshold int
+	cancelled               func() bool
 }
 
-func New() *Parser { return &Parser{limits: ntfs.DefaultLimits(), maxEvents: DefaultMaxEvents} }
+func New() *Parser {
+	return &Parser{
+		limits:                  ntfs.DefaultLimits(),
+		maxEvents:               DefaultMaxEvents,
+		maxOverflowEvents:       DefaultMaxOverflowEvents,
+		streamPriorityThreshold: DefaultStreamPriorityThreshold,
+	}
+}
 
 func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactUsnJournal }
@@ -85,12 +105,23 @@ func (Parser) DetectContent(header []byte) bool { return ntfs.SniffUsnJournal(he
 
 // Parse reads one $UsnJrnl:$J and emits change events.
 func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
+	maxEvents := p.maxEvents
+	if maxEvents <= 0 {
+		maxEvents = DefaultMaxEvents
+	}
+	maxOverflow := p.maxOverflowEvents
+	if maxOverflow <= 0 {
+		maxOverflow = DefaultMaxOverflowEvents
+	}
+
 	source := filepath.Base(absPath)
 	var out parsers.ParseResult
 	var (
-		records, skipped int
-		truncated        bool
-		warnings         []string
+		records, skipped                int
+		regularEmitted, overflowEmitted int
+		overflowFiltered                int
+		truncated                       bool
+		warnings                        []string
 	)
 
 	err := ntfs.ScanUsnJournal(absPath, ntfs.UsnScanOptions{
@@ -113,13 +144,23 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 			skipped++
 			return nil
 		}
-		if len(out.Events) >= p.maxEvents {
+		if regularEmitted >= maxEvents {
 			truncated = true
+			if overflowEmitted >= maxOverflow || !isPriorityUsnRecord(r) {
+				overflowFiltered++
+				return nil
+			}
+			ev, raw := p.eventFor(r, source)
+			ev.Extra["usn_overflow_priority"] = "true"
+			out.Events = append(out.Events, ev)
+			out.Raw = append(out.Raw, raw)
+			overflowEmitted++
 			return nil
 		}
 		ev, raw := p.eventFor(r, source)
 		out.Events = append(out.Events, ev)
 		out.Raw = append(out.Raw, raw)
+		regularEmitted++
 		return nil
 	})
 	if err != nil {
@@ -128,17 +169,19 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 
 	if truncated {
 		warnings = append(warnings, fmt.Sprintf(
-			"the event ceiling of %d was reached after %d records; the timeline covers only the records before that point",
-			p.maxEvents, records))
+			"the event ceiling of %d was reached after %d records; the timeline covers regular records before that point plus %d high-priority overflow events (%d lower-priority records filtered)",
+			maxEvents, records, overflowEmitted, overflowFiltered))
 	}
 	if len(warnings) > 0 || skipped > 0 {
 		blob, _ := json.Marshal(map[string]any{
-			"parser":                parserName,
-			"source_file":           source,
-			"records_read":          records,
-			"records_without_event": skipped,
-			"truncated":             truncated,
-			"warnings":              warnings,
+			"parser":                    parserName,
+			"source_file":               source,
+			"records_read":              records,
+			"records_without_event":     skipped,
+			"truncated":                 truncated,
+			"overflow_priority_events":  overflowEmitted,
+			"overflow_filtered_records": overflowFiltered,
+			"warnings":                  warnings,
 		})
 		out.Raw = append(out.Raw, model.RawEvidence{
 			SourceReference: "usnjrnl:parse-report",
@@ -271,4 +314,105 @@ func recordKind(attr uint32) string {
 		return "directory"
 	}
 	return "file"
+}
+
+var (
+	usnPriorityExactNames = map[string]bool{
+		"ntds.dit":        true,
+		"sam":             true,
+		"system":          true,
+		"security":        true,
+		"software":        true,
+		"ntuser.dat":      true,
+		"usrclass.dat":    true,
+		"authorized_keys": true,
+		"id_rsa":          true,
+		"id_ed25519":      true,
+		"web.config":      true,
+	}
+	usnPriorityNameTokens = []string{
+		"lsass",
+		"mimikatz",
+		"procdump",
+		"rubeus",
+		"sharphound",
+		"bloodhound",
+		"psexec",
+		"bitsadmin",
+		"certutil",
+		"vssadmin",
+		"wevtutil",
+	}
+	usnPriorityExts = map[string]bool{
+		// Executables, loaders, installers, and scripts.
+		".exe": true, ".dll": true, ".sys": true, ".scr": true, ".cpl": true,
+		".ocx": true, ".msi": true, ".msp": true, ".ps1": true, ".psm1": true,
+		".bat": true, ".cmd": true, ".vbs": true, ".vbe": true, ".js": true,
+		".jse": true, ".wsf": true, ".hta": true, ".py": true, ".sh": true,
+		".jar": true, ".war": true, ".jsp": true, ".aspx": true, ".asp": true,
+		".php": true, ".lnk": true, ".url": true, ".scf": true, ".iso": true,
+		".img": true, ".vhd": true, ".vhdx": true, ".chm": true, ".one": true,
+		".docm": true, ".xlsm": true, ".pptm": true,
+		// Archives, dumps, credentials, and exfiltration staging.
+		".zip": true, ".7z": true, ".rar": true, ".tar": true, ".gz": true,
+		".bz2": true, ".xz": true, ".cab": true, ".sql": true, ".csv": true,
+		".dmp": true, ".mdmp": true, ".kdbx": true, ".ovpn": true, ".pem": true,
+		".ppk": true, ".key": true, ".pfx": true, ".p12": true, ".kirbi": true,
+		".ccache": true, ".dit": true,
+		// Forensic logs, execution artifacts, and remote-access configs.
+		".evtx": true, ".pf": true, ".rdp": true,
+	}
+	usnJunkExts = map[string]bool{
+		".etl": true, ".log1": true, ".log2": true, ".tmp": true, ".temp": true,
+		".cache": true, ".blf": true, ".regtrans-ms": true, ".db-wal": true,
+		".db-shm": true, ".db-journal": true, ".mui": true, ".cat": true,
+		".manifest": true, ".cdf-ms": true, ".mum": true, ".chk": true,
+		".jrs": true, ".edb": true,
+	}
+	usnJunkNameTokens = []string{
+		"cryptneturlcache",
+		"~rf",
+		"~$",
+		".tmp.",
+	}
+)
+
+const usnHighSignalReasons = ntfs.UsnReasonFileDelete |
+	ntfs.UsnReasonRenameOldName |
+	ntfs.UsnReasonRenameNewName |
+	ntfs.UsnReasonDataTruncation |
+	ntfs.UsnReasonSecurityChange
+
+// isPriorityUsnRecord reports whether a USN record represents a high-value
+// forensic artifact or high-signal mutation that should be retained during
+// priority overflow scanning once baseline volume is exceeded.
+func isPriorityUsnRecord(r ntfs.UsnRecord) bool {
+	lower := strings.ToLower(strings.TrimSpace(r.FileName))
+	if lower == "" {
+		return false
+	}
+	if usnPriorityExactNames[lower] {
+		return true
+	}
+	ext := strings.ToLower(filepath.Ext(lower))
+	if usnPriorityExts[ext] {
+		return true
+	}
+	for _, tok := range usnPriorityNameTokens {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	if r.Reason&usnHighSignalReasons == 0 {
+		return false
+	}
+	if usnJunkExts[ext] {
+		return false
+	}
+	for _, tok := range usnJunkNameTokens {
+		if strings.Contains(lower, tok) {
+			return false
+		}
+	}
+	return true
 }

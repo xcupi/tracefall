@@ -111,10 +111,11 @@ func TestStreamCoverage_StopIsClassifiedAsLimitNotCorruption(t *testing.T) {
 	}
 }
 
-// A volume-sized table is not capped at the legacy event ceiling: the
-// streaming path emits every event.
+// A table larger than legacy Parse's DefaultMaxEvents is not capped at the
+// legacy event ceiling: the streaming path emits every event below
+// DefaultStreamPriorityThreshold.
 func TestStreamCoverage_EmittedEventsExceedLegacyCeiling(t *testing.T) {
-	const records = 50_001 // 4 events each = 200,004 > DefaultMaxEvents
+	const records = mft.DefaultMaxEvents/4 + 1 // > DefaultMaxEvents, < DefaultStreamPriorityThreshold
 	var files []mftgen.File
 	when := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	for i := 0; i < records; i++ {

@@ -46,23 +46,30 @@ import (
 const parserName = "ntfs_mft@1"
 
 // DefaultMaxEvents bounds how many regular filesystem events one $MFT may
-// contribute via legacy Parse. At four events per record this covers 50,000
+// contribute via legacy Parse. At four events per record this covers 5,000
 // files; beyond it the parser marks the result truncated and performs a
 // bounded priority overflow scan for high-value forensic files across the
 // remainder of the table.
-const DefaultMaxEvents = 200_000
+const DefaultMaxEvents = 20_000
 
 // DefaultMaxOverflowEvents bounds how many additional high-value security
-// priority events legacy Parse may emit after DefaultMaxEvents is reached so
-// late-table credential dumps and staging artifacts are never silently lost.
-const DefaultMaxOverflowEvents = 12_000
+// priority events legacy Parse (and ParseStream after
+// DefaultStreamPriorityThreshold) may emit so late-table credential dumps,
+// timestomped entries, and staging artifacts are never silently lost.
+const DefaultMaxOverflowEvents = 15_000
+
+// DefaultStreamPriorityThreshold bounds how many baseline events ParseStream
+// emits unconditionally before switching into forensic-priority-only overflow
+// mode (strictly above DefaultMaxEvents+100 so streaming exceeds legacy Parse).
+const DefaultStreamPriorityThreshold = 25_000
 
 // Parser implements parsers.ArtifactParser, parsers.ContentDetector, and
 // parsers.StreamingParser.
 type Parser struct {
-	limits            ntfs.Limits
-	maxEvents         int
-	maxOverflowEvents int
+	limits                  ntfs.Limits
+	maxEvents               int
+	maxOverflowEvents       int
+	streamPriorityThreshold int
 	// cancelled is consulted between records so a long table can be
 	// stopped. Set by WithCancellation; nil means never cancelled.
 	cancelled func() bool
@@ -70,9 +77,10 @@ type Parser struct {
 
 func New() *Parser {
 	return &Parser{
-		limits:            ntfs.DefaultLimits(),
-		maxEvents:         DefaultMaxEvents,
-		maxOverflowEvents: DefaultMaxOverflowEvents,
+		limits:                  ntfs.DefaultLimits(),
+		maxEvents:               DefaultMaxEvents,
+		maxOverflowEvents:       DefaultMaxOverflowEvents,
+		streamPriorityThreshold: DefaultStreamPriorityThreshold,
 	}
 }
 
@@ -167,13 +175,19 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 			if r.IsDirectory || overflowEmitted >= maxOverflow {
 				return nil
 			}
+			timestomped := isTimestompedMFTRecord(r, name)
 			// Fast prefilter before walking parent directories: only reconstruct
-			// full paths for candidate filenames that can match a priority rule.
-			if !isPriorityMFTNameCandidate(name.Name) {
+			// full paths for candidate filenames (or timestomped records) that can
+			// match a priority rule.
+			if !timestomped && !isPriorityMFTNameCandidate(name.Name) {
 				return nil
 			}
 			fullPath, complete := index.Path(name.ParentRef, name.Name)
-			if !isPriorityMFTFile(fullPath, name.Name) {
+			if timestomped {
+				if strings.Contains(strings.ToLower(strings.ReplaceAll(fullPath, "/", `\`)), `\windows\winsxs\`) {
+					return nil
+				}
+			} else if !isPriorityMFTFile(fullPath, name.Name) {
 				return nil
 			}
 			events, raw := p.eventsFor(r, name, fullPath, complete, source)
@@ -452,37 +466,68 @@ func buildRecordRaw(r ntfs.Record, name ntfs.FileName, fullPath string, pathComp
 
 var (
 	mftPriorityExactNames = map[string]bool{
-		"ntds.dit": true,
-		"sam":      true,
-		"system":   true,
-		"security": true,
+		"ntds.dit":        true,
+		"sam":             true,
+		"system":          true,
+		"security":        true,
+		"software":        true,
+		"ntuser.dat":      true,
+		"usrclass.dat":    true,
+		"web.config":      true,
+		"authorized_keys": true,
+		"id_rsa":          true,
+		"id_ed25519":      true,
 	}
 	mftPriorityGlobalExts = map[string]bool{
 		".dit":    true,
 		".dmp":    true,
+		".mdmp":   true,
 		".kdbx":   true,
 		".pfx":    true,
 		".p12":    true,
 		".kirbi":  true,
 		".ccache": true,
+		".evtx":   true,
 	}
 	mftPriorityStagingExts = map[string]bool{
-		".exe": true,
-		".dll": true,
-		".ps1": true,
-		".bat": true,
-		".cmd": true,
-		".vbs": true,
-		".js":  true,
-		".hta": true,
-		".msi": true,
-		".zip": true,
-		".7z":  true,
-		".rar": true,
-		".dit": true,
-		".dmp": true,
-		".lnk": true,
-		".pf":  true,
+		".exe":  true,
+		".dll":  true,
+		".sys":  true,
+		".ps1":  true,
+		".psm1": true,
+		".bat":  true,
+		".cmd":  true,
+		".vbs":  true,
+		".vbe":  true,
+		".js":   true,
+		".jse":  true,
+		".wsf":  true,
+		".hta":  true,
+		".msi":  true,
+		".zip":  true,
+		".7z":   true,
+		".rar":  true,
+		".tar":  true,
+		".gz":   true,
+		".dit":  true,
+		".dmp":  true,
+		".lnk":  true,
+		".pf":   true,
+		".py":   true,
+		".sh":   true,
+		".jar":  true,
+		".war":  true,
+		".jsp":  true,
+		".aspx": true,
+		".asp":  true,
+		".php":  true,
+		".rdp":  true,
+		".ovpn": true,
+		".pem":  true,
+		".ppk":  true,
+		".key":  true,
+		".sql":  true,
+		".csv":  true,
 	}
 	mftPriorityStagingDirs = []string{
 		`\users\`,
@@ -492,8 +537,20 @@ var (
 		`\perflogs\`,
 		`\inetpub\`,
 		`\$recycle.bin\`,
+		`\windows\system32\tasks\`,
+		`\windows\tasks\`,
 	}
 )
+
+// isTimestompedMFTRecord reports whether a non-directory MFT record's
+// $STANDARD_INFORMATION creation timestamp is backdated more than 24 hours
+// earlier than its $FILE_NAME creation timestamp, a strong timestomping signal.
+func isTimestompedMFTRecord(r ntfs.Record, name ntfs.FileName) bool {
+	if r.IsDirectory || !r.HasSI || r.SI.Created.IsZero() || name.Times.Created.IsZero() {
+		return false
+	}
+	return r.SI.Created.Before(name.Times.Created.Add(-24 * time.Hour))
+}
 
 // isPriorityMFTNameCandidate is a cheap filename-only prefilter run before
 // walking parent directories during overflow scanning.

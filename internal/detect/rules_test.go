@@ -994,3 +994,417 @@ func TestAntiFP_ServicePersistence_DefenderPlatformServices(t *testing.T) {
 		t.Fatalf("malicious Defender service lookalikes got %d findings, want 2: %+v", len(got), got)
 	}
 }
+
+func TestAntiFP_NewScheduledTask_StockWindowsAndMicrosoftUpdaters(t *testing.T) {
+	ts := mustTime("2026-04-10T10:00:00Z")
+	r := newScheduledTask{}
+
+	benignSnapshots := []model.Event{
+		// Stock COM-handler task under \Microsoft\Windows\
+		{
+			ID: "st-com", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			Extra: map[string]string{
+				"task_name":        "KeyPreGenTask",
+				"task_path":        `\Microsoft\Windows\CertificateServicesClient\KeyPreGenTask`,
+				"task_actions_xml": `<ComHandler><ClassId>{B1AEC16F-2383-4852-B0E9-8F0B1DC66B4D}</ClassId></ComHandler>`,
+				"evidence_kind":    "task_configuration",
+			},
+		},
+		// Stock System32 OS binary task under \Microsoft\Windows\
+		{
+			ID: "st-sys32", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			ProcessName: "musnotification.exe",
+			CommandLine: `%windir%\system32\MusNotification.exe`,
+			Extra: map[string]string{
+				"task_name":     "MusUx_UpdateInterval",
+				"task_path":     `\Microsoft\Windows\UpdateOrchestrator\MusUx_UpdateInterval`,
+				"evidence_kind": "task_configuration",
+			},
+		},
+		// Stock .NET Framework NGEN task under \Microsoft\Windows\
+		{
+			ID: "st-ngen", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			ProcessName: "ngen.exe",
+			CommandLine: `%windir%\Microsoft.NET\Framework64\v4.0.30319\ngen.exe ExecuteQueuedItems`,
+			Extra: map[string]string{
+				"task_name":     ".NET Framework NGEN v4.0.30319 64",
+				"task_path":     `\Microsoft\Windows\.NET Framework\.NET Framework NGEN v4.0.30319 64`,
+				"evidence_kind": "task_configuration",
+			},
+		},
+		// Stock Windows Defender maintenance task under \Microsoft\Windows\Windows Defender\
+		{
+			ID: "st-def", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			ProcessName: "mpcmdrun.exe",
+			CommandLine: `C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26070.9-0\MpCmdRun.exe -IdleTask -TaskName WdCacheMaintenance`,
+			Extra: map[string]string{
+				"task_name":     "Windows Defender Cache Maintenance",
+				"task_path":     `\Microsoft\Windows\Windows Defender\Windows Defender Cache Maintenance`,
+				"evidence_kind": "task_configuration",
+			},
+		},
+		// Stock XblGameSave COM handler task
+		{
+			ID: "st-xbl", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactTaskCache,
+			Extra: map[string]string{
+				"task_name":         "XblGameSaveTask",
+				"task_path":         `\Microsoft\XblGameSave\XblGameSaveTask`,
+				"com_handler_clsid": "{12345678-1234-1234-1234-1234567890ab}",
+			},
+		},
+		// Stock per-user OneDrive Startup / Reporting / Standalone Update tasks
+		{
+			ID: "st-od1", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			ProcessName: "onedrive.exe",
+			CommandLine: `"C:\Users\alice\AppData\Local\Microsoft\OneDrive\OneDrive.exe" /background`,
+			Extra: map[string]string{
+				"task_name":     "OneDrive Startup Task-S-1-5-21-1000-2000-3000-1001",
+				"task_path":     `\OneDrive Startup Task-S-1-5-21-1000-2000-3000-1001`,
+				"evidence_kind": "task_configuration",
+			},
+		},
+		{
+			ID: "st-od2", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			ProcessName: "onedrivestandaloneupdater.exe",
+			CommandLine: `C:\Users\alice\AppData\Local\Microsoft\OneDrive\OneDriveStandaloneUpdater.exe /reporting`,
+			Extra: map[string]string{
+				"task_name":     "OneDrive Reporting Task-S-1-5-21-1000-2000-3000-1001",
+				"task_path":     `\OneDrive Reporting Task-S-1-5-21-1000-2000-3000-1001`,
+				"evidence_kind": "task_configuration",
+			},
+		},
+		// Stock per-user MicrosoftEdgeUpdate Core/UA tasks
+		{
+			ID: "st-edge1", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			ProcessName: "microsoftedgeupdate.exe",
+			CommandLine: `C:\Users\alice\AppData\Local\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe /c`,
+			Extra: map[string]string{
+				"task_name":     "MicrosoftEdgeUpdateTaskUserS-1-5-21-1000Core",
+				"task_path":     `\MicrosoftEdgeUpdateTaskUserS-1-5-21-1000Core`,
+				"evidence_kind": "task_configuration",
+			},
+		},
+		{
+			ID: "st-edge2", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			ProcessName: "microsoftedgeupdate.exe",
+			CommandLine: `"C:\Program Files (x86)\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe" /ua /installsource scheduler`,
+			Extra: map[string]string{
+				"task_name":     "MicrosoftEdgeUpdateTaskUserS-1-5-21-1000UA",
+				"task_path":     `\MicrosoftEdgeUpdateTaskUserS-1-5-21-1000UA`,
+				"evidence_kind": "task_configuration",
+			},
+		},
+	}
+	if got := r.Evaluate(benignSnapshots); len(got) != 0 {
+		t.Fatalf("stock Windows/OneDrive/EdgeUpdate tasks produced findings: %+v", got)
+	}
+
+	// Malicious tasks hidden inside \Microsoft\Windows\, live Security 4698 creations,
+	// or hijacked OneDrive/EdgeUpdate tasks MUST STILL fire!
+	mustFire := []model.Event{
+		// Attacker hiding PowerShell encoded command inside \Microsoft\Windows\
+		{
+			ID: "mal-ps", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			ProcessName: "powershell.exe",
+			CommandLine: `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -w hidden -enc AAAA`,
+			Extra: map[string]string{
+				"task_name":     "UpdateHelper",
+				"task_path":     `\Microsoft\Windows\UpdateOrchestrator\UpdateHelper`,
+				"evidence_kind": "task_configuration",
+			},
+		},
+		// Attacker hiding cmd.exe /c inside \Microsoft\Windows\
+		{
+			ID: "mal-cmd", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			ProcessName: "cmd.exe",
+			CommandLine: `C:\Windows\System32\cmd.exe /c whoami`,
+			Extra: map[string]string{
+				"task_name":     "CmdTask",
+				"task_path":     `\Microsoft\Windows\Maintenance\CmdTask`,
+				"evidence_kind": "task_configuration",
+			},
+		},
+		// Attacker hiding user-writable executable inside \Microsoft\Windows\
+		{
+			ID: "mal-temp", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			ProcessName: "beacon.exe",
+			CommandLine: `C:\Users\Public\beacon.exe`,
+			Extra: map[string]string{
+				"task_name":     "SyncTask",
+				"task_path":     `\Microsoft\Windows\NetTrace\SyncTask`,
+				"evidence_kind": "task_configuration",
+			},
+		},
+		// Hijacked OneDrive task pointing to Temp
+		{
+			ID: "mal-od-spoof", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			ProcessName: "onedrive.exe",
+			CommandLine: `C:\Users\alice\AppData\Local\Temp\OneDrive.exe /background`,
+			Extra: map[string]string{
+				"task_name":     "OneDrive Startup Task-S-1-5-21-1000-2000-3000-1001",
+				"task_path":     `\OneDrive Startup Task-S-1-5-21-1000-2000-3000-1001`,
+				"evidence_kind": "task_configuration",
+			},
+		},
+		// Hijacked EdgeUpdate task with chained command
+		{
+			ID: "mal-edge-chain", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactScheduledTask,
+			ProcessName: "microsoftedgeupdate.exe",
+			CommandLine: `C:\Users\alice\AppData\Local\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe /c && calc.exe`,
+			Extra: map[string]string{
+				"task_name":     "MicrosoftEdgeUpdateTaskUserS-1-5-21-1000Core",
+				"task_path":     `\MicrosoftEdgeUpdateTaskUserS-1-5-21-1000Core`,
+				"evidence_kind": "task_configuration",
+			},
+		},
+		// Live Security 4698 creation event MUST NOT be suppressed even under \Microsoft\Windows\
+		{
+			ID: "live-4698", CaseID: "c1", Host: "WKSTN-1", Timestamp: ts,
+			EventType: model.EventScheduledTaskCreate, ArtifactType: model.ArtifactWindowsEventLog,
+			EventID: 4698,
+			Extra: map[string]string{
+				"task_name": `\Microsoft\Windows\UpdateOrchestrator\NewTask`,
+				"task_path": `\Microsoft\Windows\UpdateOrchestrator\NewTask`,
+				"action":    "task_created",
+			},
+		},
+	}
+	got := r.Evaluate(mustFire)
+	if len(got) != len(mustFire) {
+		t.Fatalf("got %d findings for malicious/live scheduled tasks, want %d: %+v", len(got), len(mustFire), got)
+	}
+}
+
+func TestAntiFP_NewRegistryRunKey_OneDriveAndEdgeUpdateExtensions(t *testing.T) {
+	base := mustTime("2026-04-10T10:00:00Z")
+	r := newRegistryRunKey{}
+
+	benign := []model.Event{
+		{
+			ID: "od-bg", CaseID: "c1", Host: "WKSTN-1", Timestamp: base,
+			EventType: model.EventRegistryRunKey,
+			FilePath:  `"C:\Users\alice\AppData\Local\Microsoft\OneDrive\OneDrive.exe" /background`,
+			Extra:     map[string]string{"value_name": "OneDrive"},
+		},
+		{
+			ID: "od-su-del", CaseID: "c1", Host: "WKSTN-1", Timestamp: base.Add(time.Second),
+			EventType: model.EventRegistryRunKey,
+			FilePath:  `C:\Windows\system32\cmd.exe /q /c del /q "C:\Users\alice\AppData\Local\Microsoft\OneDrive\StandaloneUpdater\OneDriveSetup.exe"`,
+			Extra:     map[string]string{"value_name": "Delete Cached Standalone Update Binary"},
+		},
+		{
+			ID: "edge-core", CaseID: "c1", Host: "WKSTN-1", Timestamp: base.Add(2 * time.Second),
+			EventType: model.EventRegistryRunKey,
+			FilePath:  `"C:\Users\alice\AppData\Local\Microsoft\EdgeUpdate\1.3.195.25\MicrosoftEdgeUpdateCore.exe"`,
+			Extra:     map[string]string{"value_name": "MicrosoftEdgeAutoLaunch_ABC"},
+		},
+	}
+	if got := r.Evaluate(benign); len(got) != 0 {
+		t.Fatalf("benign OneDrive/EdgeUpdate Run keys produced findings: %+v", got)
+	}
+
+	malicious := []model.Event{
+		{
+			ID: "od-spoof", CaseID: "c1", Host: "WKSTN-1", Timestamp: base,
+			EventType: model.EventRegistryRunKey,
+			FilePath:  `"C:\Users\alice\AppData\Local\Temp\OneDrive.exe" /background`,
+			Extra:     map[string]string{"value_name": "OneDrive"},
+		},
+		{
+			ID: "od-chain", CaseID: "c1", Host: "WKSTN-1", Timestamp: base,
+			EventType: model.EventRegistryRunKey,
+			FilePath:  `C:\Windows\system32\cmd.exe /q /c del /q "C:\Users\alice\AppData\Local\Microsoft\OneDrive\StandaloneUpdater\OneDriveSetup.exe" & powershell -enc AAAA`,
+			Extra:     map[string]string{"value_name": "OneDriveCleanup"},
+		},
+		{
+			ID: "edge-spoof", CaseID: "c1", Host: "WKSTN-1", Timestamp: base,
+			EventType: model.EventRegistryRunKey,
+			FilePath:  `C:\Users\alice\AppData\Local\Microsoft\EdgeUpdate\1.3.195.25\MicrosoftEdgeUpdateCore.exe && C:\Users\Public\a.exe`,
+			Extra:     map[string]string{"value_name": "EdgeCore"},
+		},
+	}
+	got := r.Evaluate(malicious)
+	if len(got) != len(malicious) {
+		t.Fatalf("malicious OneDrive/EdgeUpdate lookalikes got %d findings, want %d: %+v", len(got), len(malicious), got)
+	}
+	for _, f := range got {
+		if f.Severity != model.SeverityHigh {
+			t.Errorf("lookalike %q got severity %s, want high", f.Title, f.Severity)
+		}
+	}
+}
+
+func TestAntiFP_NetworkAfterExecution_OneDriveSetupFileCoAuthEdgeGoogle(t *testing.T) {
+	base := mustTime("2026-04-10T10:00:00Z")
+	r := networkAfterExecution{}
+
+	benign := []model.Event{
+		{
+			ID: "p1", CaseID: "c1", Host: "WKSTN-1", Timestamp: base, PID: 4001,
+			EventType: model.EventProcessCreate, ProcessName: "onedrivesetup.exe",
+			ProcessPath: `C:\Users\alice\AppData\Local\Microsoft\OneDrive\StandaloneUpdater\OneDriveSetup.exe`,
+		},
+		{
+			ID: "n1", CaseID: "c1", Host: "WKSTN-1", Timestamp: base.Add(5 * time.Second), PID: 4001,
+			EventType: model.EventNetworkConnection, ProcessName: "onedrivesetup.exe", NetworkDest: "198.51.100.30",
+		},
+		{
+			ID: "p2", CaseID: "c1", Host: "WKSTN-1", Timestamp: base, PID: 4002,
+			EventType: model.EventProcessCreate, ProcessName: "filecoauth.exe",
+			ProcessPath: `C:\Users\alice\AppData\Local\Microsoft\OneDrive\24.100.0512.0001\FileCoAuth.exe`,
+		},
+		{
+			ID: "n2", CaseID: "c1", Host: "WKSTN-1", Timestamp: base.Add(5 * time.Second), PID: 4002,
+			EventType: model.EventNetworkConnection, ProcessName: "filecoauth.exe", NetworkDest: "198.51.100.31",
+		},
+		{
+			ID: "p3", CaseID: "c1", Host: "WKSTN-1", Timestamp: base, PID: 4003,
+			EventType: model.EventProcessCreate, ProcessName: "microsoftedgeupdate.exe",
+			ProcessPath: `C:\Users\alice\AppData\Local\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe`,
+		},
+		{
+			ID: "n3", CaseID: "c1", Host: "WKSTN-1", Timestamp: base.Add(5 * time.Second), PID: 4003,
+			EventType: model.EventNetworkConnection, ProcessName: "microsoftedgeupdate.exe", NetworkDest: "198.51.100.32",
+		},
+		{
+			ID: "p4", CaseID: "c1", Host: "WKSTN-1", Timestamp: base, PID: 4004,
+			EventType: model.EventProcessCreate, ProcessName: "googleupdate.exe",
+			ProcessPath: `C:\Users\alice\AppData\Local\Google\Update\GoogleUpdate.exe`,
+		},
+		{
+			ID: "n4", CaseID: "c1", Host: "WKSTN-1", Timestamp: base.Add(5 * time.Second), PID: 4004,
+			EventType: model.EventNetworkConnection, ProcessName: "googleupdate.exe", NetworkDest: "198.51.100.33",
+		},
+	}
+	if got := r.Evaluate(benign); len(got) != 0 {
+		t.Fatalf("benign OneDrive/Edge/Google updater network activity produced findings: %+v", got)
+	}
+
+	// Spoofed updater binary in Temp MUST still fire HIGH.
+	spoof := []model.Event{
+		{
+			ID: "ps1", CaseID: "c1", Host: "WKSTN-1", Timestamp: base, PID: 4100,
+			EventType: model.EventProcessCreate, ProcessName: "googleupdate.exe",
+			ProcessPath: `C:\Users\alice\AppData\Local\Temp\GoogleUpdate.exe`,
+		},
+		{
+			ID: "ns1", CaseID: "c1", Host: "WKSTN-1", Timestamp: base.Add(5 * time.Second), PID: 4100,
+			EventType: model.EventNetworkConnection, ProcessName: "googleupdate.exe", NetworkDest: "203.0.113.50",
+		},
+	}
+	if got := r.Evaluate(spoof); len(got) != 1 || got[0].Severity != model.SeverityHigh {
+		t.Fatalf("spoofed GoogleUpdate.exe got %+v, want 1 HIGH finding", got)
+	}
+}
+
+func TestAntiFP_ServicePersistence_HypervisorEdgeAndPrintNotify(t *testing.T) {
+	ts := mustTime("2026-04-10T10:00:00Z")
+	r := servicePersistence{}
+
+	benign := []model.Event{
+		{
+			ID: "vm-1", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-1",
+			FilePath: `system32\DRIVERS\vmci.sys`,
+			Extra:    map[string]string{"service_name": "vmci"},
+		},
+		{
+			ID: "vm-2", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-1",
+			FilePath: `\SystemRoot\System32\drivers\vm3dmp_loader.sys`,
+			Extra:    map[string]string{"service_name": "vm3dmp_loader"},
+		},
+		{
+			ID: "vm-3", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-1",
+			FilePath: `"C:\Program Files\VMware\VMware Tools\vmtoolsd.exe"`,
+			Extra:    map[string]string{"service_name": "VMTools"},
+		},
+		{
+			ID: "vm-4", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-1",
+			FilePath: `"C:\Program Files\VMware\VMware Tools\VMware VGAuth\VGAuthService.exe"`,
+			Extra:    map[string]string{"service_name": "VMware Alias Manager and Ticket Service"},
+		},
+		{
+			ID: "vb-1", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-2",
+			FilePath: `C:\Windows\System32\drivers\VBoxGuest.sys`,
+			Extra:    map[string]string{"service_name": "VBoxGuest"},
+		},
+		{
+			ID: "vb-2", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-2",
+			FilePath: `C:\Windows\System32\VBoxService.exe`,
+			Extra:    map[string]string{"service_name": "VBoxService"},
+		},
+		{
+			ID: "vio-1", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-3",
+			FilePath: `system32\drivers\vioscsi.sys`,
+			Extra:    map[string]string{"service_name": "vioscsi"},
+		},
+		{
+			ID: "hv-1", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-4",
+			FilePath: `System32\drivers\vmbus.sys`,
+			Extra:    map[string]string{"service_name": "vmbus"},
+		},
+		{
+			ID: "edge-1", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-1",
+			FilePath: `"C:\Program Files (x86)\Microsoft\Edge\Application\120.0.0.0\elevation_service.exe"`,
+			Extra:    map[string]string{"service_name": "MicrosoftEdgeElevationService"},
+		},
+		{
+			ID: "edge-2", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-1",
+			FilePath: `"C:\Program Files (x86)\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe" /svc`,
+			Extra:    map[string]string{"service_name": "edgeupdate"},
+		},
+		{
+			ID: "prn-1", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-1",
+			FilePath: `%SystemRoot%\system32\svchost.exe -k print`,
+			Extra:    map[string]string{"service_name": "Printer Extensions and Notifications"},
+		},
+	}
+	if got := r.Evaluate(benign); len(got) != 0 {
+		t.Fatalf("benign hypervisor/Edge/PrintNotify services produced findings: %+v", got)
+	}
+
+	// Malicious lookalikes MUST STILL fire!
+	malicious := []model.Event{
+		// Spoofed VMTools binary in Temp
+		{
+			ID: "bad-1", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-1",
+			FilePath: `C:\Users\Public\vmtoolsd.exe`,
+			Extra:    map[string]string{"service_name": "VMTools"},
+		},
+		// Mismatched service name pointing at vmci.sys
+		{
+			ID: "bad-2", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-1",
+			FilePath: `system32\drivers\vmci.sys`,
+			Extra:    map[string]string{"service_name": "EvilRootkit"},
+		},
+		// Chained command on EdgeUpdate service
+		{
+			ID: "bad-3", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-1",
+			FilePath: `"C:\Program Files (x86)\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe" /svc && cmd.exe /c whoami`,
+			Extra:    map[string]string{"service_name": "edgeupdate"},
+		},
+		// PrintNotify running PowerShell instead of svchost
+		{
+			ID: "bad-4", EventType: model.EventServiceInstall, Timestamp: ts, Host: "VM-1",
+			FilePath:    `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -enc AAAA`,
+			ProcessName: "powershell.exe",
+			Extra:       map[string]string{"service_name": "PrintNotify"},
+		},
+	}
+	if got := r.Evaluate(malicious); len(got) != len(malicious) {
+		t.Fatalf("malicious hypervisor/Edge/PrintNotify lookalikes got %d findings, want %d: %+v", len(got), len(malicious), got)
+	}
+}

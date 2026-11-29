@@ -587,10 +587,61 @@ func (ntdsVSSCredentialDumpRule) Inputs() model.EventFilter {
 	return model.EventFilter{Types: []string{
 		model.EventFilesystemCreated,
 		model.EventFilesystemModified,
+		model.EventFilesystemAccessed,
 		model.EventFileCreate,
 		model.EventServiceMessage,
 		model.EventAccountChange,
+		model.EventProcessCreate,
+		model.EventPowerShellScript,
+		model.EventDirectoryServiceAccess,
 	}}
+}
+
+var (
+	ntdsDumpCmdPatterns = []struct {
+		re    *regexp.Regexp
+		label string
+	}{
+		{regexp.MustCompile(`(?i)\bntdsutil(?:\.exe)?\b[^\r\n]*(?:\bifm\b|\bac(?:tivate)?\s+i(?:nstance)?\s+ntds\b|\bcreate\s+(?:full|sysprep)\b)`), "ntdsutil IFM"},
+		{regexp.MustCompile(`(?i)\bvssadmin(?:\.exe)?\b[^\r\n]*\bcreate\s+shadow\b`), "vssadmin create shadow"},
+		{regexp.MustCompile(`(?i)\bdiskshadow(?:\.exe)?\b[^\r\n]*(?:/s\b|\badd\s+volume\b|\bcreate\b|\bexpose\b)`), "diskshadow shadow copy"},
+		{regexp.MustCompile(`(?i)\besentutl(?:\.exe)?\b[^\r\n]*(?:/vss\b|/y\b[^\r\n]*(?:ntds\.dit|\\config\\(?:sam|system|security)\b|harddiskvolumeshadowcopy))`), "esentutl VSS/credential copy"},
+		{regexp.MustCompile(`(?i)\bwmic(?:\.exe)?\b[^\r\n]*\bshadowcopy\s+call\s+create\b`), "wmic shadowcopy call create"},
+	}
+)
+
+func matchNTDSDumpCommand(cmd string) (string, bool) {
+	s := strings.TrimSpace(cmd)
+	if s == "" {
+		return "", false
+	}
+	for _, pat := range ntdsDumpCmdPatterns {
+		if pat.re.MatchString(s) {
+			return pat.label, true
+		}
+	}
+	return "", false
+}
+
+func isSecurity4663CredentialAccess(e model.Event) (string, bool) {
+	if e.EventID != 4663 {
+		return "", false
+	}
+	raw := normalizeWinPath(firstNonEmptyStr(e.FilePath, e.Extra["object_name"]))
+	if raw == "" {
+		return "", false
+	}
+	lower := strings.ToLower(raw)
+	base := strings.ToLower(winPathBase(lower))
+	if base == "ntds.dit" {
+		return raw, true
+	}
+	if base == "sam" || base == "system" || base == "security" {
+		if strings.Contains(lower, `\system32\config\`) || strings.Contains(lower, "harddiskvolumeshadowcopy") {
+			return raw, true
+		}
+	}
+	return "", false
 }
 
 const minRegistryHiveSizeBytes = 16384
@@ -679,11 +730,15 @@ type vssHostGroup struct {
 	vssStarts            []model.Event
 	vssGroupEnums        []model.Event
 	esentEvents          []model.Event
+	dumpCmds             []model.Event
+	credObjectAccess     []model.Event
 	shadowDevices        map[string]bool
 	volumeGUIDs          map[string]bool
 	vssPIDs              map[string]bool
 	esentPaths           map[string]bool
 	suspiciousESENTPaths map[string]bool
+	dumpCmdLabels        map[string]bool
+	credAccessPaths      map[string]bool
 	esentTimes           []string
 	vssStartTimes        []string
 	hasShadowMount       bool
@@ -709,6 +764,8 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 				vssPIDs:              map[string]bool{},
 				esentPaths:           map[string]bool{},
 				suspiciousESENTPaths: map[string]bool{},
+				dumpCmdLabels:        map[string]bool{},
+				credAccessPaths:      map[string]bool{},
 			}
 			vssByHost[key] = g
 		}
@@ -718,9 +775,24 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 		return g
 	}
 
-	// Pass 1: collect suspicious ntds.dit copies, candidate hive copies, and VSS/NTFS telemetry.
+	// Pass 1: collect suspicious ntds.dit copies, candidate hive copies, explicit
+	// credential-dump commands, Security 4663 credential object accesses, and
+	// VSS/NTFS/ESENT telemetry.
 	for _, e := range events {
+		if objPath, ok := isSecurity4663CredentialAccess(e); ok {
+			g := getVSS(e.CaseID, e.Host)
+			g.credObjectAccess = append(g.credObjectAccess, e)
+			g.credAccessPaths[objPath] = true
+			continue
+		}
 		switch e.EventType {
+		case model.EventProcessCreate, model.EventPowerShellScript:
+			if label, ok := matchNTDSDumpCommand(e.CommandLine); ok {
+				g := getVSS(e.CaseID, e.Host)
+				g.dumpCmds = append(g.dumpCmds, e)
+				g.dumpCmdLabels[label] = true
+			}
+
 		case model.EventFilesystemCreated, model.EventFilesystemModified, model.EventFileCreate:
 			if strings.EqualFold(e.Extra["record_type"], "directory") {
 				continue
@@ -898,9 +970,10 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 		out = append(out, newFinding(g.caseID, r.ID(), title, model.SeverityHigh, model.ConfidenceHigh, desc, []string{"T1003.002", "T1003.003"}, capEvents(g.events)))
 	}
 
-	// Emit VSS / shadow copy mount and ESENT ntdsutil findings, escalating to HIGH
-	// when credential copies, non-standard ESENT ntds.dit paths, or ESENT+VSS
-	// combinations exist.
+	// Emit VSS / ESENT / explicit dump-command / Security 4663 findings ONLY when
+	// corroborating credential-dump evidence exists. Routine VSS service starts,
+	// VSSVC.exe group checks, and generic HarddiskVolumeShadowCopy mounts alone
+	// (e.g. backups, System Restore, or forensic triage collection) do not fire.
 	vssKeys := make([]string, 0, len(vssByHost))
 	for k := range vssByHost {
 		vssKeys = append(vssKeys, k)
@@ -908,29 +981,45 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 	sort.Strings(vssKeys)
 	for _, k := range vssKeys {
 		g := vssByHost[k]
+		hasNTDS, hasHive := hasCredCopy(g.caseID, g.host)
 		hasVSSSignal := g.hasShadowMount || len(g.vssStarts) > 0 || len(g.vssGroupEnums) > 0
 		hasESENTWithVSS := len(g.esentEvents) > 0 && hasVSSSignal
-		if !g.hasShadowMount && !(len(g.vssGroupEnums) > 0 && len(g.vssStarts) > 0) && !g.hasSuspiciousESENT && !hasESENTWithVSS {
-			continue
+		hasDumpCmd := len(g.dumpCmds) > 0
+		hasCred4663 := len(g.credObjectAccess) > 0
+		if !g.hasSuspiciousESENT && !hasESENTWithVSS && !hasDumpCmd && !hasCred4663 {
+			// Require both VSS telemetry and an observed NTDS/hive copy before
+			// emitting a corroborated VSS finding.
+			if !(hasVSSSignal && (hasNTDS || hasHive)) {
+				continue
+			}
 		}
+
 		var combined []model.Event
 		combined = append(combined, g.shadowMounts...)
 		combined = append(combined, g.vssStarts...)
 		combined = append(combined, g.vssGroupEnums...)
 		combined = append(combined, g.esentEvents...)
+		combined = append(combined, g.dumpCmds...)
+		combined = append(combined, g.credObjectAccess...)
 		sortEventsChrono(combined)
 
-		hasNTDS, hasHive := hasCredCopy(g.caseID, g.host)
-		sev, conf := model.SeverityMedium, model.ConfidenceMedium
+		sev, conf := model.SeverityHigh, model.ConfidenceHigh
 		techs := []string{"T1003.003"}
-		if hasNTDS || hasHive || g.hasSuspiciousESENT || hasESENTWithVSS {
-			sev, conf = model.SeverityHigh, model.ConfidenceHigh
-			if hasHive {
-				techs = []string{"T1003.003", "T1003.002"}
-			}
+		if hasHive {
+			techs = []string{"T1003.003", "T1003.002"}
 		}
 
 		var details []string
+		if labels := sortedKeys(g.dumpCmdLabels); len(labels) > 0 {
+			details = append(details, "extraction command(s): "+strings.Join(labels, ", "))
+		}
+		if cpaths := sortedKeys(g.credAccessPaths); len(cpaths) > 0 {
+			safe := make([]string, 0, len(cpaths))
+			for _, p := range cpaths {
+				safe = append(safe, truncate(cmdsem.Redact(p), 220))
+			}
+			details = append(details, "Security 4663 accessed object(s): "+strings.Join(safe, ", "))
+		}
 		if spaths := sortedKeys(g.suspiciousESENTPaths); len(spaths) > 0 {
 			safe := make([]string, 0, len(spaths))
 			for _, p := range spaths {
@@ -961,7 +1050,7 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 			sort.Strings(g.vssStartTimes)
 			details = append(details, "VSS service start(s): "+strings.Join(g.vssStartTimes, ", "))
 		}
-		detailText := "shadow copy telemetry observed"
+		detailText := "credential extraction telemetry observed"
 		if len(details) > 0 {
 			detailText = strings.Join(details, "; ")
 		}
@@ -974,6 +1063,17 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 			desc = fmt.Sprintf(
 				"Application/ESENT telemetry (Event 325/326/327) on host %s recorded NTDS database creation, attachment, or detachment outside \\Windows\\NTDS\\ between %s and %s (%s). "+
 					"Staging an NTDS.dit database in a non-standard directory is a high-signal indicator of ntdsutil IFM (\"ac i ntds\" / \"ifm\") offline Active Directory credential extraction.",
+				orDash(g.host), fmtTime(combined[0].Timestamp), fmtTime(combined[len(combined)-1].Timestamp), detailText)
+		case hasDumpCmd:
+			title = fmt.Sprintf("NTDS/VSS credential-dump command activity (%s) on %s", strings.Join(sortedKeys(g.dumpCmdLabels), ", "), orDash(g.host))
+			desc = fmt.Sprintf(
+				"Explicit Volume Shadow Copy / Active Directory credential-extraction command telemetry was recorded on host %s between %s and %s (%s). "+
+					"Creating shadow copies via vssadmin/wmic/diskshadow or invoking ntdsutil IFM / esentutl against credential databases is a high-signal indicator of offline NTDS.dit or registry hive extraction.",
+				orDash(g.host), fmtTime(combined[0].Timestamp), fmtTime(combined[len(combined)-1].Timestamp), detailText)
+		case hasCred4663:
+			title = fmt.Sprintf("Security 4663 object access on credential database/hive on %s", orDash(g.host))
+			desc = fmt.Sprintf(
+				"Security auditing (Event 4663) recorded direct access to Active Directory (ntds.dit) or registry hive (SAM/SYSTEM/SECURITY) files on host %s between %s and %s (%s).",
 				orDash(g.host), fmtTime(combined[0].Timestamp), fmtTime(combined[len(combined)-1].Timestamp), detailText)
 		case hasESENTWithVSS && !g.hasShadowMount:
 			title = fmt.Sprintf("ESENT NTDS database activity correlated with Volume Shadow Copy on %s", orDash(g.host))
@@ -988,9 +1088,9 @@ func (r ntdsVSSCredentialDumpRule) Evaluate(events []model.Event) []model.Findin
 					"Volume Shadow Copies are legitimately used by backup software, but attackers frequently mount shadow volumes to extract locked Active Directory (ntds.dit) and registry hive (SYSTEM/SAM/SECURITY) files.",
 				orDash(g.host), fmtTime(combined[0].Timestamp), fmtTime(combined[len(combined)-1].Timestamp), detailText)
 			if hasNTDS || hasHive {
-				desc += " Escalated to high because suspicious ntds.dit or registry hive copies were also observed in this case."
+				desc += " Corroborated by suspicious ntds.dit or registry hive copies observed in this case."
 			} else if hasESENTWithVSS {
-				desc += " Escalated to high because ESENT NTDS database activity (Event 325/326/327) was also observed on this host."
+				desc += " Corroborated by ESENT NTDS database activity (Event 325/326/327) observed on this host."
 			}
 		}
 
@@ -1411,18 +1511,13 @@ func init() {
 
 	ruleDocs["ntds-vss-credential-dump"] = RuleDoc{
 		Title:          "NTDS.dit / registry hive extraction, ESENT ntdsutil IFM, or Volume Shadow Copy credential-dump activity",
-		Detects:        "Filesystem creation/modification of ntds.dit outside legitimate Windows NTDS/WinSxS/System32 template locations, SYSTEM/SAM/SECURITY hive copies in user-writable staging directories, Application/ESENT 325/326/327 NTDS database activity outside \\Windows\\NTDS\\ or paired with VSS telemetry, or Volume Shadow Copy mount and VSSVC.exe privileged group-enumeration telemetry.",
-		BaseSeverity:   model.SeverityMedium,
+		Detects:        "Filesystem creation/modification of ntds.dit outside legitimate Windows NTDS/WinSxS/System32 template locations, SYSTEM/SAM/SECURITY hive copies in user-writable staging directories, explicit ntdsutil/vssadmin/diskshadow/esentutl/wmic shadow-creation commands, Security 4663 access to ntds.dit or SAM/SYSTEM/SECURITY hives, Application/ESENT 325/326/327 NTDS database activity outside \\Windows\\NTDS\\ or paired with VSS telemetry, or Volume Shadow Copy mounts corroborated by credential-dump artifacts.",
+		BaseSeverity:   model.SeverityHigh,
 		MaxSeverity:    model.SeverityHigh,
-		BaseConfidence: model.ConfidenceMedium,
+		BaseConfidence: model.ConfidenceHigh,
 		MaxConfidence:  model.ConfidenceHigh,
-		Escalates: []string{
-			"Suspicious ntds.dit copy outside OS directories or SYSTEM/SAM/SECURITY hive copy in a user/staging directory observed (severity and confidence to high)",
-			"Application/ESENT 325/326/327 references an ntds.dit database outside \\Windows\\NTDS\\ (ntdsutil IFM staging) or combines with VSS service start / VSSVC.exe group enumeration (severity and confidence to high)",
-			"Volume Shadow Copy mount or VSS service/VSSVC.exe telemetry corroborated by suspicious ntds.dit or hive copies in the same case (severity and confidence to high)",
-		},
-		Basis:      "Volume Shadow Copy mounts alone can reflect legitimate backup software and start at medium; staging copies of ntds.dit or SYSTEM/SAM/SECURITY hives outside OS directories, or ESENT 325/326/327 ntdsutil IFM activity, strongly indicate offline Active Directory or local credential dumping and escalate to high.",
-		Techniques: []string{"T1003.003", "T1003.002"},
+		Basis:          "Routine Volume Shadow Copy service starts and generic shadow mounts without credential-dump evidence are common in backups and forensic collection and are excluded; explicit shadow-creation/IFM commands, Security 4663 credential-file access, ESENT 325/326/327 NTDS IFM activity, and staged copies of ntds.dit or SYSTEM/SAM/SECURITY hives strongly indicate offline credential dumping.",
+		Techniques:     []string{"T1003.003", "T1003.002"},
 	}
 
 	ruleDocs["asrep-roasting-rc4-tgt"] = RuleDoc{

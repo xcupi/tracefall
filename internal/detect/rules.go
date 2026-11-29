@@ -196,7 +196,10 @@ func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
 	for _, e := range byType(events, model.EventRegistryRunKey) {
 		valName := strings.TrimSpace(e.Extra["value_name"])
 		valData := strings.TrimSpace(firstNonEmptyStr(e.Extra["value_data"], e.FilePath))
-		if isBenignOneDriveCleanupRunKey(valData) || isBenignTeamsAutoStartRunKey(valData) {
+		if isBenignOneDriveCleanupRunKey(valData) ||
+			isBenignOneDriveAutoStartRunKey(valData) ||
+			isBenignTeamsAutoStartRunKey(valData) ||
+			isBenignEdgeUpdateAutoStartRunKey(valData) {
 			continue
 		}
 		h := strings.ToLower(strings.TrimSpace(e.Host))
@@ -339,12 +342,81 @@ func isBenignOneDriveCleanupRunKey(valueData string) bool {
 		return false
 	}
 	hasAllowedSuffix := strings.HasSuffix(target, "/microsoft/onedrive/standaloneupdater/onedrivestandaloneupdater.exe") ||
+		strings.HasSuffix(target, "/microsoft/onedrive/standaloneupdater/onedrivesetup.exe") ||
 		strings.HasSuffix(target, "/microsoft/onedrive/update/onedrivesetup.exe")
 	if !hasAllowedSuffix {
 		return false
 	}
 	return strings.HasPrefix(target, "%localappdata%/") ||
 		hasUsersLocalAppDataPrefix(target)
+}
+
+// isBenignOneDriveAutoStartRunKey matches stock Microsoft OneDrive user Run
+// entries (`...\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background`)
+// strictly requiring no shell chaining, traversal, URLs, or secondary paths.
+func isBenignOneDriveAutoStartRunKey(valueData string) bool {
+	s := strings.TrimSpace(valueData)
+	if s == "" || strings.ContainsAny(s, ";&|`<>^\r\n") || strings.Contains(s, "..") {
+		return false
+	}
+	prog, args := splitRunTarget(s)
+	if !isVerifiedOneDriveBinaryPath(prog, "onedrive.exe") {
+		return false
+	}
+	return isBenignSimpleSwitchArgs(args)
+}
+
+// isBenignEdgeUpdateAutoStartRunKey matches Microsoft Edge Update's stock
+// per-user Run entry (`...\AppData\Local\Microsoft\EdgeUpdate\<ver>\MicrosoftEdgeUpdateCore.exe`)
+// strictly requiring no shell chaining, traversal, URLs, or suspicious arguments.
+func isBenignEdgeUpdateAutoStartRunKey(valueData string) bool {
+	s := strings.TrimSpace(valueData)
+	if s == "" || strings.ContainsAny(s, ";&|`<>^\r\n") || strings.Contains(s, "..") {
+		return false
+	}
+	prog, args := splitRunTarget(s)
+	if !isVerifiedEdgeUpdateBinaryPath(prog, "microsoftedgeupdatecore.exe") {
+		return false
+	}
+	return isBenignSimpleSwitchArgs(args)
+}
+
+// isBenignSimpleSwitchArgs reports whether args is empty or consists solely of
+// benign switch flags (no URLs, drive paths, UNC paths, traversal, chaining,
+// or PowerShell/LOLBin indicators).
+func isBenignSimpleSwitchArgs(args string) bool {
+	a := strings.TrimSpace(args)
+	if a == "" {
+		return true
+	}
+	if strings.ContainsAny(a, ";&|`<>^\r\n") || strings.Contains(a, "..") || len(indicatorsIn(a)) > 0 {
+		return false
+	}
+	lower := strings.ToLower(a)
+	if strings.Contains(lower, "http://") || strings.Contains(lower, "https://") ||
+		strings.Contains(lower, `\`) || strings.Contains(lower, ":") ||
+		strongUserWritablePath(a) {
+		return false
+	}
+	tokens, ok := splitSimpleWindowsTokens(a)
+	if !ok {
+		return false
+	}
+	for _, tok := range tokens {
+		t := strings.ToLower(strings.TrimSpace(tok))
+		if t == "" {
+			continue
+		}
+		if strings.HasPrefix(t, "/") || strings.HasPrefix(t, "-") {
+			continue
+		}
+		// Allow plain alphanumeric flag values (e.g. "scheduler" after /installsource)
+		// while rejecting file extensions or paths.
+		if strings.ContainsAny(t, `.\/:`) {
+			return false
+		}
+	}
+	return true
 }
 
 // isBenignTeamsAutoStartRunKey matches Microsoft Teams' stock Squirrel auto-start
@@ -438,8 +510,14 @@ func (r newScheduledTask) Inputs() model.EventFilter {
 func (r newScheduledTask) Evaluate(events []model.Event) []model.Finding {
 	var findings []model.Finding
 	for _, e := range byType(events, model.EventScheduledTaskCreate) {
+		if isTaskSnapshotEvent(e) && isBenignMicrosoftUpdaterTask(e) {
+			continue
+		}
 		severity, confidence, indicators := taskActionEvidence(e)
 		if len(indicators) == 0 {
+			if isTaskSnapshotEvent(e) && isBenignBuiltInWindowsTask(e) {
+				continue
+			}
 			severity, confidence = "low", "low"
 			reason := "configuration observation only; action interpretation uncertain or routine"
 			if e.CommandLine == "" || e.ProcessName == "" {
@@ -961,7 +1039,8 @@ func (r servicePersistence) Evaluate(events []model.Event) []model.Finding {
 	var findings []model.Finding
 	for _, e := range byType(events, model.EventServiceInstall) {
 		if isBenignDefenderMpKslDriverService(e.Extra["service_name"], e.FilePath) ||
-			isVerifiedDefenderPlatformServiceInstall(e.FilePath) {
+			isVerifiedDefenderPlatformServiceInstall(e.FilePath) ||
+			isBenignStockHypervisorOrOSService(e.Extra["service_name"], e.FilePath) {
 			continue
 		}
 		suspicious := procclass.HasSuspiciousPath(e.FilePath) || procclass.IsScriptHost(e.ProcessName) || procclass.IsPowerShell(e.ProcessName)
@@ -1343,7 +1422,7 @@ func (r networkAfterExecution) Evaluate(events []model.Event) []model.Finding {
 		if ex.ArtifactType == model.ArtifactMemoryAnalysis {
 			continue
 		}
-		if isBenignOneDriveSyncBinary(ex) || isVerifiedDefenderPlatformChild(ex, true) {
+		if isBenignOneDriveSyncBinary(ex) || isBenignVendorUpdaterBinary(ex) || isVerifiedDefenderPlatformChild(ex, true) {
 			continue
 		}
 		// Gated on process behavior (a scripting interpreter/LOLBin, or a
@@ -1601,12 +1680,13 @@ func isVerifiedOneDriveFileCoAuth(e model.Event) bool {
 }
 
 // isBenignOneDriveSyncBinary recognizes stock Microsoft OneDrive / SharePoint
-// sync binaries running from \AppData\Local\Microsoft\OneDrive\ so routine
-// sync traffic does not trigger network-after-execution false positives.
+// sync binaries running from \AppData\Local\Microsoft\OneDrive\ (or Program
+// Files\Microsoft OneDrive) so routine sync/update traffic does not trigger
+// network-after-execution false positives.
 func isBenignOneDriveSyncBinary(e model.Event) bool {
 	proc := strings.ToLower(strings.TrimSpace(e.ProcessName))
 	switch proc {
-	case "microsoft.sharepoint.exe", "onedrive.exe", "onedrivestandaloneupdater.exe":
+	case "microsoft.sharepoint.exe", "onedrive.exe", "onedrivestandaloneupdater.exe", "onedrivesetup.exe", "filecoauth.exe":
 	default:
 		return false
 	}
@@ -1614,39 +1694,554 @@ func isBenignOneDriveSyncBinary(e model.Event) bool {
 		return false
 	}
 	cmd := strings.TrimSpace(e.CommandLine)
-	if cmd != "" && (len(indicatorsIn(cmd)) > 0 || strings.ContainsAny(cmd, ";&|`<>^\r\n") || strings.Contains(cmd, "..")) {
+	if cmd != "" {
+		if len(indicatorsIn(cmd)) > 0 || strings.ContainsAny(cmd, ";&|`<>^\r\n") || strings.Contains(cmd, "..") {
+			return false
+		}
+		_, args := splitRunTarget(cmd)
+		if args != "" && strongUserWritablePath(args) {
+			return false
+		}
+	}
+	return true
+}
+
+// isBenignVendorUpdaterBinary recognizes stock Microsoft Edge Update and Google
+// Update binaries running from their canonical per-user LocalAppData or
+// Program Files locations with no suspicious indicators or shell chaining.
+func isBenignVendorUpdaterBinary(e model.Event) bool {
+	proc := strings.ToLower(strings.TrimSpace(e.ProcessName))
+	var ok bool
+	switch proc {
+	case "microsoftedgeupdate.exe", "microsoftedgeupdatecore.exe":
+		ok = isVerifiedEdgeUpdateBinaryPath(e.ProcessPath, proc)
+	case "googleupdate.exe":
+		ok = isVerifiedGoogleUpdateBinaryPath(e.ProcessPath, proc)
+	default:
 		return false
+	}
+	if !ok {
+		return false
+	}
+	cmd := strings.TrimSpace(e.CommandLine)
+	if cmd != "" {
+		if len(indicatorsIn(cmd)) > 0 || strings.ContainsAny(cmd, ";&|`<>^\r\n") || strings.Contains(cmd, "..") {
+			return false
+		}
+		_, args := splitRunTarget(cmd)
+		if args != "" && strongUserWritablePath(args) {
+			return false
+		}
 	}
 	return true
 }
 
 func isVerifiedOneDriveBinaryPath(rawPath, expectedBase string) bool {
-	raw := strings.TrimSpace(rawPath)
-	if raw == "" {
-		return false
-	}
-	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
-		raw = raw[1 : len(raw)-1]
-	}
-	if strings.ContainsAny(raw, "\"';&|`<>^\r\n") {
-		return false
-	}
-	norm := strings.ToLower(strings.ReplaceAll(raw, `\`, "/"))
-	if strings.Contains(norm, "..") || !strings.HasSuffix(norm, "/"+expectedBase) {
+	norm, ok := normalizeStrictExePath(rawPath, expectedBase)
+	if !ok {
 		return false
 	}
 	rest := norm
 	switch {
 	case strings.HasPrefix(rest, "%localappdata%/"):
-		rest = rest[len("%localappdata%/"):]
+		return strings.HasPrefix(rest[len("%localappdata%/"):], "microsoft/onedrive/")
+	case hasUsersLocalAppDataPrefix(rest):
+		idx := strings.Index(rest, "appdata/local/")
+		return strings.HasPrefix(rest[idx+len("appdata/local/"):], "microsoft/onedrive/")
 	default:
-		if !hasUsersLocalAppDataPrefix(rest) {
+		pf, isPF := stripProgramFilesPrefix(rest)
+		return isPF && strings.HasPrefix(pf, "microsoft onedrive/")
+	}
+}
+
+func isVerifiedEdgeUpdateBinaryPath(rawPath, expectedBase string) bool {
+	norm, ok := normalizeStrictExePath(rawPath, expectedBase)
+	if !ok {
+		return false
+	}
+	rest := norm
+	switch {
+	case strings.HasPrefix(rest, "%localappdata%/"):
+		return strings.HasPrefix(rest[len("%localappdata%/"):], "microsoft/edgeupdate/")
+	case hasUsersLocalAppDataPrefix(rest):
+		idx := strings.Index(rest, "appdata/local/")
+		return strings.HasPrefix(rest[idx+len("appdata/local/"):], "microsoft/edgeupdate/")
+	default:
+		pf, isPF := stripProgramFilesPrefix(rest)
+		return isPF && strings.HasPrefix(pf, "microsoft/edgeupdate/")
+	}
+}
+
+func isVerifiedGoogleUpdateBinaryPath(rawPath, expectedBase string) bool {
+	norm, ok := normalizeStrictExePath(rawPath, expectedBase)
+	if !ok {
+		return false
+	}
+	rest := norm
+	switch {
+	case strings.HasPrefix(rest, "%localappdata%/"):
+		return strings.HasPrefix(rest[len("%localappdata%/"):], "google/update/")
+	case hasUsersLocalAppDataPrefix(rest):
+		idx := strings.Index(rest, "appdata/local/")
+		return strings.HasPrefix(rest[idx+len("appdata/local/"):], "google/update/")
+	default:
+		pf, isPF := stripProgramFilesPrefix(rest)
+		return isPF && strings.HasPrefix(pf, "google/update/")
+	}
+}
+
+func normalizeStrictExePath(rawPath, expectedBase string) (string, bool) {
+	raw := strings.TrimSpace(rawPath)
+	if raw == "" {
+		return "", false
+	}
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		raw = raw[1 : len(raw)-1]
+	}
+	if strings.ContainsAny(raw, "\"';&|`<>^\r\n") {
+		return "", false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(raw, `\`, "/"))
+	if strings.Contains(norm, "..") || !strings.HasSuffix(norm, "/"+expectedBase) {
+		return "", false
+	}
+	return norm, true
+}
+
+func stripProgramFilesPrefix(normLowerPath string) (string, bool) {
+	rest := normLowerPath
+	switch {
+	case strings.HasPrefix(rest, "/??/"):
+		rest = rest[4:]
+	case strings.HasPrefix(rest, "//?/"):
+		rest = rest[4:]
+	}
+	for _, envPrefix := range []string{"%programfiles%/", "%programfiles(x86)%/", "%programw6432%/"} {
+		if strings.HasPrefix(rest, envPrefix) {
+			return rest[len(envPrefix):], true
+		}
+	}
+	if len(rest) >= 3 && rest[0] >= 'a' && rest[0] <= 'z' && rest[1] == ':' && rest[2] == '/' {
+		rest = rest[3:]
+	} else {
+		rest = strings.TrimPrefix(rest, "/")
+	}
+	for _, pf := range []string{"program files/", "program files (x86)/"} {
+		if strings.HasPrefix(rest, pf) {
+			return rest[len(pf):], true
+		}
+	}
+	return "", false
+}
+
+// isTaskSnapshotEvent reports whether an EventScheduledTaskCreate came from a
+// static task definition snapshot (Task Scheduler XML or TaskCache registry)
+// rather than a live Security 4698 audit event.
+func isTaskSnapshotEvent(e model.Event) bool {
+	return e.ArtifactType == model.ArtifactScheduledTask ||
+		e.ArtifactType == model.ArtifactTaskCache ||
+		e.Extra["evidence_kind"] == "task_configuration"
+}
+
+// isBenignMicrosoftUpdaterTask exempts stock per-user/machine Microsoft
+// OneDrive and EdgeUpdate scheduled tasks strictly when BOTH the task name
+// AND the verified binary path match standard vendor locations with benign
+// switch-only arguments.
+func isBenignMicrosoftUpdaterTask(e model.Event) bool {
+	name := strings.ToLower(strings.TrimSpace(e.Extra["task_name"]))
+	if name == "" {
+		return false
+	}
+	cmd := strings.TrimSpace(e.CommandLine)
+	if cmd == "" || strings.ContainsAny(cmd, ";&|`<>^\r\n") || strings.Contains(cmd, "..") || len(indicatorsIn(cmd)) > 0 {
+		return false
+	}
+	prog, args := splitRunTarget(cmd)
+	if !isBenignSimpleSwitchArgs(args) {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(name, "onedrive startup task-s-1-5-"),
+		strings.HasPrefix(name, "onedrive reporting task-s-1-5-"),
+		strings.HasPrefix(name, "onedrive standalone update task-s-1-5-"):
+		return isVerifiedOneDriveBinaryPath(prog, "onedrive.exe") ||
+			isVerifiedOneDriveBinaryPath(prog, "onedrivestandaloneupdater.exe")
+	case strings.HasPrefix(name, "microsoftedgeupdatetaskuser"),
+		strings.HasPrefix(name, "microsoftedgeupdatetaskmachine"):
+		if !strings.Contains(name, "core") && !strings.HasSuffix(name, "ua") && !strings.Contains(name, "ua{") {
 			return false
 		}
-		idx := strings.Index(rest, "appdata/local/")
-		rest = rest[idx+len("appdata/local/"):]
+		return isVerifiedEdgeUpdateBinaryPath(prog, "microsoftedgeupdate.exe")
+	default:
+		return false
 	}
-	return strings.HasPrefix(rest, "microsoft/onedrive/")
+}
+
+var builtInTaskDisallowedBins = map[string]bool{
+	"powershell": true, "pwsh": true, "cmd": true,
+	"wscript": true, "cscript": true, "mshta": true,
+	"rundll32": true, "regsvr32": true, "certutil": true,
+	"bitsadmin": true, "curl": true, "wget": true,
+	"msiexec": true, "forfiles": true, "pcalua": true,
+	"bash": true, "wsl": true, "python": true,
+	"python3": true, "py": true, "installutil": true,
+	"msbuild": true, "regasm": true, "regsvcs": true,
+	"cmstp": true, "odbcconf": true, "hh": true,
+	"schtasks": true, "wmic": true, "ftp": true,
+	"tftp": true, "ssh": true, "nc": true, "ncat": true,
+}
+
+var builtInTaskSuspiciousTokens = []string{
+	"powershell", "pwsh", "cmd.exe", "wscript", "cscript", "mshta",
+	"rundll32", "regsvr32", "certutil", "bitsadmin", "curl", "wget",
+	"http://", "https://", "ftp://", `\\`, "base64", "encoded",
+	"-enc", " -e ", " /e ", "appdata", `\temp\`, "%temp%", "%tmp%",
+	"programdata", `\public\`, "downloads", "-downloadfile",
+	"removedefinitions", "javascript:", "vbscript:",
+}
+
+var builtInTaskComSuspiciousTokens = []string{
+	"http://", "https://", "powershell", "cmd.exe", "mshta", "rundll32",
+	"regsvr32", "wscript", "cscript", `\appdata\`, `\temp\`, `\programdata\`,
+	`\public\`, ".dll", ".ps1", ".vbs", ".js", ".bat", ".hta",
+	"javascript:", "vbscript:",
+}
+
+// isBenignBuiltInWindowsTask recognizes stock OS scheduled task definitions
+// under \Microsoft\{Windows,XblGameSave,Office,EdgeUpdate}\ whose action is a
+// benign COM handler or a built-in OS/Program Files executable with no LOLBin,
+// script interpreter, shell, URL, or user-writable path arguments. Callers
+// MUST only invoke this when taskActionEvidence found zero suspicious indicators.
+func isBenignBuiltInWindowsTask(e model.Event) bool {
+	taskPath := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(e.Extra["task_path"]), "/", `\`))
+	if taskPath == "" {
+		return false
+	}
+	inStockFolder := strings.HasPrefix(taskPath, `\microsoft\windows\`) ||
+		strings.HasPrefix(taskPath, `\microsoft\xblgamesave\`) ||
+		strings.HasPrefix(taskPath, `\microsoft\office\`) ||
+		strings.HasPrefix(taskPath, `\microsoft\edgeupdate\`)
+	if !inStockFolder {
+		return false
+	}
+
+	cmd := strings.TrimSpace(e.CommandLine)
+	if cmd == "" && strings.TrimSpace(e.ProcessName) == "" {
+		// Suppress only verified COM-handler definitions with no suspicious content.
+		xmlLower := strings.ToLower(e.Extra["task_actions_xml"])
+		isCOM := strings.TrimSpace(e.Extra["com_handler_clsid"]) != "" ||
+			(strings.Contains(xmlLower, "<comhandler") && !strings.Contains(xmlLower, "<exec"))
+		if !isCOM {
+			return false
+		}
+		for _, bad := range builtInTaskComSuspiciousTokens {
+			if strings.Contains(xmlLower, bad) {
+				return false
+			}
+		}
+		return true
+	}
+
+	if cmd == "" || strings.ContainsAny(cmd, ";&|`<>^\r\n") || strings.Contains(cmd, "..") || len(indicatorsIn(cmd)) > 0 {
+		return false
+	}
+	prog, args := splitRunTarget(cmd)
+	progTrim := strings.TrimSpace(strings.Trim(prog, `"`))
+	if progTrim == "" {
+		return false
+	}
+	base := strings.ToLower(progTrim)
+	if idx := strings.LastIndexAny(base, `\/`); idx >= 0 {
+		base = base[idx+1:]
+	}
+	baseNoExt := strings.TrimSuffix(base, ".exe")
+	if builtInTaskDisallowedBins[baseNoExt] {
+		return false
+	}
+	if procName := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(e.ProcessName)), ".exe"); procName != "" && builtInTaskDisallowedBins[procName] {
+		return false
+	}
+
+	argsCheck := " " + strings.ToLower(args) + " "
+	for _, tok := range builtInTaskSuspiciousTokens {
+		if strings.Contains(argsCheck, tok) {
+			return false
+		}
+	}
+
+	if isStandardWindowsBuiltInTaskExePath(progTrim) {
+		return true
+	}
+	// Stock Windows Defender scheduled tasks under \Microsoft\Windows\Windows Defender\
+	// invoke the Defender Platform MpCmdRun.exe (non-DownloadFile maintenance flags).
+	if strings.HasPrefix(taskPath, `\microsoft\windows\windows defender\`) && isVerifiedDefenderPlatformServiceInstall(progTrim) {
+		return true
+	}
+	return false
+}
+
+func isStandardWindowsBuiltInTaskExePath(rawPath string) bool {
+	if strings.ContainsAny(rawPath, "\"';&|`<>^\r\n") {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(rawPath), `\`, "/"))
+	if strings.Contains(norm, "..") {
+		return false
+	}
+	if _, ok := stripProgramFilesPrefix(norm); ok {
+		return true
+	}
+	for _, envPrefix := range []string{
+		"%systemroot%/system32/", "%windir%/system32/",
+		"%systemroot%/syswow64/", "%windir%/syswow64/",
+		"%systemroot%/microsoft.net/", "%windir%/microsoft.net/",
+		"%systemroot%/servicing/", "%windir%/servicing/",
+		"%commonprogramfiles%/", "%commonprogramfiles(x86)%/",
+	} {
+		if strings.HasPrefix(norm, envPrefix) {
+			return true
+		}
+	}
+	rest := norm
+	if len(rest) >= 3 && rest[0] >= 'a' && rest[0] <= 'z' && rest[1] == ':' && rest[2] == '/' {
+		rest = rest[3:]
+	} else {
+		rest = strings.TrimPrefix(rest, "/")
+	}
+	for _, winPrefix := range []string{
+		"windows/system32/",
+		"windows/syswow64/",
+		"windows/microsoft.net/",
+		"windows/servicing/",
+	} {
+		if strings.HasPrefix(rest, winPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+var stockHypervisorDrivers = map[string]string{
+	// VMware Tools kernel drivers
+	"vmci.sys":          "vmware",
+	"vmmouse.sys":       "vmware",
+	"vmusbmouse.sys":    "vmware",
+	"vsock.sys":         "vmware",
+	"vmhgfs.sys":        "vmware",
+	"vmmemctl.sys":      "vmware",
+	"vmrawdsk.sys":      "vmware",
+	"vmxnet3.sys":       "vmware",
+	"vmxnet3n61x64.sys": "vmware",
+	"pvscsi.sys":        "vmware",
+	"vmgid.sys":         "vmware",
+	"vmkbd.sys":         "vmware",
+	"vmaudio.sys":       "vmware",
+	// VirtualBox guest drivers
+	"vboxguest.sys": "vbox",
+	"vboxmouse.sys": "vbox",
+	"vboxsf.sys":    "vbox",
+	"vboxvideo.sys": "vbox",
+	"vboxwddm.sys":  "vbox",
+	// VirtIO guest drivers
+	"vioscsi.sys":  "virtio",
+	"viostor.sys":  "virtio",
+	"netkvm.sys":   "virtio",
+	"balloon.sys":  "virtio",
+	"vioser.sys":   "virtio",
+	"viorng.sys":   "virtio",
+	"vioinput.sys": "virtio",
+	"viogpudo.sys": "virtio",
+	// Hyper-V guest drivers
+	"vmbus.sys":      "hyperv",
+	"hvservice.sys":  "hyperv",
+	"vmbusr.sys":     "hyperv",
+	"vmbkmcl.sys":    "hyperv",
+	"storvsc.sys":    "hyperv",
+	"netvsc.sys":     "hyperv",
+	"hypervideo.sys": "hyperv",
+	"hyperkbd.sys":   "hyperv",
+	"hvsocket.sys":   "hyperv",
+}
+
+// isBenignStockHypervisorOrOSService recognizes stock hypervisor guest drivers
+// and services (VMware Tools, VirtualBox, VirtIO, Hyper-V), Microsoft Edge
+// elevation/update services, and stock svchost printer notification services.
+// Both the service name AND canonical image path must match; any suspicious
+// path, shell chaining, traversal, or scripting interpreter is never exempted.
+func isBenignStockHypervisorOrOSService(serviceName, imagePath string) bool {
+	svc := strings.ToLower(strings.TrimSpace(serviceName))
+	raw := strings.TrimSpace(imagePath)
+	if svc == "" || raw == "" {
+		return false
+	}
+	if strings.ContainsAny(raw, ";&|`<>^\r\n") || strings.Contains(raw, "..") ||
+		procclass.HasSuspiciousPath(raw) || len(indicatorsIn(raw)) > 0 {
+		return false
+	}
+
+	exe, args := splitServiceImagePath(raw)
+	if exe == "" || strings.ContainsAny(exe, "\"'") {
+		return false
+	}
+
+	// 1. Stock System32\svchost.exe built-in printer notification service.
+	if svc == "printnotify" || svc == "printer extensions and notifications" {
+		return isStandardWindowsSvchostPath(exe) && isRoutineSvchostArgs(args)
+	}
+
+	// 2. Kernel hypervisor guest drivers strictly under System32\drivers\<name>.sys with no args.
+	if drvBase, ok := extractSystem32DriverBase(exe); ok && args == "" {
+		if family, known := stockHypervisorDrivers[drvBase]; known {
+			return serviceNameMatchesHypervisorFamily(svc, family, strings.TrimSuffix(drvBase, ".sys"))
+		}
+		// Match versioned VMware display drivers (vm3dmp*.sys).
+		if strings.HasPrefix(drvBase, "vm3dmp") && strings.HasSuffix(drvBase, ".sys") && isSafeDriverIdent(drvBase) {
+			return serviceNameMatchesHypervisorFamily(svc, "vmware", "vm3dmp")
+		}
+		return false
+	}
+
+	norm := strings.ToLower(strings.ReplaceAll(exe, `\`, "/"))
+
+	// 3. VMware Tools user-mode services under Program Files\VMware\.
+	if pf, isPF := stripProgramFilesPrefix(norm); isPF {
+		if strings.HasPrefix(pf, "vmware/vmware tools/") || strings.HasPrefix(pf, "common files/vmware/") {
+			if !isBenignSimpleSwitchArgs(args) {
+				return false
+			}
+			switch {
+			case (svc == "vmtools" || svc == "vmware tools") && strings.HasSuffix(pf, "/vmtoolsd.exe"):
+				return true
+			case (svc == "vgauthservice" || svc == "vmware alias manager and ticket service") && strings.HasSuffix(pf, "/vgauthservice.exe"):
+				return true
+			case (svc == "vm3dservice" || svc == "vmware svga helper service") && strings.HasSuffix(pf, "/vm3dservice.exe"):
+				return true
+			case (svc == "vmvss" || svc == "vmware snapshot provider") && strings.HasSuffix(pf, "/vmwaresnapshotprovider.exe"):
+				return true
+			case (svc == "vmusbarbservice" || svc == "vmware usb arbitration service") && strings.HasSuffix(pf, "/vmware-usbarbitrator64.exe"):
+				return true
+			}
+			return false
+		}
+		// 4. VirtualBox Guest Additions service under Program Files\Oracle\VirtualBox Guest Additions\.
+		if strings.HasPrefix(pf, "oracle/virtualbox guest additions/") && strings.HasSuffix(pf, "/vboxservice.exe") {
+			return (svc == "vboxservice" || svc == "virtualbox guest additions service") && isBenignSimpleSwitchArgs(args)
+		}
+		// 5. Microsoft Edge elevation / update services under Program Files (x86)\Microsoft\Edge...\
+		if strings.HasPrefix(pf, "microsoft/edge/") || strings.HasPrefix(pf, "microsoft/edgeupdate/") {
+			if !isBenignSimpleSwitchArgs(args) {
+				return false
+			}
+			if (svc == "microsoftedgeelevationservice" || strings.HasPrefix(svc, "microsoft edge elevation service")) &&
+				strings.HasSuffix(pf, "/elevation_service.exe") {
+				return true
+			}
+			if (svc == "edgeupdate" || svc == "edgeupdatem" || strings.HasPrefix(svc, "microsoft edge update service")) &&
+				strings.HasSuffix(pf, "/microsoftedgeupdate.exe") {
+				return true
+			}
+			return false
+		}
+	}
+
+	// 6. VirtualBox Guest Additions service installed directly in System32\VBoxService.exe.
+	if (svc == "vboxservice" || svc == "virtualbox guest additions service") && isBenignSimpleSwitchArgs(args) {
+		if strings.HasSuffix(norm, "/windows/system32/vboxservice.exe") ||
+			norm == "system32/vboxservice.exe" ||
+			norm == "%systemroot%/system32/vboxservice.exe" ||
+			norm == "%windir%/system32/vboxservice.exe" ||
+			norm == "/systemroot/system32/vboxservice.exe" {
+			return true
+		}
+	}
+
+	return false
+}
+
+func splitServiceImagePath(raw string) (exe, args string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", ""
+	}
+	if s[0] == '"' {
+		if end := strings.IndexByte(s[1:], '"'); end >= 0 {
+			return strings.TrimSpace(s[1 : 1+end]), strings.TrimSpace(s[2+end:])
+		}
+		return strings.Trim(s, `"`), ""
+	}
+	low := strings.ToLower(s)
+	for _, ext := range []string{".exe", ".sys"} {
+		if i := strings.Index(low, ext); i >= 0 {
+			cut := i + len(ext)
+			if cut == len(s) || s[cut] == ' ' || s[cut] == '\t' {
+				return strings.TrimSpace(s[:cut]), strings.TrimSpace(s[cut:])
+			}
+		}
+	}
+	return splitWindowsImagePath(s)
+}
+
+func extractSystem32DriverBase(rawExe string) (string, bool) {
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(rawExe), `\`, "/"))
+	switch {
+	case strings.HasPrefix(norm, "/??/"):
+		norm = norm[4:]
+	case strings.HasPrefix(norm, "//?/"):
+		norm = norm[4:]
+	}
+	for _, prefix := range []string{
+		"system32/drivers/",
+		"/systemroot/system32/drivers/",
+		"%systemroot%/system32/drivers/",
+		"%windir%/system32/drivers/",
+	} {
+		if strings.HasPrefix(norm, prefix) {
+			rest := norm[len(prefix):]
+			if rest != "" && !strings.Contains(rest, "/") && strings.HasSuffix(rest, ".sys") {
+				return rest, true
+			}
+			return "", false
+		}
+	}
+	rest := norm
+	if len(rest) >= 3 && rest[0] >= 'a' && rest[0] <= 'z' && rest[1] == ':' && rest[2] == '/' {
+		rest = rest[3:]
+	} else {
+		rest = strings.TrimPrefix(rest, "/")
+	}
+	if strings.HasPrefix(rest, "windows/system32/drivers/") {
+		base := rest[len("windows/system32/drivers/"):]
+		if base != "" && !strings.Contains(base, "/") && strings.HasSuffix(base, ".sys") {
+			return base, true
+		}
+	}
+	return "", false
+}
+
+func isSafeDriverIdent(name string) bool {
+	for _, r := range name {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+func serviceNameMatchesHypervisorFamily(svc, family, driverStem string) bool {
+	if svc == driverStem || strings.HasPrefix(svc, driverStem) {
+		return true
+	}
+	switch family {
+	case "vmware":
+		return strings.Contains(svc, "vmware") || strings.HasPrefix(svc, "vm") || svc == "vsock" || svc == "pvscsi"
+	case "vbox":
+		return strings.HasPrefix(svc, "vbox") || strings.Contains(svc, "virtualbox")
+	case "virtio":
+		return strings.HasPrefix(svc, "vio") || strings.Contains(svc, "virtio") || svc == "netkvm" || svc == "balloon" || strings.Contains(svc, "redhat")
+	case "hyperv":
+		return strings.HasPrefix(svc, "hv") || strings.HasPrefix(svc, "vmbus") || strings.Contains(svc, "hyper-v") || svc == "storvsc" || svc == "netvsc"
+	}
+	return false
 }
 
 var perUserSessionServiceNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{1,40}_[0-9a-fA-F]{4,8}$`)

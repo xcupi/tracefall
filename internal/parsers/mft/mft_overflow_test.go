@@ -1,6 +1,7 @@
 package mft
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"tracefall/internal/ntfs"
 	"tracefall/internal/ntfs/mftgen"
+	"tracefall/internal/parsers"
 )
 
 func overflowTimes() mftgen.Times {
@@ -198,5 +200,102 @@ func TestParser_PriorityOverflowScanRespectsCap(t *testing.T) {
 	}
 	if overflowCount != 6 {
 		t.Fatalf("overflowCount = %d, want exact cap 6", overflowCount)
+	}
+}
+
+func TestParseStream_PriorityOverflowRetainsHighValueAndTimestompedPastThreshold(t *testing.T) {
+	ts := overflowTimes()
+	files := mftgen.SystemRecords(ts)
+	files = append(files,
+		mftgen.File{RecordNumber: 40, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Windows", Namespace: mftgen.NamespaceWin32, ParentRef: 5, ParentSeq: 5}}},
+		mftgen.File{RecordNumber: 41, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "WinSxS", Namespace: mftgen.NamespaceWin32, ParentRef: 40, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 42, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Temp", Namespace: mftgen.NamespaceWin32, ParentRef: 40, ParentSeq: 1}}},
+	)
+
+	// Generate enough ordinary records so total emitted events exceed DefaultStreamPriorityThreshold (25,000):
+	// 6,500 files * 4 timestamps = 26,000 events (plus system/dir records).
+	const ordinaryCount = 6500
+	for i := 0; i < ordinaryCount; i++ {
+		files = append(files, mftgen.File{
+			RecordNumber: uint64(60 + i), SequenceNumber: 1, InUse: true, SI: ts,
+			Names:        []mftgen.Name{{Name: "ordinary.txt", Namespace: mftgen.NamespaceWin32, ParentRef: 40, ParentSeq: 1}},
+			ResidentData: []byte("ok"),
+		})
+	}
+
+	// Late-table records well past DefaultStreamPriorityThreshold:
+	// 1) High-priority staged executable in \Windows\Temp
+	files = append(files, mftgen.File{
+		RecordNumber: 7000, SequenceNumber: 1, InUse: true, SI: ts,
+		Names:        []mftgen.Name{{Name: "late_implant.exe", Namespace: mftgen.NamespaceWin32, ParentRef: 42, ParentSeq: 1}},
+		ResidentData: []byte("MZ"),
+	})
+	// 2) Timestomped file ($SI Created backdated 10 days before $FN Created) even in \Windows\ with .txt extension
+	stompedSI := mftgen.Times{
+		Created:  ts.Created.Add(-10 * 24 * time.Hour),
+		Modified: ts.Modified,
+		Changed:  ts.Changed,
+		Accessed: ts.Accessed,
+	}
+	files = append(files, mftgen.File{
+		RecordNumber: 7001, SequenceNumber: 1, InUse: true, SI: stompedSI,
+		Names:        []mftgen.Name{{Name: "stomped.txt", Namespace: mftgen.NamespaceWin32, ParentRef: 40, ParentSeq: 1, Times: ts}},
+		ResidentData: []byte("stomped"),
+	})
+	// 3) Excluded: WinSxS file even if timestomped
+	files = append(files, mftgen.File{
+		RecordNumber: 7002, SequenceNumber: 1, InUse: true, SI: stompedSI,
+		Names:        []mftgen.Name{{Name: "winsxs_noise.dll", Namespace: mftgen.NamespaceWin32, ParentRef: 41, ParentSeq: 1, Times: ts}},
+		ResidentData: []byte("x"),
+	})
+	// 4) Excluded: ordinary non-stomped file past threshold
+	files = append(files, mftgen.File{
+		RecordNumber: 7003, SequenceNumber: 1, InUse: true, SI: ts,
+		Names:        []mftgen.Name{{Name: "late_ordinary.txt", Namespace: mftgen.NamespaceWin32, ParentRef: 40, ParentSeq: 1}},
+		ResidentData: []byte("x"),
+	})
+
+	path := filepath.Join(t.TempDir(), "$MFT")
+	if err := os.WriteFile(path, mftgen.Build(files), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	overflowPaths := map[string]int{}
+	totalEmitted := 0
+	cov, err := New().ParseStream(context.Background(), path, parsers.ParseContext{}, func(b parsers.ParseResult) error {
+		for _, ev := range b.Events {
+			totalEmitted++
+			if ev.Extra["mft_overflow_priority"] == "true" {
+				overflowPaths[strings.ToLower(ev.FilePath)]++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ParseStream: %v", err)
+	}
+	if cov.LimitReached {
+		t.Fatalf("priority filtering must not set LimitReached: %+v", cov)
+	}
+	if overflowPaths[`\windows\temp\late_implant.exe`] != 4 {
+		t.Errorf("late staged exe overflow events = %d, want 4", overflowPaths[`\windows\temp\late_implant.exe`])
+	}
+	if overflowPaths[`\windows\stomped.txt`] != 4 {
+		t.Errorf("timestomped file overflow events = %d, want 4", overflowPaths[`\windows\stomped.txt`])
+	}
+	if overflowPaths[`\windows\winsxs\winsxs_noise.dll`] != 0 {
+		t.Errorf("WinSxS file should be excluded from overflow, got %d", overflowPaths[`\windows\winsxs\winsxs_noise.dll`])
+	}
+	if overflowPaths[`\windows\late_ordinary.txt`] != 0 {
+		t.Errorf("late ordinary file should be excluded from overflow, got %d", overflowPaths[`\windows\late_ordinary.txt`])
+	}
+	if totalEmitted != DefaultStreamPriorityThreshold+8 {
+		t.Errorf("totalEmitted = %d, want %d (baseline %d + 8 overflow)", totalEmitted, DefaultStreamPriorityThreshold+8, DefaultStreamPriorityThreshold)
+	}
+	if !strings.Contains(strings.Join(cov.Notes, " "), "MFT forensic priority overflow mode") {
+		t.Errorf("expected priority overflow note in coverage, got: %v", cov.Notes)
 	}
 }
