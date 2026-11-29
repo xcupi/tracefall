@@ -121,6 +121,101 @@ func TestMemoryHiddenService_PositiveAndNegative(t *testing.T) {
 	}
 }
 
+func TestMemoryHiddenService_SmallCountVsPagedOutMassSummary(t *testing.T) {
+	// Small count (3 hidden services in one snapshot): emit 3 individual HIGH findings.
+	var small []model.Event
+	for i := 0; i < 3; i++ {
+		e := memEvent(memEvHiddenService, 600, "", map[string]string{
+			"service_name":             fmt.Sprintf("HiddenSvc%02d", i),
+			"hidden_from_service_list": "true",
+			"state":                    "SERVICE_RUNNING",
+			"start_type":               "SERVICE_AUTO_START",
+		})
+		e.CollectionID = "col-small"
+		small = append(small, e)
+	}
+	gotSmall := runMemoryRule(t, memoryHiddenService{}, small...)
+	if len(gotSmall) != 3 {
+		t.Fatalf("small count: got %d findings, want 3: %+v", len(gotSmall), gotSmall)
+	}
+	for _, f := range gotSmall {
+		if f.Severity != model.SeverityHigh || f.Confidence != model.ConfidenceMedium {
+			t.Errorf("small count finding level = %s/%s, want high/medium", f.Severity, f.Confidence)
+		}
+		if len(f.SupportingEvents) != 1 {
+			t.Errorf("small count supporting events = %d, want 1", len(f.SupportingEvents))
+		}
+	}
+
+	// Mass paged-out count (60 unmatched services in one snapshot): suppress
+	// individual HIGH alerts and emit a single LOW/LOW incomplete-walk summary.
+	var mass []model.Event
+	for i := 0; i < 60; i++ {
+		e := memEvent(memEvHiddenService, 600, "", map[string]string{
+			"service_name":             fmt.Sprintf("WinSvc%03d", i),
+			"hidden_from_service_list": "true",
+			"state":                    "SERVICE_RUNNING",
+			"start_type":               "SERVICE_DEMAND_START",
+		})
+		e.CollectionID = "col-paged"
+		mass = append(mass, e)
+	}
+	gotMass := runMemoryRule(t, memoryHiddenService{}, mass...)
+	if len(gotMass) != 1 {
+		t.Fatalf("mass paged-out: got %d findings, want 1 summary: %+v", len(gotMass), gotMass)
+	}
+	summary := gotMass[0]
+	if summary.Severity != model.SeverityLow || summary.Confidence != model.ConfidenceLow {
+		t.Errorf("mass summary level = %s/%s, want low/low", summary.Severity, summary.Confidence)
+	}
+	wantTitle := "Service list walk incomplete in memory snapshot (60 pool-scanned services unmatched)"
+	if summary.Title != wantTitle {
+		t.Errorf("mass summary title = %q, want %q", summary.Title, wantTitle)
+	}
+	if len(summary.SupportingEvents) != 5 {
+		t.Errorf("mass summary supporting events = %d, want bounded sample of 5", len(summary.SupportingEvents))
+	}
+	if !strings.Contains(strings.ToLower(summary.Description), "paged out") {
+		t.Errorf("mass summary description missing paged-out explanation: %s", summary.Description)
+	}
+
+	// Mixed collections in one evaluation stay isolated: col-paged collapses to
+	// 1 LOW while col-small keeps its 3 HIGH findings.
+	combined := append(append([]model.Event{}, mass...), small...)
+	gotCombined := runMemoryRule(t, memoryHiddenService{}, combined...)
+	if len(gotCombined) != 4 {
+		t.Fatalf("combined collections: got %d findings, want 4 (1 LOW + 3 HIGH)", len(gotCombined))
+	}
+	var highs, lows int
+	for _, f := range gotCombined {
+		switch f.Severity {
+		case model.SeverityHigh:
+			highs++
+		case model.SeverityLow:
+			lows++
+		}
+	}
+	if highs != 3 || lows != 1 {
+		t.Errorf("combined severities: high=%d low=%d, want high=3 low=1", highs, lows)
+	}
+
+	// Empty CollectionID falls back to grouping by Host.
+	var hostFallback []model.Event
+	for i := 0; i < 45; i++ {
+		e := memEvent(memEvHiddenService, 600, "", map[string]string{
+			"service_name":             fmt.Sprintf("HostSvc%03d", i),
+			"hidden_from_service_list": "true",
+		})
+		e.CollectionID = ""
+		e.Host = "WKSTN-FALLBACK"
+		hostFallback = append(hostFallback, e)
+	}
+	gotFallback := runMemoryRule(t, memoryHiddenService{}, hostFallback...)
+	if len(gotFallback) != 1 || gotFallback[0].Severity != model.SeverityLow {
+		t.Fatalf("host fallback mass count: got %+v, want 1 LOW summary", gotFallback)
+	}
+}
+
 func TestMemoryDriverWithoutModule_SkipsKnownExceptions(t *testing.T) {
 	pos := memEvent(memEvDriverNoModule, 0, "", map[string]string{"driver_name": `\Driver\Evil`, "known_exception": "false", "service_key": `\Registry\Machine\System\CurrentControlSet\Services\evil`})
 	if got := runMemoryRule(t, memoryDriverWithoutModule{}, pos); len(got) != 1 {

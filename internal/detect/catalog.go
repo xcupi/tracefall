@@ -469,10 +469,11 @@ var ruleDocs = map[string]RuleDoc{
 	},
 	"memory-hidden-service": {
 		Title:        "Service found only by pool scanning",
-		Detects:      "An svcdiff row: a service record the pool scan reached and the service list walk did not.",
-		BaseSeverity: "high", BaseConfidence: "medium",
+		Detects:      "An svcdiff row: a service record the pool scan reached and the service list walk did not. When 40 or more services are unmatched in one snapshot, collapses into a single low-severity incomplete-walk notice.",
+		BaseSeverity: "low", BaseConfidence: "low",
 		MaxSeverity: "high", MaxConfidence: "medium",
-		Basis:      "svcdiff compares the two enumerations, so the discrepancy is measured rather than guessed. A service created or deleted while the image was captured can produce the same discrepancy, which is why confidence is medium; the record does not show when the service was installed or that it ran.",
+		Escalates:  []string{"Fewer than 40 unmatched pool-scanned services in the snapshot, consistent with targeted hidden services rather than a paged-out services.exe linked list (severity to high, confidence to medium)"},
+		Basis:      "svcdiff compares pool scanning against walking services.exe's linked list. When fewer than 40 services are unmatched, each discrepancy is reported at high/medium (a service created or deleted during capture can look the same, so confidence stays medium). When 40 or more services are unmatched in one snapshot, services.exe's list was likely paged out or unreadable during acquisition, so per-service alerts are suppressed into one low/low summary.",
 		Techniques: []string{"T1014", "T1543.003"},
 	},
 	"memory-driver-without-module": {
@@ -601,6 +602,15 @@ var ruleDocs = map[string]RuleDoc{
 		Escalates:  []string{"Server-side WSMan shell creation recorded via Event ID 91 (severity to medium)"},
 		Basis:      "WinRM and PowerShell Remoting are standard Windows Server administration tools as well as a lateral-movement transport. Session creation and authentication stay low severity, while server-side shell creation rises to medium for analyst corroboration.",
 		Techniques: []string{"T1021.006"},
+	},
+	"browser-download-offensive-tool": {
+		Title:        "Offensive security or post-exploitation tool downloaded by browser",
+		Detects:      "A browser download record whose target filename, file_name metadata, or URL basename matches a known offensive security or post-exploitation tool on exact token boundaries.",
+		BaseSeverity: "medium", BaseConfidence: "medium",
+		MaxSeverity: "high", MaxConfidence: "medium",
+		Escalates:  []string{"The downloaded filename matches a credential-dumping or command-and-control framework (mimikatz, rubeus, lazagne, cobaltstrike, sliver, certipy) rather than a dual-use reconnaissance or tunneling utility (severity to high)"},
+		Basis:      "The record shows a file matching a known offensive tool name was downloaded by browser; it does not by itself prove execution, intent, or unauthorized use. Dual-use reconnaissance and tunneling tools stay medium, while credential-dumping and C2 frameworks escalate to high. Corroborate with execution artifacts such as Prefetch, Amcache, shell history, or process creation records.",
+		Techniques: []string{"T1105", "T1003"},
 	},
 }
 
