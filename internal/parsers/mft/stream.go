@@ -201,7 +201,8 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 				return nil
 			}
 			timestomped := isTimestompedMFTRecord(r, n)
-			if !timestomped && !isPriorityMFTNameCandidate(n.Name) {
+			hasMotWURL := r.HostURL != ""
+			if !timestomped && !hasMotWURL && !isPriorityMFTNameCandidate(n.Name) {
 				overflowFiltered++
 				cov.Unmapped++
 				cov.Ntfs.UnmappedUnsupported++
@@ -218,7 +219,7 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 					cov.Ntfs.UnmappedUnsupported++
 					return nil
 				}
-			} else if !isPriorityMFTFile(full, n.Name) {
+			} else if !hasMotWURL && !isPriorityMFTFile(full, n.Name) {
 				overflowFiltered++
 				cov.Unmapped++
 				cov.Ntfs.UnmappedUnsupported++

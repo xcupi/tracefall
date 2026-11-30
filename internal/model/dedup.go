@@ -355,6 +355,17 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.SourceReference, e.Extra["inode"], e.Extra["mode"], e.Extra["mtime"], e.Extra["crtime"])
 	case ArtifactPHPErrorLog:
 		parts = append(parts, e.SourceReference, e.Extra["php_level"], e.Extra["source_file"], e.Extra["source_line"], e.Extra["message"])
+	case ArtifactUSBDevice:
+		parts = append(parts, e.RegistryPath, e.Extra["device_serial"], e.Extra["device_name"], e.Extra["mount_target"])
+	case ArtifactRDPClientMRU:
+		parts = append(parts, e.RegistryPath, e.NetworkDest, e.Extra["username_hint"], e.Extra["mru_name"])
+	case ArtifactWordWheelQuery:
+		parts = append(parts, e.RegistryPath, e.Extra["search_term"], e.Extra["mru_position"])
+	case ArtifactFeatureUsage:
+		parts = append(parts, e.RegistryPath, e.Extra["feature_usage_kind"], e.Extra["app_identifier"], e.Extra["run_count"])
+	}
+	if e.EventType == EventSMBShareAccess {
+		parts = append(parts, e.NetworkSource, e.Extra["share_name"], e.Extra["relative_target_name"], e.Extra["access_mask"])
 	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, unitSep)))
 	return hex.EncodeToString(sum[:])

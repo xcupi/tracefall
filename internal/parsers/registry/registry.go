@@ -63,6 +63,8 @@ func (Parser) EventArtifactTypes() []string {
 		model.ArtifactAmcache, model.ArtifactShimcache, model.ArtifactRecentDocs, model.ArtifactRunMRU,
 		model.ArtifactTypedPaths, model.ArtifactOpenSaveMRU, model.ArtifactMUICache,
 		model.ArtifactSAM, model.ArtifactSQLInstance, model.ArtifactTaskCache,
+		model.ArtifactUSBDevice, model.ArtifactRDPClientMRU,
+		model.ArtifactWordWheelQuery, model.ArtifactFeatureUsage,
 	}
 }
 
@@ -226,11 +228,21 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 			// timeline as evidence (a hive-only acquisition has nothing
 			// else), and is marked so the detection rule raises a lead only
 			// for a user-writable or non-standard location or an interpreter.
-			if kind == regpersist.KindServiceImagePath {
+			switch kind {
+			case regpersist.KindServiceImagePath:
 				if ev.Extra == nil {
 					ev.Extra = map[string]string{}
 				}
 				if !procclass.HasSuspiciousPath(data) && !runsInterpreter(data) {
+					ev.Extra["persistence_lead"] = "false"
+				}
+			case regpersist.KindLSAPackage, regpersist.KindWDigest,
+				regpersist.KindActiveSetup, regpersist.KindNetshHelper,
+				regpersist.KindAppCertDLLs, regpersist.KindPrintMonitor:
+				if ev.Extra == nil {
+					ev.Extra = map[string]string{}
+				}
+				if regpersist.IsBaselinePersistenceValue(kind, v.Name, data) {
 					ev.Extra["persistence_lead"] = "false"
 				}
 			}
@@ -257,6 +269,13 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	out.Events = append(out.Events, shim.Events...)
 	out.Raw = append(out.Raw, shim.Raw...)
 	shim.annotate(&out)
+
+	// Endpoint device-tracking & user-activity artifacts (USBSTOR/USB/MountedDevices
+	// in SYSTEM; MountPoints2, RDP client MRU/Servers, WordWheelQuery, FeatureUsage
+	// in NTUSER.DAT).
+	eaEv, eaRaw := p.endpointActivityEvents(h, hiveType, host, user)
+	out.Events = append(out.Events, eaEv...)
+	out.Raw = append(out.Raw, eaRaw...)
 	if hiveType == HiveSystem {
 		cs, reason := selectedControlSet(h)
 		for i := range out.Events {

@@ -77,7 +77,7 @@ func All() []Rule {
 		suspiciousHTTPPayloadCapture{},
 		browserDownloadOffensiveTool{},
 		edrContainmentActivity{}, // responder activity; see rules_edr_containment.go
-	}, append(append(append(append(append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), windowsExfilCredRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...), linuxMemoryRules()...), winPCARules()...), phpErrorRules()...)...)
+	}, append(append(append(append(append(append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), windowsExfilCredRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...), linuxMemoryRules()...), winPCARules()...), phpErrorRules()...), windowsWave1Rules()...)...)
 }
 
 // ---------- Rule 1: Office application spawning PowerShell ----------
@@ -1189,6 +1189,12 @@ func (r registryPersistenceExtended) Inputs() model.EventFilter {
 func (r registryPersistenceExtended) Evaluate(events []model.Event) []model.Finding {
 	var findings []model.Finding
 	for _, e := range byType(events, model.EventRegistryPersistence) {
+		// LSA/WDigest tampering and advanced persistence mechanisms are owned
+		// by dedicated rules with stock-Windows allowlists to avoid duplicate findings.
+		switch e.Extra["registry_persistence_type"] {
+		case "lsa_package", "wdigest", "active_setup", "netsh_helper", "appcert_dlls", "print_monitor":
+			continue
+		}
 		// The stock Winlogon Shell and Userinit values are the operating
 		// system's own configuration; they stay in the timeline but are
 		// not a lead. Any other value there is.

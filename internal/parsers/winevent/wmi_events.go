@@ -14,23 +14,20 @@ const wmiActivityChannel = "Microsoft-Windows-WMI-Activity/Operational"
 const wmiQueryBytes = 1024
 const wmiFieldBytes = 512
 
-// normalizeWMIActivityEvent maps two WMI-Activity Operational records. Their
+// normalizeWMIActivityEvent maps WMI-Activity Operational records. Their
 // payload is UserData: the reader flattens the child elements of the
 // Operation_* root into the names used below.
 //
-//	5860  Operation_TemporaryEssStarted  a temporary event consumer started
-//	      (NamespaceName, Query, User, Processid, ClientMachine, PossibleCause)
 //	5858  Operation_ClientFailure        a client operation failed
-//	      (Id, ClientMachine, User, ClientProcessId, Component, Operation,
-//	       ResultCode, PossibleCause)
+//	5859  Operation_ESStoNamespace       a permanent WMI EventFilter bound
+//	5860  Operation_TemporaryEssStarted  a temporary event consumer started
+//	5861  Operation_EssStarted           a permanent FilterToConsumerBinding
+//	                                     was registered or loaded
 //
-// 5857 (provider loaded) is routine and stays unmapped. Both mapped records are
-// configuration/attempt evidence only: a temporary consumer exists while its
-// client process runs and says nothing about whether an event matched or an
-// action ran, and a failed query is an attempt that did not complete.
+// 5857 (provider loaded) is routine and stays unmapped.
 func normalizeWMIActivityEvent(ev *model.Event, in Input) (handled, mapped bool) {
 	switch in.EventID {
-	case 5858, 5860:
+	case 5858, 5859, 5860, 5861:
 	default:
 		return false, false
 	}
@@ -92,6 +89,62 @@ func normalizeWMIActivityEvent(ev *model.Event, in Input) (handled, mapped bool)
 		ev.Extra["outcome"] = "failure"
 		ev.Extra["evidence_meaning"] = "WMI-Activity recorded that a WMI client operation failed, with the operation text and result code shown."
 		ev.Extra["limitations"] = "A failed attempt: it does not establish what the operation was meant to achieve, that it succeeded elsewhere, or malicious intent; WMI clients fail routinely. The result code is retained as recorded without interpretation. The operation text may be incomplete (bounded and redacted)."
+	case 5859:
+		ns := firstNonEmpty(p["NamespaceName"], p["Namespace"])
+		q := p["Query"]
+		name := p["Name"]
+		if strings.TrimSpace(ns) == "" && strings.TrimSpace(q) == "" && strings.TrimSpace(name) == "" {
+			return true, false
+		}
+		ev.EventType = model.EventWMIActivity
+		ev.User = dashToEmpty(strings.TrimSpace(p["User"]))
+		setExtra(ev, "namespace", ns)
+		setExtra(ev, "filter_name", name)
+		if q != "" {
+			v, cut := boundedRedacted(q, wmiQueryBytes)
+			ev.Extra["query"] = v
+			if cut {
+				ev.Extra["query_truncated"] = "true"
+			}
+		}
+		setRecorded(ev, "client_process_id", p, "Processid")
+		pid(p["Processid"])
+		setRecorded(ev, "client_machine", p, "ClientMachine")
+		setRecorded(ev, "possible_cause", p, "PossibleCause")
+		ev.Extra["action"] = "permanent_event_filter_registered"
+		ev.Extra["outcome"] = "observed"
+		ev.Extra["evidence_meaning"] = "WMI-Activity recorded registration or binding of a permanent WMI EventFilter in the namespace shown."
+		ev.Extra["limitations"] = "Registration evidence: a permanent EventFilter is a persistence component, though built-in Windows management providers (e.g. SCM Event Log Consumer) also maintain permanent filters."
+	case 5861:
+		ns := firstNonEmpty(p["Namespace"], p["NamespaceName"])
+		ess := firstNonEmpty(p["ESS"], p["Ess"])
+		consumer := firstNonEmpty(p["CONSUMER"], p["Consumer"])
+		cause := p["PossibleCause"]
+		if strings.TrimSpace(ns) == "" && strings.TrimSpace(ess) == "" && strings.TrimSpace(consumer) == "" && strings.TrimSpace(cause) == "" {
+			return true, false
+		}
+		ev.EventType = model.EventWMIActivity
+		ev.User = dashToEmpty(strings.TrimSpace(p["User"]))
+		setExtra(ev, "namespace", ns)
+		setExtra(ev, "ess", ess)
+		if consumer != "" {
+			v, cut := boundedRedacted(consumer, wmiFieldBytes)
+			ev.Extra["consumer"] = v
+			if cut {
+				ev.Extra["consumer_truncated"] = "true"
+			}
+		}
+		if cause != "" {
+			v, cut := boundedRedacted(cause, wmiQueryBytes)
+			ev.Extra["possible_cause"] = v
+			if cut {
+				ev.Extra["possible_cause_truncated"] = "true"
+			}
+		}
+		ev.Extra["action"] = "permanent_subscription_registered"
+		ev.Extra["outcome"] = "observed"
+		ev.Extra["evidence_meaning"] = "WMI-Activity recorded a permanent WMI FilterToConsumerBinding subscription in the WMI repository."
+		ev.Extra["limitations"] = "Permanent WMI subscriptions execute automatically on trigger; corroborate with OBJECTS.DATA and verify whether the consumer is a stock OS entry (such as SCM Event Log Consumer)."
 	}
 	return true, true
 }

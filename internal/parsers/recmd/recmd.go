@@ -447,9 +447,16 @@ func isRECmdPersistenceLead(persistType, keyPath, valueName, valueData string) b
 			strings.Contains(valLower, "regsvr32") ||
 			strings.Contains(valLower, "wscript") ||
 			strings.Contains(valLower, "cscript")
+	case string(regpersist.KindLSAPackage),
+		string(regpersist.KindWDigest),
+		string(regpersist.KindActiveSetup),
+		string(regpersist.KindNetshHelper),
+		string(regpersist.KindAppCertDLLs),
+		string(regpersist.KindPrintMonitor):
+		return !regpersist.IsBaselinePersistenceValue(regpersist.Kind(persistType), valueName, valueData)
 	case "user_shell_folders":
 		return !strings.HasSuffix(valLower, `\microsoft\windows\start menu\programs\startup`)
-	case "known_dlls", "active_setup", "print_monitor", "startup_approved", "terminal_server", "uac_policy", "netsh_helper":
+	case "known_dlls", "startup_approved", "terminal_server", "uac_policy":
 		return procclass.HasSuspiciousPath(valueData)
 	case "shell_open_command":
 		return procclass.HasSuspiciousPath(valueData) ||

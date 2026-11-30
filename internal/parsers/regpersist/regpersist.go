@@ -11,7 +11,12 @@
 // table used by more than one caller.
 package regpersist
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+
+	"tracefall/internal/procclass"
+)
 
 // Kind identifies which known persistence location a registry path
 // matched, or KindNone if it isn't one Tracefall recognizes as
@@ -26,6 +31,12 @@ const (
 	KindAppInitDLLs      Kind = "appinit_dlls"
 	KindServiceImagePath Kind = "service_image_path"
 	KindUACBypass        Kind = "uac_bypass"
+	KindLSAPackage       Kind = "lsa_package"
+	KindWDigest          Kind = "wdigest"
+	KindActiveSetup      Kind = "active_setup"
+	KindNetshHelper      Kind = "netsh_helper"
+	KindAppCertDLLs      Kind = "appcert_dlls"
+	KindPrintMonitor     Kind = "print_monitor"
 )
 
 // Classify inspects a registry key path (and, for the service ImagePath
@@ -81,6 +92,24 @@ func Classify(keyPath, valueName string) Kind {
 
 	case isUACBypassLocation(lower, valueName):
 		return KindUACBypass
+
+	case isLSAPackageLocation(lower, valueName):
+		return KindLSAPackage
+
+	case isWDigestLocation(lower, valueName):
+		return KindWDigest
+
+	case isActiveSetupLocation(lower, valueName):
+		return KindActiveSetup
+
+	case isNetshHelperLocation(lower, valueName):
+		return KindNetshHelper
+
+	case isAppCertDLLsLocation(lower, valueName):
+		return KindAppCertDLLs
+
+	case isPrintMonitorLocation(lower, valueName):
+		return KindPrintMonitor
 
 	default:
 		return KindNone
@@ -152,4 +181,243 @@ func isServiceKey(lower string) bool {
 	}
 	name := strings.Trim(lower[i+len(`\services\`):], `\`)
 	return name != "" && !strings.Contains(name, `\`)
+}
+
+func normalizeKey(lower string) string {
+	return strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(lower), "/", `\`), `\`)
+}
+
+var lsaPackageValues = map[string]bool{
+	"security packages":       true,
+	"authentication packages": true,
+	"notification packages":   true,
+}
+
+func isLSAPackageLocation(lowerKey, valueName string) bool {
+	norm := normalizeKey(lowerKey)
+	if !strings.HasSuffix(norm, `\control\lsa`) {
+		return false
+	}
+	return lsaPackageValues[strings.ToLower(strings.TrimSpace(valueName))]
+}
+
+func isWDigestLocation(lowerKey, valueName string) bool {
+	norm := normalizeKey(lowerKey)
+	return strings.HasSuffix(norm, `\control\securityproviders\wdigest`) &&
+		strings.EqualFold(strings.TrimSpace(valueName), "UseLogonCredential")
+}
+
+func isActiveSetupLocation(lowerKey, valueName string) bool {
+	if !strings.EqualFold(strings.TrimSpace(valueName), "StubPath") {
+		return false
+	}
+	norm := normalizeKey(lowerKey)
+	const marker = `\microsoft\active setup\installed components\`
+	i := strings.Index(norm, marker)
+	if i < 0 {
+		return false
+	}
+	sub := strings.Trim(norm[i+len(marker):], `\`)
+	return sub != "" && !strings.Contains(sub, `\`)
+}
+
+func isNetshHelperLocation(lowerKey, valueName string) bool {
+	norm := normalizeKey(lowerKey)
+	if !strings.HasSuffix(norm, `\microsoft\netsh`) {
+		return false
+	}
+	val := strings.ToLower(strings.TrimSpace(valueName))
+	return val != "" && val != "(default)" && val != "default"
+}
+
+func isAppCertDLLsLocation(lowerKey, valueName string) bool {
+	norm := normalizeKey(lowerKey)
+	if !strings.HasSuffix(norm, `\control\session manager\appcertdlls`) {
+		return false
+	}
+	val := strings.ToLower(strings.TrimSpace(valueName))
+	return val != "" && val != "(default)" && val != "default"
+}
+
+func isPrintMonitorLocation(lowerKey, valueName string) bool {
+	if !strings.EqualFold(strings.TrimSpace(valueName), "Driver") {
+		return false
+	}
+	norm := normalizeKey(lowerKey)
+	const marker = `\control\print\monitors\`
+	i := strings.Index(norm, marker)
+	if i < 0 {
+		return false
+	}
+	sub := strings.Trim(norm[i+len(marker):], `\`)
+	return sub != "" && !strings.Contains(sub, `\`)
+}
+
+// Stock Windows LSA SSP/authentication/notification package names.
+var stockLSAPackages = map[string]bool{
+	"kerberos":  true,
+	"msv1_0":    true,
+	"schannel":  true,
+	"wdigest":   true,
+	"tspkg":     true,
+	"pku2u":     true,
+	"cloudap":   true,
+	"livessp":   true,
+	"negoexts":  true,
+	"credssp":   true,
+	"negotiate": true,
+	"sfapm":     true,
+	"sampsrv":   true,
+	"scecli":    true,
+	"rassfm":    true,
+	"kdcsvc":    true,
+}
+
+// Stock Windows NetSh helper DLLs registered under HKLM\SOFTWARE\Microsoft\NetSh.
+var stockNetshHelperDLLs = map[string]bool{
+	"authfwcfg.dll":    true,
+	"dhcpcmonitor.dll": true,
+	"dot3cfg.dll":      true,
+	"fwcfg.dll":        true,
+	"hnetmon.dll":      true,
+	"hvsocket.dll":     true,
+	"ifmon.dll":        true,
+	"napmontr.dll":     true,
+	"netiohlp.dll":     true,
+	"netprofm.dll":     true,
+	"netsh.exe":        true,
+	"nettrace.dll":     true,
+	"nshdns.dll":       true,
+	"nshhttp.dll":      true,
+	"nshipsec.dll":     true,
+	"nshwfp.dll":       true,
+	"p2pnetsh.dll":     true,
+	"peerdistsh.dll":   true,
+	"rasmontr.dll":     true,
+	"rpcnsh.dll":       true,
+	"wcnnetsh.dll":     true,
+	"whhelper.dll":     true,
+	"wlancfg.dll":      true,
+	"wshelper.dll":     true,
+	"wwancfg.dll":      true,
+}
+
+// Stock Windows Print Monitor driver DLLs.
+var stockPrintMonitorDLLs = map[string]bool{
+	"localspl.dll": true,
+	"tcpmon.dll":   true,
+	"usbmon.dll":   true,
+	"wsdmon.dll":   true,
+	"apmon.dll":    true,
+	"appmon.dll":   true,
+	"fxst30.dll":   true,
+	"pjlmon.dll":   true,
+	"win32spl.dll": true,
+}
+
+// IsBaselinePersistenceValue reports whether valueData represents a stock/default
+// Windows configuration for one of the extended persistence locations rather
+// than a tampering or persistence lead. Events marked baseline still remain in
+// the timeline as forensic evidence, with persistence_lead="false".
+func IsBaselinePersistenceValue(kind Kind, valueName, valueData string) bool {
+	trimmed := strings.TrimSpace(valueData)
+	lower := strings.ToLower(trimmed)
+
+	switch kind {
+	case KindWDigest:
+		// WDigest UseLogonCredential == 0 disables cleartext credential caching
+		// (the Windows 8.1+ / Server 2012 R2+ secure default). Only non-zero
+		// values (e.g. 1) enable cleartext credential storage in LSASS.
+		if trimmed == "" || lower == `""` {
+			return true
+		}
+		if n, err := parseUintValue(trimmed); err == nil {
+			return n == 0
+		}
+		return false
+
+	case KindLSAPackage:
+		// Tokenize multi-string values (REG_MULTI_SZ joined with "; " or CSV
+		// space/comma/newline separated) and verify every entry is a stock
+		// Windows package.
+		tokens := splitLSAPackages(trimmed)
+		if len(tokens) == 0 {
+			return true
+		}
+		for _, tok := range tokens {
+			norm := strings.TrimSuffix(strings.ToLower(tok), ".dll")
+			if norm == "" || norm == `""` {
+				continue
+			}
+			if strings.ContainsAny(norm, `\/`) || !stockLSAPackages[norm] {
+				return false
+			}
+		}
+		return true
+
+	case KindAppCertDLLs:
+		// Windows ships with no AppCertDlls entries by default; any non-empty
+		// value is a strong persistence / DLL-injection lead.
+		return trimmed == ""
+
+	case KindNetshHelper:
+		if trimmed == "" {
+			return true
+		}
+		if strings.ContainsAny(lower, `\/`) {
+			return false
+		}
+		return stockNetshHelperDLLs[lower]
+
+	case KindPrintMonitor:
+		if trimmed == "" {
+			return true
+		}
+		if strings.ContainsAny(lower, `\/`) {
+			return false
+		}
+		return stockPrintMonitorDLLs[lower]
+
+	case KindActiveSetup:
+		if trimmed == "" {
+			return true
+		}
+		if procclass.HasSuspiciousPath(trimmed) {
+			return false
+		}
+		for _, bad := range []string{
+			"powershell", "pwsh", "mshta", "wscript", "cscript",
+			"cmd.exe", "cmd /c", "bitsadmin", "certutil", "curl ", "wget ",
+			"http://", "https://", "scrobj", "javascript:", "vbscript:",
+		} {
+			if strings.Contains(lower, bad) {
+				return false
+			}
+		}
+		return true
+	}
+
+	return false
+}
+
+func parseUintValue(s string) (uint64, error) {
+	s = strings.TrimSpace(strings.Trim(s, `"`))
+	if strings.HasPrefix(strings.ToLower(s), "0x") {
+		return strconv.ParseUint(s[2:], 16, 64)
+	}
+	return strconv.ParseUint(s, 10, 64)
+}
+
+func splitLSAPackages(s string) []string {
+	parts := strings.FieldsFunc(s, func(r rune) bool {
+		return r == ';' || r == ',' || r == '\n' || r == '\r' || r == '\t' || r == ' '
+	})
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.Trim(strings.TrimSpace(p), `"'`)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

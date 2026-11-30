@@ -198,6 +198,16 @@ type Record struct {
 	// AttributeTypes lists the attribute type codes present, for context.
 	AttributeTypes []uint32
 
+	// ADSNames lists named $DATA alternate data streams present on this
+	// record (excluding the unnamed primary stream), capped for safety.
+	ADSNames []string
+
+	// Mark-of-the-Web fields recovered when a resident Zone.Identifier
+	// alternate data stream is present inside the record.
+	ZoneID      string
+	HostURL     string
+	ReferrerURL string
+
 	// Warnings describe recoverable problems found while parsing THIS
 	// record. A record with warnings is still returned -- partial
 	// evidence, labelled as such, beats silently dropping it.
@@ -505,10 +515,35 @@ func ParseRecord(buf []byte, recordNumber uint64, lim Limits) (rec Record, ok bo
 			})
 
 		case attrData:
-			// Only the UNNAMED $DATA stream is the file's own size; a
-			// named stream is an alternate data stream and is reported
-			// separately rather than mistaken for the file.
+			// Named $DATA attributes are Alternate Data Streams (ADS).
+			// Never mistake an ADS size for the file's primary content size,
+			// but record the stream name and decode resident Zone.Identifier
+			// (Mark of the Web) metadata when present.
 			if nameLen != 0 {
+				nameOff := int(u16(buf, off+10))
+				nameBytes := nameLen * 2
+				if nameOff >= 0x18 && nameBytes > 0 && nameOff+nameBytes <= attrLen && off+nameOff+nameBytes <= usedSize {
+					streamName := decodeUTF16(buf[off+nameOff:off+nameOff+nameBytes], nameLen, lim.MaxNameChars)
+					if streamName != "" {
+						if len(rec.ADSNames) < 8 && !containsString(rec.ADSNames, streamName) {
+							rec.ADSNames = append(rec.ADSNames, streamName)
+						}
+						if strings.EqualFold(streamName, "Zone.Identifier") && !nonResident {
+							if content, cok := residentContent(buf, off, attrLen); cok && len(content) > 0 && len(content) <= 4096 {
+								zoneID, hostURL, refURL := parseZoneIdentifier(content)
+								if zoneID != "" {
+									rec.ZoneID = zoneID
+								}
+								if hostURL != "" {
+									rec.HostURL = hostURL
+								}
+								if refURL != "" {
+									rec.ReferrerURL = refURL
+								}
+							}
+						}
+					}
+				}
 				break
 			}
 			rec.HasData = true
@@ -556,6 +591,66 @@ func residentContent(buf []byte, attrOff, attrLen int) ([]byte, bool) {
 		return nil, false
 	}
 	return buf[start:end], true
+}
+
+func containsString(ss []string, target string) bool {
+	for _, s := range ss {
+		if strings.EqualFold(s, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseZoneIdentifier extracts ZoneId, HostUrl, and ReferrerUrl from a
+// resident Zone.Identifier alternate data stream (Mark of the Web INI).
+func parseZoneIdentifier(content []byte) (zoneID, hostURL, referrerURL string) {
+	s := strings.TrimPrefix(string(content), "\xef\xbb\xbf")
+	for _, rawLine := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(strings.TrimRight(rawLine, "\r\x00"))
+		if line == "" || strings.HasPrefix(line, "[") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.ToLower(strings.TrimSpace(k))
+		v = sanitizeMotWValue(v)
+		if v == "" {
+			continue
+		}
+		switch k {
+		case "zoneid":
+			if len(v) <= 16 {
+				zoneID = v
+			}
+		case "hosturl":
+			if len(v) > 1024 {
+				v = v[:1024]
+			}
+			hostURL = v
+		case "referrerurl":
+			if len(v) > 1024 {
+				v = v[:1024]
+			}
+			referrerURL = v
+		}
+	}
+	return zoneID, hostURL, referrerURL
+}
+
+func sanitizeMotWValue(s string) string {
+	s = strings.TrimSpace(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // DetectRecordSize reads the first record's declared allocation size.

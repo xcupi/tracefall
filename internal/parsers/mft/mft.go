@@ -176,10 +176,11 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 				return nil
 			}
 			timestomped := isTimestompedMFTRecord(r, name)
+			hasMotWURL := r.HostURL != ""
 			// Fast prefilter before walking parent directories: only reconstruct
-			// full paths for candidate filenames (or timestomped records) that can
-			// match a priority rule.
-			if !timestomped && !isPriorityMFTNameCandidate(name.Name) {
+			// full paths for candidate filenames (or timestomped / MotW records)
+			// that can match a priority rule.
+			if !timestomped && !hasMotWURL && !isPriorityMFTNameCandidate(name.Name) {
 				return nil
 			}
 			fullPath, complete := index.Path(name.ParentRef, name.Name)
@@ -187,7 +188,7 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 				if strings.Contains(strings.ToLower(strings.ReplaceAll(fullPath, "/", `\`)), `\windows\winsxs\`) {
 					return nil
 				}
-			} else if !isPriorityMFTFile(fullPath, name.Name) {
+			} else if !hasMotWURL && !isPriorityMFTFile(fullPath, name.Name) {
 				return nil
 			}
 			events, raw := p.eventsFor(r, name, fullPath, complete, source)
@@ -321,6 +322,18 @@ func (p Parser) eventsFor(r ntfs.Record, name ntfs.FileName, fullPath string, pa
 		sort.Strings(others)
 		base["other_file_names"] = strings.Join(others, "; ")
 	}
+	if len(r.ADSNames) > 0 {
+		base["ads_streams"] = strings.Join(r.ADSNames, ", ")
+	}
+	if r.ZoneID != "" {
+		base["motw_zone_id"] = r.ZoneID
+	}
+	if r.HostURL != "" {
+		base["motw_host_url"] = r.HostURL
+	}
+	if r.ReferrerURL != "" {
+		base["motw_referrer_url"] = r.ReferrerURL
+	}
 	if len(r.Warnings) > 0 {
 		base["parse_warnings"] = strings.Join(r.Warnings, "; ")
 	}
@@ -416,6 +429,10 @@ type mftRawRecord struct {
 	StandardInformation mftRawTimes      `json:"standard_information"`
 	FileNames           []mftRawFileName `json:"file_names"`
 	Size                mftRawSize       `json:"size"`
+	ADSStreams          []string         `json:"ads_streams,omitempty"`
+	MotWZoneID          string           `json:"motw_zone_id,omitempty"`
+	MotWHostURL         string           `json:"motw_host_url,omitempty"`
+	MotWReferrerURL     string           `json:"motw_referrer_url,omitempty"`
 	Warnings            []string         `json:"warnings,omitempty"`
 }
 
@@ -458,9 +475,13 @@ func buildRecordRaw(r ntfs.Record, name ntfs.FileName, fullPath string, pathComp
 			Changed:  fmtTime(r.SI.Changed),
 			Accessed: fmtTime(r.SI.Accessed),
 		},
-		FileNames: fns,
-		Size:      sz,
-		Warnings:  r.Warnings,
+		FileNames:       fns,
+		Size:            sz,
+		ADSStreams:      r.ADSNames,
+		MotWZoneID:      r.ZoneID,
+		MotWHostURL:     r.HostURL,
+		MotWReferrerURL: r.ReferrerURL,
+		Warnings:        r.Warnings,
 	}
 }
 

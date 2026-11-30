@@ -606,6 +606,26 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Records backend PHP runtime warnings, fatal errors, and WordPress wpdb SQL error queries (including injected queries and hex-encoded literals) with PHP error_log timestamps.",
 		note: "Multi-line entries such as wpdb SQL syntax errors are grouped into one record and printable 0x-hex SQL literals are decoded alongside the raw query.",
 	},
+	model.ArtifactUSBDevice: {
+		label: "Windows USB & Mounted Volumes (Registry)", family: FamilyRegistry, priority: PriorityHigh,
+		why:  "Records connected USB storage devices (USBSTOR/USB vendor, product, serial), volume mappings (MountedDevices), and per-user mounted volumes or network shares (MountPoints2).",
+		note: "Registry key LastWrite reflects the latest key update, not every individual plug/unplug event; corroborate with SetupAPI, ShellBags, and LNK files.",
+	},
+	model.ArtifactRDPClientMRU: {
+		label: "Windows Outbound RDP Client History (Registry)", family: FamilyRegistry, priority: PriorityHigh,
+		why:  "Records outbound Remote Desktop destinations (Terminal Server Client\\Default MRU0..9) and saved username hints (Servers\\<host>\\UsernameHint) for lateral movement tracking.",
+		note: "Key LastWrite dates the most recent entry in the MRU key rather than each individual historical connection.",
+	},
+	model.ArtifactWordWheelQuery: {
+		label: "Windows Explorer Search History (WordWheelQuery)", family: FamilyRegistry, priority: PriorityMedium,
+		why:  "Records user-typed Windows Explorer search terms in MRU order, exposing local file-hunting queries (e.g. passwords, credentials, VPN, backups).",
+		note: "Only the MRU0 entry corresponds directly to the WordWheelQuery key LastWrite timestamp.",
+	},
+	model.ArtifactFeatureUsage: {
+		label: "Windows 10/11 Explorer FeatureUsage (Registry)", family: FamilyExecution, priority: PriorityMedium,
+		why:  "Records GUI application launch and focus-switch counts (AppSwitched, AppLaunch, ShowJumpView) in NTUSER.DAT as corroborating evidence of interactive execution.",
+		note: "Provides cumulative interaction counts and key LastWrite rather than individual per-run timestamps.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",
