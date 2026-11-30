@@ -386,3 +386,124 @@ func TestShellBags_ProvenanceNamesTheNode(t *testing.T) {
 		t.Fatal("no event for the leaf folder")
 	}
 }
+
+// MRUListEx + NodeSlot + paired Bags\<NodeSlot> correlation and 0xC3 network
+// share decoding.
+//
+// Explorer bumps a BagMRU key's LastWrite whenever a child subkey is added
+// beneath it, whereas the paired Bags\<NodeSlot> and Bags\<NodeSlot>\Shell\<GUID>
+// keys preserve the folder's own first/last interaction times. Both must be
+// surfaced alongside MRU position and parent LastWrite.
+func TestShellBags_MRUListExNodeSlotAndNetworkShare0xC3(t *testing.T) {
+	tParent := time.Date(2025, 9, 3, 7, 34, 30, 0, time.UTC)
+	tFirst := time.Date(2025, 9, 3, 7, 31, 5, 0, time.UTC)
+	tLast := time.Date(2025, 9, 3, 7, 31, 44, 0, time.UTC)
+	tChildBumped := time.Date(2025, 9, 3, 7, 34, 32, 0, time.UTC)
+
+	// Node 0 ("Reports"): first interacted 07:31:05, later interacted 07:31:44
+	// in Bags\10\Shell\{7D49D726-...}; sits at MRU position 1.
+	node0 := regfgen.NewKey("0").WithLastWrite(tFirst).WithValues(
+		regfgen.DWordValue("NodeSlot", 10),
+	)
+	// Node 1 ("Archive.zip"): Bags\15 created and interacted at 07:34:30, but
+	// BagMRU\0\1 LastWrite was bumped to 07:34:32 when a child was opened;
+	// sits at MRU position 0 in parent MRUListEx [1, 0].
+	node1 := regfgen.NewKey("1").WithLastWrite(tChildBumped).WithValues(
+		regfgen.DWordValue("NodeSlot", 15),
+	)
+	// Node 2 (0xC3 network share "\\filesrv01\shared") with child "Plans".
+	node2Child := regfgen.NewKey("0").WithLastWrite(tParent)
+	node2 := regfgen.NewKey("2", node2Child).WithLastWrite(tParent).WithValues(
+		regfgen.BinaryValue("0", dirItem("Plans")),
+		regfgen.BinaryValue("MRUListEx", sbgen.MRUListEx(0)),
+	)
+
+	root0 := regfgen.NewKey("0", node0, node1, node2).WithLastWrite(tParent).WithValues(
+		regfgen.BinaryValue("0", dirItem("Reports")),
+		regfgen.BinaryValue("1", dirItem("Archive.zip")),
+		regfgen.BinaryValue("2", sbgen.List(sbgen.Network(0xC3, `\\filesrv01\shared`, "Microsoft Network"))),
+		regfgen.BinaryValue("MRUListEx", sbgen.MRUListEx(1, 0, 2)),
+	)
+	bagMRU := regfgen.NewKey("BagMRU", root0).WithLastWrite(tParent).WithValues(
+		regfgen.BinaryValue("0", sbgen.List(sbgen.Root(thisPC))),
+		regfgen.BinaryValue("MRUListEx", sbgen.MRUListEx(0)),
+	)
+
+	bag10 := regfgen.NewKey("10",
+		regfgen.NewKey("Shell",
+			regfgen.NewKey("{7D49D726-3C21-4F05-99AA-FDC2C9474656}").WithLastWrite(tLast),
+		).WithLastWrite(tLast),
+	).WithLastWrite(tFirst)
+	bag15 := regfgen.NewKey("15",
+		regfgen.NewKey("Shell",
+			regfgen.NewKey("{80213E82-BCFD-4C4F-8817-BB27601267A9}").WithLastWrite(tParent),
+		).WithLastWrite(tParent),
+	).WithLastWrite(tParent)
+	bags := regfgen.NewKey("Bags", bag10, bag15).WithLastWrite(tParent)
+
+	hive := regfgen.Build("UsrClass.dat", regfgen.NewKey("ROOT",
+		regfgen.NewKey("Local Settings", regfgen.NewKey("Software",
+			regfgen.NewKey("Microsoft", regfgen.NewKey("Windows",
+				regfgen.NewKey("Shell", bagMRU, bags)))))))
+	p := filepath.Join(t.TempDir(), "UsrClass.dat")
+	if err := os.WriteFile(p, hive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	events := shellBagEvents(t, p)
+	byName := map[string]model.Event{}
+	for _, e := range events {
+		byName[e.Extra["shell_item_name"]] = e
+	}
+
+	// Reports: first_interacted = 07:31:05, last_interacted = 07:31:44, MRU pos 1, slot 10.
+	rep, ok := byName["Reports"]
+	if !ok {
+		t.Fatalf("missing Reports event; paths=%q", pathsOf(events))
+	}
+	if rep.Extra["mru_position"] != "1" {
+		t.Errorf("Reports mru_position = %q, want 1", rep.Extra["mru_position"])
+	}
+	if rep.Extra["node_slot"] != "10" {
+		t.Errorf("Reports node_slot = %q, want 10", rep.Extra["node_slot"])
+	}
+	if rep.Extra["first_interacted"] != "2025-09-03T07:31:05Z" {
+		t.Errorf("Reports first_interacted = %q, want 2025-09-03T07:31:05Z", rep.Extra["first_interacted"])
+	}
+	if rep.Extra["last_interacted"] != "2025-09-03T07:31:44Z" {
+		t.Errorf("Reports last_interacted = %q, want 2025-09-03T07:31:44Z", rep.Extra["last_interacted"])
+	}
+	if !strings.HasSuffix(rep.Extra["bags_registry_key"], `\Bags\10`) {
+		t.Errorf("Reports bags_registry_key = %q", rep.Extra["bags_registry_key"])
+	}
+
+	// Archive.zip: BagMRU LW bumped to 07:34:32, but Bags\15 + parent MRU0 retain 07:34:30.
+	arc, ok := byName["Archive.zip"]
+	if !ok {
+		t.Fatalf("missing Archive.zip event")
+	}
+	if arc.Extra["mru_position"] != "0" {
+		t.Errorf("Archive.zip mru_position = %q, want 0", arc.Extra["mru_position"])
+	}
+	if arc.Extra["parent_last_write"] != "2025-09-03T07:34:30Z" {
+		t.Errorf("Archive.zip parent_last_write = %q, want 2025-09-03T07:34:30Z", arc.Extra["parent_last_write"])
+	}
+	if arc.Extra["registry_last_write"] != "2025-09-03T07:34:32Z" {
+		t.Errorf("Archive.zip registry_last_write = %q, want 2025-09-03T07:34:32Z", arc.Extra["registry_last_write"])
+	}
+	if arc.Extra["first_interacted"] != "2025-09-03T07:34:30Z" || arc.Extra["last_interacted"] != "2025-09-03T07:34:30Z" {
+		t.Errorf("Archive.zip Bags interaction = %q / %q, want 07:34:30Z", arc.Extra["first_interacted"], arc.Extra["last_interacted"])
+	}
+
+	// 0xC3 network share decoded cleanly and child path has no "(undecoded)".
+	netEv, ok := byName[`\\filesrv01\shared`]
+	if !ok {
+		t.Fatalf("missing 0xC3 network share event; paths=%q", pathsOf(events))
+	}
+	if netEv.Extra["shell_item_kind"] != string(shellbag.KindNetwork) {
+		t.Errorf("network kind = %q, want network", netEv.Extra["shell_item_kind"])
+	}
+	if !hasPath(events, `This PC / My Computer\filesrv01\shared\Plans`) {
+		t.Errorf("network child path not reconstructed cleanly; paths=%q", pathsOf(events))
+	}
+}

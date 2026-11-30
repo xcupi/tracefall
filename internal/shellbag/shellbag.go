@@ -360,7 +360,7 @@ func DecodeItem(data []byte, offset int, lim Limits) (Item, int, error) {
 		decodeVolume(&it, body, lim)
 	case it.TypeByte&0xF0 == typeFileEntry:
 		decodeFileEntry(&it, body, lim)
-	case it.TypeByte&0xF0 == typeNetwork:
+	case it.TypeByte&0x70 == typeNetwork:
 		decodeNetwork(&it, body, lim)
 	case it.TypeByte&0xF0 == typeURI:
 		it.Kind = KindURI
@@ -428,14 +428,23 @@ func decodeVolume(it *Item, body []byte, lim Limits) {
 	it.Name = name
 }
 
-// decodeNetwork reads a network-location item.
+// decodeNetwork reads a network-location item (class type 0x40 under the
+// 0x70 mask, covering 0x41/0x42/0x46/0x47/0x4C as well as 0xC3 network
+// shares per the libfwsi Windows Shell Item specification).
+//
+// Layout:
+//
+//	0..1  size (uint16 LE)
+//	2     class type indicator (type & 0x70 == 0x40)
+//	3     sub-type / unknown byte
+//	4     flags (0x80 = location present, 0x40 = description present)
+//	5..   NUL-terminated ASCII location string (e.g. \\server\share)
 func decodeNetwork(it *Item, body []byte, lim Limits) {
 	it.Kind = KindNetwork
 	if len(body) < 6 {
 		it.Warnings = append(it.Warnings, "network item is too short")
 		return
 	}
-	// 2 size + 1 type + 1 flags + 2 unknown, then a NUL-terminated name.
 	it.Name = firstASCIIString(body[5:], lim.MaxNameBytes)
 }
 
@@ -1065,6 +1074,15 @@ func JoinPath(segments []string) string {
 		s = strings.TrimSpace(s)
 		if s == "" {
 			s = UndecodedSegment
+		} else if len(kept) > 0 {
+			// A network-share item beneath a namespace root carries its own
+			// leading "\\" (e.g. "\\server\share"); stripping the leading
+			// separator when joining avoids triple backslashes while keeping
+			// a root-level UNC path intact.
+			s = strings.TrimLeft(s, `\`)
+			if s == "" {
+				s = UndecodedSegment
+			}
 		}
 		kept = append(kept, s)
 	}

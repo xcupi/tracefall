@@ -42,6 +42,28 @@ func Volume(name string) []byte {
 	return withSize(body)
 }
 
+// Network builds a network-location shell item (class type 0x40 under mask
+// 0x70, e.g. 0xC3 for a UNC share such as "\\filesrv\share").
+func Network(typeByte byte, location, description string) []byte {
+	flags := byte(0x80)
+	if description != "" {
+		flags |= 0x40
+	}
+	body := make([]byte, 0, 8+len(location)+len(description))
+	body = append(body, 0, 0) // size, filled at the end
+	body = append(body, typeByte)
+	body = append(body, 0x01) // sub-type / UNC marker
+	body = append(body, flags)
+	body = append(body, []byte(location)...)
+	body = append(body, 0)
+	if description != "" {
+		body = append(body, []byte(description)...)
+		body = append(body, 0)
+	}
+	body = append(body, 0, 0)
+	return withSize(body)
+}
+
 // FileEntry describes a synthetic file or directory shell item.
 type FileEntry struct {
 	// ShortName is the primary ASCII name (classically an 8.3 name).

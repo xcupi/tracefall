@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -230,7 +231,88 @@ func userAssistEvent(e userassist.Entry, k regf.Key, countPath string, hiveType 
 // bagNode is one level of the BagMRU tree while it is being walked.
 type bagNode struct {
 	keyPath  string
+	bagsRoot string
 	segments []string
+}
+
+// bagMeta carries the per-node ShellBags registry bookkeeping that sits
+// alongside the shell item itself: the parent key's MRUListEx order and
+// LastWrite time, plus the child key's NodeSlot pointer into the sibling
+// Bags\<NodeSlot> view-settings tree (whose key LastWrite times distinguish
+// first and last folder interaction even after a child node is opened).
+type bagMeta struct {
+	parentLastWrite time.Time
+	mruPosition     string
+	hasNodeSlot     bool
+	nodeSlot        uint32
+	bagsKeyPath     string
+	firstInteracted time.Time
+	lastInteracted  time.Time
+}
+
+// siblingBagsRoot derives the paired Bags key root for a BagMRU root
+// (e.g. "...\Shell\BagMRU" -> "...\Shell\Bags").
+func siblingBagsRoot(bagMRURoot string) string {
+	const suffix = `\bagmru`
+	if len(bagMRURoot) > len(suffix) && strings.EqualFold(bagMRURoot[len(bagMRURoot)-len(suffix):], suffix) {
+		return bagMRURoot[:len(bagMRURoot)-len(suffix)] + `\Bags`
+	}
+	return ""
+}
+
+// bagNodeSlot extracts the DWORD NodeSlot value from a BagMRU key, if set.
+func bagNodeSlot(k regf.Key) (uint32, bool) {
+	for _, v := range k.Values {
+		if strings.EqualFold(v.Name, "NodeSlot") && len(v.Data) >= 4 {
+			return binary.LittleEndian.Uint32(v.Data[:4]), true
+		}
+	}
+	return 0, false
+}
+
+// maxBagShellGUIDs bounds FolderType GUID subkeys checked under
+// Bags\<NodeSlot>\Shell so a hostile hive cannot force unbounded reads.
+const maxBagShellGUIDs = 64
+
+// resolveBagView correlates a BagMRU key's NodeSlot to its sibling
+// Bags\<NodeSlot> and Bags\<NodeSlot>\Shell\<FolderTypeGUID> keys.
+//
+// Explorer creates Bags\<NodeSlot> when a folder's view settings are first
+// recorded (firstInteracted) and updates Bags\<NodeSlot>\Shell\<GUID> when
+// the user later interacts with or leaves that folder view (lastInteracted),
+// without bumping Bags\<NodeSlot> itself. Reading both keys preserves the
+// folder's own interaction times even when navigating into a child folder
+// later updates the BagMRU key's LastWrite.
+func resolveBagView(h *regf.Hive, bagsRoot string, slot uint32) (bagsPath string, firstInteracted, lastInteracted time.Time) {
+	if bagsRoot == "" {
+		return "", time.Time{}, time.Time{}
+	}
+	bagsPath = fmt.Sprintf(`%s\%d`, bagsRoot, slot)
+	bk, err := h.OpenKey(bagsPath)
+	if err != nil {
+		return "", time.Time{}, time.Time{}
+	}
+	firstInteracted = bk.LastWrite
+	lastInteracted = bk.LastWrite
+
+	shellPath := bagsPath + `\Shell`
+	if sk, err := h.OpenKey(shellPath); err == nil {
+		if !sk.LastWrite.IsZero() && (lastInteracted.IsZero() || sk.LastWrite.After(lastInteracted)) {
+			lastInteracted = sk.LastWrite
+		}
+		if kids, err := h.ChildKeys(shellPath); err == nil {
+			limit := len(kids)
+			if limit > maxBagShellGUIDs {
+				limit = maxBagShellGUIDs
+			}
+			for _, gk := range kids[:limit] {
+				if !gk.LastWrite.IsZero() && (lastInteracted.IsZero() || gk.LastWrite.After(lastInteracted)) {
+					lastInteracted = gk.LastWrite
+				}
+			}
+		}
+	}
+	return bagsPath, firstInteracted, lastInteracted
 }
 
 // shellBagEvents reconstructs the BagMRU tree into navigation events.
@@ -252,7 +334,7 @@ func (p Parser) shellBagEvents(h *regf.Hive, hiveType HiveType, host, user strin
 		if _, err := h.OpenKey(root); err != nil {
 			continue // this hive does not carry this tree; not an error
 		}
-		queue := []bagNode{{keyPath: root}}
+		queue := []bagNode{{keyPath: root, bagsRoot: siblingBagsRoot(root)}}
 		depth := 0
 
 		for len(queue) > 0 && depth < lim.MaxDepth {
@@ -328,6 +410,10 @@ func (p Parser) bagLevel(h *regf.Hive, node bagNode, hiveType HiveType, host, us
 		indices = indices[:lim.MaxItemsPerKey]
 	}
 
+	// Parent MRUListEx records the most-recently-used order of child nodes
+	// (position 0 is the most recently accessed child under this key).
+	order := mruOrder(k.Values)
+
 	for _, idx := range indices {
 		item := itemsByIndex[idx]
 		seg := shellbag.PathSegment(item)
@@ -336,18 +422,29 @@ func (p Parser) bagLevel(h *regf.Hive, node bagNode, hiveType HiveType, host, us
 		childPath := node.keyPath + `\` + idx
 		childKey, cerr := h.OpenKey(childPath)
 		lastWrite := k.LastWrite
-		if cerr == nil && !childKey.LastWrite.IsZero() {
-			// The child key is the node that represents THIS folder, so
-			// its write time is the one that describes it.
-			lastWrite = childKey.LastWrite
+		meta := bagMeta{
+			parentLastWrite: k.LastWrite,
+			mruPosition:     mruPosition(order, idx),
+		}
+		if cerr == nil {
+			if !childKey.LastWrite.IsZero() {
+				// The child key is the node that represents THIS folder, so
+				// its write time is the one that describes it.
+				lastWrite = childKey.LastWrite
+			}
+			if slot, ok := bagNodeSlot(childKey); ok {
+				meta.hasNodeSlot = true
+				meta.nodeSlot = slot
+				meta.bagsKeyPath, meta.firstInteracted, meta.lastInteracted = resolveBagView(h, node.bagsRoot, slot)
+			}
 		}
 
-		ev, raw := shellBagEvent(item, segments, childPath, lastWrite, hiveType, host, user, basis)
+		ev, raw := shellBagEventWithMeta(item, segments, childPath, lastWrite, meta, hiveType, host, user, basis)
 		*events = append(*events, ev)
 		*raws = append(*raws, raw)
 
 		if cerr == nil {
-			children = append(children, bagNode{keyPath: childPath, segments: segments})
+			children = append(children, bagNode{keyPath: childPath, bagsRoot: node.bagsRoot, segments: segments})
 		}
 	}
 	return children
@@ -363,6 +460,11 @@ func (p Parser) bagLevel(h *regf.Hive, node bagNode, hiveType HiveType, host, us
 // instant they can honestly become. See internal/shellbag.
 func shellBagEvent(item shellbag.Item, segments []string, keyPath string,
 	lastWrite time.Time, hiveType HiveType, host, user string, basis *parsers.TimeBasis) (model.Event, model.RawEvidence) {
+	return shellBagEventWithMeta(item, segments, keyPath, lastWrite, bagMeta{}, hiveType, host, user, basis)
+}
+
+func shellBagEventWithMeta(item shellbag.Item, segments []string, keyPath string,
+	lastWrite time.Time, meta bagMeta, hiveType HiveType, host, user string, basis *parsers.TimeBasis) (model.Event, model.RawEvidence) {
 
 	rooted := rootedPath(hiveType, keyPath)
 	path := shellbag.JoinPath(segments)
@@ -464,6 +566,27 @@ func shellBagEvent(item shellbag.Item, segments []string, keyPath string,
 			"two-second resolution, recorded in the machine's local time, with no timezone stored. They are " +
 			"wall-clock readings, not instants, and are not used as this event's timestamp."
 	}
+	if meta.mruPosition != "" {
+		extra["mru_position"] = meta.mruPosition
+	}
+	if !meta.parentLastWrite.IsZero() {
+		extra["parent_last_write"] = meta.parentLastWrite.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	if meta.hasNodeSlot {
+		extra["node_slot"] = strconv.FormatUint(uint64(meta.nodeSlot), 10)
+	}
+	if meta.bagsKeyPath != "" {
+		extra["bags_registry_key"] = rootedPath(hiveType, meta.bagsKeyPath)
+	}
+	if !meta.firstInteracted.IsZero() {
+		extra["first_interacted"] = meta.firstInteracted.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	if !meta.lastInteracted.IsZero() {
+		extra["last_interacted"] = meta.lastInteracted.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	if !meta.firstInteracted.IsZero() || !meta.lastInteracted.IsZero() {
+		extra["interaction_timestamp_source"] = `paired Bags\<NodeSlot> (first_interacted) and Bags\<NodeSlot>\Shell\<GUID> (last_interacted) registry key last-write FILETIMEs`
+	}
 	addLocalReadingsUTC(extra, item, basis)
 	if len(item.Warnings) > 0 {
 		extra["warnings"] = strings.Join(item.Warnings, "; ")
@@ -487,10 +610,12 @@ func shellBagEvent(item shellbag.Item, segments []string, keyPath string,
 		Extra:           extra,
 	}
 
-	rawJSON, _ := json.Marshal(map[string]any{
+	rawMap := map[string]any{
 		"hive_type":           string(hiveType),
 		"key_path":            rooted,
 		"key_last_write":      lastWrite.UTC(),
+		"parent_last_write":   timeOrNil(meta.parentLastWrite),
+		"mru_position":        meta.mruPosition,
 		"reconstructed_path":  path,
 		"path_segments":       segments,
 		"parent_path":         shellbag.JoinPath(segments[:max(0, len(segments)-1)]),
@@ -507,12 +632,21 @@ func shellBagEvent(item shellbag.Item, segments []string, keyPath string,
 		"modified_local":      item.Modified.String(),
 		"created_local":       item.Created.String(),
 		"accessed_local":      item.Accessed.String(),
+		"first_interacted":    timeOrNil(meta.firstInteracted),
+		"last_interacted":     timeOrNil(meta.lastInteracted),
 		"mft_record_number":   item.MFTEntry,
 		"mft_sequence_number": item.MFTSequence,
 		"shell_item_offset":   item.Offset,
 		"shell_item_bytes":    item.Size,
 		"warnings":            item.Warnings,
-	})
+	}
+	if meta.hasNodeSlot {
+		rawMap["node_slot"] = meta.nodeSlot
+	}
+	if meta.bagsKeyPath != "" {
+		rawMap["bags_registry_key"] = rootedPath(hiveType, meta.bagsKeyPath)
+	}
+	rawJSON, _ := json.Marshal(rawMap)
 	return ev, model.RawEvidence{SourceReference: ev.SourceReference, Raw: string(rawJSON)}
 }
 

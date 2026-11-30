@@ -454,6 +454,53 @@ func TestJoinPath_MarksUndecodedLevelsRatherThanDroppingThem(t *testing.T) {
 	}
 }
 
+func TestDecodeItem_NetworkShare0xC3AndVariants(t *testing.T) {
+	cases := []struct {
+		name     string
+		typeByte byte
+		loc      string
+		desc     string
+	}{
+		{"unc_share_0xc3", 0xC3, `\\filesrv01\shared`, "Microsoft Network"},
+		{"server_0x42", 0x42, `\\filesrv01`, ""},
+		{"domain_0x41", 0x41, "CORP", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			it, size, err := shellbag.DecodeItem(sbgen.Network(tc.typeByte, tc.loc, tc.desc), 0, shellbag.Limits{})
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if size == 0 {
+				t.Fatal("consumed 0 bytes")
+			}
+			if it.Kind != shellbag.KindNetwork {
+				t.Errorf("kind = %q, want %q", it.Kind, shellbag.KindNetwork)
+			}
+			if it.TypeByte != tc.typeByte {
+				t.Errorf("typeByte = 0x%02X, want 0x%02X", it.TypeByte, tc.typeByte)
+			}
+			if it.Name != tc.loc {
+				t.Errorf("name = %q, want %q", it.Name, tc.loc)
+			}
+			if len(it.Warnings) != 0 {
+				t.Errorf("unexpected warnings: %v", it.Warnings)
+			}
+		})
+	}
+
+	// Joining a UNC network share beneath a namespace root avoids triple
+	// backslashes, while a root-level UNC path retains its leading "\\".
+	if got, want := shellbag.JoinPath([]string{"Network Places", `\\filesrv01\shared`, "Q4"}),
+		`Network Places\filesrv01\shared\Q4`; got != want {
+		t.Errorf("nested UNC join = %q, want %q", got, want)
+	}
+	if got, want := shellbag.JoinPath([]string{`\\filesrv01\shared`, "Q4"}),
+		`\\filesrv01\shared\Q4`; got != want {
+		t.Errorf("root UNC join = %q, want %q", got, want)
+	}
+}
+
 func contains(list []string, want string) bool {
 	for _, v := range list {
 		if v == want {
