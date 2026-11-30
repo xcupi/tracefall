@@ -1570,6 +1570,11 @@ const (
 	// to, and how that is known, is stated in the description. See
 	// internal/correlate/host_relation.go.
 	CorrelationHostRelation = "host_relation"
+	// CorrelationNetworkToEndpoint ties network telemetry (PCAP, Zeek,
+	// Suricata, Squid, NetFlow, Perimeter Firewalls) to endpoint process,
+	// DNS, or authentication events using explicit IP, DHCP lease, or
+	// host-identity attribution. See internal/correlate/network_endpoint.go.
+	CorrelationNetworkToEndpoint = "network_to_endpoint"
 )
 
 // Correlation is a deterministic relationship between two or more events,

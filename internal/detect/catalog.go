@@ -914,6 +914,14 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "DoH and DoT encrypt DNS queries and can bypass internal DNS monitoring and sinkholes; verify whether the resolver is authorized for the host.",
 		Techniques: []string{"T1071.004", "T1572"},
 	},
+	"network-wireless-deauth-or-rogue-ap": {
+		Title:        "IEEE 802.11 Deauthentication flood, Evil-Twin AP conflict, or WPA handshake capture",
+		Detects:      "IEEE 802.11 PCAP captures exhibiting >=15 Deauthentication/Disassociation frames, SSIDs advertised with conflicting Open and WPA/RSN security across BSSIDs (Evil-Twin), or multi-message WPA 4-way EAPOL handshakes.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Deauthentication flood (>=15 frames), Evil-Twin Open/WPA SSID conflict, or WPA EAPOL handshake coinciding with a deauth flood on the same BSSID (severity and confidence to high)"},
+		Basis:      "Deauthentication floods, rogue open AP clones, and forced WPA 4-way handshake captures are primary wireless Adversary-in-the-Middle and offline credential harvesting indicators.",
+		Techniques: []string{"T1498", "T1557", "T1110.002"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

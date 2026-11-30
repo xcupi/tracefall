@@ -70,6 +70,9 @@ var typedInputTypes = []string{
 	model.EventRegistryPersistence,
 	model.EventServiceInstall,
 	model.EventNetworkConnection,
+	model.EventTLSHandshake,
+	model.EventNetworkAlert,
+	model.EventSMBShareAccess,
 	// Read by the clock-offset model and the machine-identity table: clock
 	// readings from a capture, and the registry events that name a machine
 	// (its hostname, addresses and operating system).
@@ -161,6 +164,7 @@ func RunFrom(caseID string, src model.EventSource) ([]model.Correlation, error) 
 	reg := hostid.Build(typed)
 	out = append(out, BuildClockSkew(caseID, typed, reg)...)
 	out = append(out, BuildHostRelations(caseID, typed, reg)...)
+	out = append(out, BuildNetworkToEndpoint(caseID, typed, reg)...)
 
 	// Web objects seen in a capture, and the host events that later name the
 	// same file. Both loads are narrow: only capture requests, and only host
