@@ -68,6 +68,9 @@ func (a *analyzer) tcp(t time.Time, d Decoded) {
 		if !toServer && !f.tlsSrvDone && len(d.Payload) > 0 {
 			a.feedTLSServer(f, d.Payload)
 		}
+		if !a.keyLog.Empty() && len(d.Payload) > 0 {
+			a.feedTLSDecrypt(f, toServer, d.Payload)
+		}
 	} else if !f.isHTTP && !f.rdp && len(d.Payload) > 0 {
 		a.inspectSSH(f, toServer, d.Payload)
 		if !f.isSSH {
@@ -167,12 +170,15 @@ func (a *analyzer) classify(f *flow, toServer bool, t time.Time, p []byte) {
 			f.conv.RDPProtocols = protos
 		} else if ch, ok := parseClientHello(p); ok {
 			f.isTLS = true
+			f.tlsHasClientHello = true
+			f.tlsClientRand = ch.ClientRandom
 			f.tlsRec = &TLSRecord{
 				Time:       t,
 				Client:     f.client.ip,
 				Server:     f.server.ip,
 				ClientPort: f.client.port,
 				ServerPort: f.server.port,
+				Transport:  "tcp",
 				Version:    tlsVersionName(ch.MaxVersion),
 				ServerName: ch.SNI,
 				ALPN:       ch.ALPN,

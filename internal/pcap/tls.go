@@ -21,21 +21,23 @@ const (
 )
 
 // TLSRecord holds ClientHello, ServerHello, and leaf X.509 certificate metadata
-// observed on a single TCP connection.
+// observed on a single TCP or QUIC/UDP connection.
 type TLSRecord struct {
 	Time       time.Time
 	Client     netip.Addr
 	Server     netip.Addr
 	ClientPort uint16
 	ServerPort uint16
+	Transport  string // "tcp" or "quic"
 
-	Version      string // negotiated or offered TLS version (e.g. "TLS 1.3", "TLS 1.2")
+	Version      string // negotiated or offered TLS/QUIC version (e.g. "TLS 1.3", "QUIC v1")
 	ServerName   string // ClientHello SNI
-	ALPN         string // first ClientHello ALPN protocol (e.g. "h2", "http/1.1")
+	ALPN         string // first ClientHello ALPN protocol (e.g. "h2", "h3", "http/1.1")
 	JA3          string // MD5 hex of ClientHello JA3 string
 	JA4          string // FoxIO JA4 fingerprint (BSD-3 specification)
 	JA3S         string // MD5 hex of ServerHello JA3S string
 	ChosenCipher string // hex cipher suite selected by ServerHello (e.g. "0x1301")
+	Decrypted    bool   // true when SSLKEYLOGFILE/DSB keys decrypted application data
 
 	CertSubject    string
 	CertIssuer     string
@@ -51,6 +53,7 @@ type clientHelloInfo struct {
 	RecordVersion uint16
 	ClientVersion uint16
 	MaxVersion    uint16
+	ClientRandom  [32]byte
 	SNI           string
 	ALPN          string
 	Ciphers       []uint16
@@ -65,6 +68,7 @@ type clientHelloInfo struct {
 type serverHelloInfo struct {
 	ServerVersion uint16
 	NegotiatedVer uint16
+	ServerRandom  [32]byte
 	ChosenCipher  uint16
 	Extensions    []uint16
 	JA3S          string
@@ -125,8 +129,19 @@ func parseClientHello(p []byte) (clientHelloInfo, bool) {
 	if hsEnd > len(p) {
 		hsEnd = len(p)
 	}
-	hs := p[5:hsEnd]
-	if len(hs) < 38 {
+	info, ok := parseClientHelloHandshake(p[5:hsEnd], 't')
+	if !ok {
+		return clientHelloInfo{}, false
+	}
+	info.RecordVersion = binary.BigEndian.Uint16(p[1:3])
+	return info, true
+}
+
+// parseClientHelloHandshake parses a TLS Handshake ClientHello message starting
+// at the 4-byte handshake header (type 0x01 + 3-byte length). Used by both TCP
+// TLS (transportPrefix 't') and QUIC Initial CRYPTO frames (transportPrefix 'q').
+func parseClientHelloHandshake(hs []byte, transportPrefix byte) (clientHelloInfo, bool) {
+	if len(hs) < 38 || hs[0] != 0x01 {
 		return clientHelloInfo{}, false
 	}
 	hsLen := int(hs[1])<<16 | int(hs[2])<<8 | int(hs[3])
@@ -143,9 +158,9 @@ func parseClientHello(p []byte) (clientHelloInfo, bool) {
 	}
 
 	info := clientHelloInfo{
-		RecordVersion: binary.BigEndian.Uint16(p[1:3]),
 		ClientVersion: binary.BigEndian.Uint16(body[0:2]),
 	}
+	copy(info.ClientRandom[:], body[2:34])
 	info.MaxVersion = info.ClientVersion
 
 	b := body[34:] // skip version (2) + random (32)
@@ -262,7 +277,7 @@ func parseClientHello(p []byte) (clientHelloInfo, bool) {
 	}
 
 	info.JA3 = computeJA3(info)
-	info.JA4 = computeJA4(info)
+	info.JA4 = computeJA4(info, transportPrefix)
 	return info, true
 }
 
@@ -298,7 +313,10 @@ func computeJA3(info clientHelloInfo) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func computeJA4(info clientHelloInfo) string {
+func computeJA4(info clientHelloInfo, transportPrefix byte) string {
+	if transportPrefix == 0 {
+		transportPrefix = 't'
+	}
 	sniFlag := "i"
 	if info.SNI != "" {
 		sniFlag = "d"
@@ -321,7 +339,7 @@ func computeJA4(info clientHelloInfo) string {
 			alpnCode = fmt.Sprintf("%x%x", first>>4, last&0x0f)
 		}
 	}
-	aPart := fmt.Sprintf("t%s%s%02d%02d%s", ja4VersionCode(info.MaxVersion), sniFlag, cCount, eCount, alpnCode)
+	aPart := fmt.Sprintf("%c%s%s%02d%02d%s", transportPrefix, ja4VersionCode(info.MaxVersion), sniFlag, cCount, eCount, alpnCode)
 
 	bPart := "000000000000"
 	if len(info.Ciphers) > 0 {
@@ -376,6 +394,7 @@ func parseServerHello(body []byte) (serverHelloInfo, bool) {
 	info := serverHelloInfo{
 		ServerVersion: binary.BigEndian.Uint16(body[0:2]),
 	}
+	copy(info.ServerRandom[:], body[2:34])
 	info.NegotiatedVer = info.ServerVersion
 
 	b := body[34:] // version (2) + random (32)
@@ -483,6 +502,10 @@ func (a *analyzer) feedTLSServer(f *flow, payload []byte) {
 				if sh, ok := parseServerHello(body); ok {
 					f.tlsRec.JA3S = sh.JA3S
 					f.tlsRec.ChosenCipher = fmt.Sprintf("0x%04x", sh.ChosenCipher)
+					f.tlsServerRand = sh.ServerRandom
+					f.tlsChosenCipher = sh.ChosenCipher
+					f.tlsNegVer = sh.NegotiatedVer
+					f.tlsHasServerHello = true
 					if vn := tlsVersionName(sh.NegotiatedVer); vn != "" {
 						f.tlsRec.Version = vn
 					}
