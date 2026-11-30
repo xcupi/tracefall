@@ -363,6 +363,12 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.RegistryPath, e.Extra["search_term"], e.Extra["mru_position"])
 	case ArtifactFeatureUsage:
 		parts = append(parts, e.RegistryPath, e.Extra["feature_usage_kind"], e.Extra["app_identifier"], e.Extra["run_count"])
+	case ArtifactWindowsWER:
+		parts = append(parts, e.ProcessPath, e.Extra["wer_event_type"], e.Extra["faulting_module"], e.Extra["exception_code"], e.Extra["report_identifier"])
+	case ArtifactWindowsSetupAPI:
+		parts = append(parts, e.SourceReference, e.Extra["device_instance_id"], e.Extra["usb_serial"], e.Extra["local_time_recorded"])
+	case ArtifactHostsFile:
+		parts = append(parts, e.NetworkDest, e.Extra["hostname"], e.Extra["aliases"], e.Extra["hosts_file"])
 	}
 	if e.EventType == EventSMBShareAccess {
 		parts = append(parts, e.NetworkSource, e.Extra["share_name"], e.Extra["relative_target_name"], e.Extra["access_mask"])

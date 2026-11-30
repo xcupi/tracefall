@@ -717,6 +717,20 @@ const (
 	// ArtifactFeatureUsage covers Windows 10/11 Explorer FeatureUsage execution
 	// counters (AppSwitched, AppLaunch, ShowJumpView) in NTUSER.DAT.
 	ArtifactFeatureUsage = "windows_feature_usage"
+
+	// ArtifactWindowsWER covers Windows Error Reporting (Report.wer) crash and
+	// hang reports under ProgramData\Microsoft\Windows\WER\ReportArchive or
+	// ReportQueue (and per-user AppData\Local\Microsoft\Windows\WER).
+	ArtifactWindowsWER = "windows_wer"
+
+	// ArtifactWindowsSetupAPI covers Windows SetupAPI device installation logs
+	// (C:\Windows\INF\setupapi.dev.log) recording USB/PnP device first-install
+	// timestamps and hardware instance IDs / serial numbers.
+	ArtifactWindowsSetupAPI = "windows_setupapi"
+
+	// ArtifactHostsFile covers static hostname-to-IP mapping files
+	// (C:\Windows\System32\drivers\etc\hosts and /etc/hosts).
+	ArtifactHostsFile = "hosts_file"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1237,6 +1251,15 @@ const (
 	// EventAppFeatureUsage is a Windows 10/11 Explorer FeatureUsage execution
 	// or interaction counter (AppSwitched, AppLaunch, ShowJumpView).
 	EventAppFeatureUsage = "app_feature_usage"
+
+	// EventApplicationCrash is a Windows Error Reporting (Report.wer) crash or
+	// fault report recording the crashing binary path, faulting module,
+	// exception code, loaded modules, and UTC EventTime.
+	EventApplicationCrash = "application_crash"
+
+	// EventHostsEntry is a static hostname-to-IP override recorded in a
+	// system hosts file (drivers\etc\hosts or /etc/hosts).
+	EventHostsEntry = "hosts_entry"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

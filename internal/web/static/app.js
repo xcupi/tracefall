@@ -953,6 +953,9 @@ const ARTIFACT_TYPE_LABELS = {
   windows_rdp_client_mru: "Windows Outbound RDP Client History (Registry)",
   windows_wordwheel_query: "Windows Explorer Search History (WordWheelQuery)",
   windows_feature_usage: "Windows 10/11 Explorer FeatureUsage (Registry)",
+  windows_wer: "Windows Error Reporting (Report.wer)",
+  windows_setupapi: "Windows SetupAPI Device Install Log (setupapi.dev.log)",
+  hosts_file: "System Hosts File (hosts)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1276,6 +1279,8 @@ const EVENT_CATEGORIES = {
   rdp_client_history: "network",
   user_search_query: "user_activity",
   app_feature_usage: "execution",
+  application_crash: "execution",
+  hosts_entry: "network",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
