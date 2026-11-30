@@ -377,6 +377,16 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.SourceReference, e.Extra["gpo_guid"], e.Extra["gpo_file_kind"], e.Extra["policy_key"], e.Extra["policy_value"], e.Extra["policy_data"])
 	case ArtifactWindowsNTDSDit:
 		parts = append(parts, e.SourceReference, e.Extra["sam_account_name"], e.Extra["object_sid"], e.Extra["dnt"])
+	case ArtifactWindowsThumbcache:
+		parts = append(parts, e.SourceReference, e.Extra["thumbcache_id"], e.Extra["data_sha256"], e.Extra["identifier"])
+	case ArtifactWindowsRDPBitmapCache:
+		parts = append(parts, e.SourceReference, e.Extra["cache_sha256"], e.Extra["tile_count"])
+	case ArtifactWindowsETL:
+		parts = append(parts, e.SourceReference, e.Extra["provider_guid"], e.Extra["etw_event_id"], e.Extra["thread_id"])
+	case ArtifactRMMLog:
+		parts = append(parts, e.SourceReference, e.Extra["rmm_tool"], e.Extra["remote_id"], e.NetworkSource, e.Extra["rmm_action"])
+	case ArtifactWindowsAppCompatSDB:
+		parts = append(parts, e.SourceReference, e.Extra["sdb_database_id"], e.Extra["target_exe"], e.Extra["shim_name"], e.Extra["shim_dll"])
 	}
 	if e.EventType == EventSMBShareAccess {
 		parts = append(parts, e.NetworkSource, e.Extra["share_name"], e.Extra["relative_target_name"], e.Extra["access_mask"])

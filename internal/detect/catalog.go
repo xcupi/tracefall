@@ -811,6 +811,21 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Auditing NTDS.dit datatable posture directly exposes stealthy Active Directory persistence and Kerberos abuse conditions without accessing or decrypting password hashes.",
 		Techniques: []string{"T1134.005", "T1556.006", "T1134.001", "T1558.004", "T1558.003", "T1098"},
 	},
+	"rmm-remote-access-activity": {
+		Title:        "Remote Monitoring & Management (RMM) incoming session or transfer activity",
+		Detects:      "Incoming AnyDesk, TeamViewer, or ScreenConnect remote-access sessions, logins, file transfers, remote commands, or privilege elevation records.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Session includes file transfer, remote command execution, or privilege elevation (severity and confidence to high)"},
+		Basis:      "RMM tools are widely used for both authorized support and adversary interactive access, lateral movement, and payload staging (T1219).",
+		Techniques: []string{"T1219", "T1105", "T1059"},
+	},
+	"windows-appcompat-custom-shim": {
+		Title:        "Custom Windows Application Compatibility Shim Database (.sdb)",
+		Detects:      "Executable shim, patch, or DLL injection bindings in non-stock Windows Application Compatibility .sdb databases (ignoring stock OS databases under Windows\\AppPatch\\).",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Custom .sdb databases installed via sdbinst.exe allow arbitrary DLL injection or execution redirection whenever the targeted executable runs (T1546.011).",
+		Techniques: []string{"T1546.011"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

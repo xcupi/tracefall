@@ -749,6 +749,26 @@ const (
 	// databases audited read-only for account posture, delegation, sIDHistory,
 	// SPNs, and Shadow Credentials (without decrypting password hashes).
 	ArtifactWindowsNTDSDit = "windows_ntds_dit"
+
+	// ArtifactWindowsThumbcache covers Windows Explorer thumbnail cache
+	// databases (thumbcache_*.db, CMMM v20-v32).
+	ArtifactWindowsThumbcache = "windows_thumbcache"
+
+	// ArtifactWindowsRDPBitmapCache covers Windows Remote Desktop client
+	// persistent bitmap caches (Cache*.bin RDP8bmp and legacy bcache*.bmc).
+	ArtifactWindowsRDPBitmapCache = "windows_rdp_bitmap_cache"
+
+	// ArtifactWindowsETL covers Windows Event Trace Log (.etl) binary trace
+	// files parsed read-only without Windows TDH dependencies.
+	ArtifactWindowsETL = "windows_etl"
+
+	// ArtifactRMMLog covers Remote Monitoring & Management (RMM) session and
+	// trace logs (AnyDesk, TeamViewer, ScreenConnect / ConnectWise Control).
+	ArtifactRMMLog = "rmm_log"
+
+	// ArtifactWindowsAppCompatSDB covers Windows Application Compatibility
+	// Shim Database (.sdb, "sdbf") files (MITRE T1546.011).
+	ArtifactWindowsAppCompatSDB = "windows_appcompat_sdb"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1292,6 +1312,28 @@ const (
 	// record recovered read-only from NTDS.dit datatable (UAC flags, SPNs,
 	// sIDHistory, Shadow Credentials, RBCD, adminCount, timestamps).
 	EventADAccountRecord = "ad_account_record"
+
+	// EventThumbcacheEntry is a cached thumbnail entry recovered from
+	// thumbcache_*.db (CMMM), preserving file identity and image hashes even
+	// after original files are deleted.
+	EventThumbcacheEntry = "thumbcache_entry"
+
+	// EventRDPBitmapCache summarizes or inventories cached remote screen tiles
+	// recovered from Windows RDP client Cache*.bin / bcache*.bmc files.
+	EventRDPBitmapCache = "rdp_bitmap_cache"
+
+	// EventETWRecord is an Event Tracing for Windows (ETW) event header
+	// recovered from a binary .etl file (UTC timestamp, PID, TID, Provider GUID,
+	// Event ID, opcode/level).
+	EventETWRecord = "etw_record"
+
+	// EventRMMSession is an incoming or outgoing Remote Monitoring & Management
+	// session or file-transfer record (AnyDesk, TeamViewer, ScreenConnect).
+	EventRMMSession = "rmm_session"
+
+	// EventAppCompatShim is an executable shim, patch, or injected DLL entry
+	// recovered from a Windows Application Compatibility .sdb database.
+	EventAppCompatShim = "appcompat_shim"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

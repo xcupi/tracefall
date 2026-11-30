@@ -960,6 +960,11 @@ const ARTIFACT_TYPE_LABELS = {
   windows_search_index: "Windows Search Index (Windows.edb / Windows-gather.db)",
   windows_sysvol_gpo: "Active Directory SYSVOL GPO (Registry.pol / GptTmpl.inf / GPP XML)",
   windows_ntds_dit: "Active Directory NTDS.dit (Read-Only Posture Audit)",
+  windows_thumbcache: "Windows Explorer Thumbcache (thumbcache_*.db)",
+  windows_rdp_bitmap_cache: "Windows RDP Bitmap Cache (Cache*.bin / bcache*.bmc)",
+  windows_etl: "Windows Event Trace Log (.etl)",
+  rmm_log: "RMM Remote Access Logs (AnyDesk / TeamViewer / ScreenConnect)",
+  windows_appcompat_sdb: "Windows AppCompat Shim Database (.sdb)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1288,6 +1293,11 @@ const EVENT_CATEGORIES = {
   search_index_entry: "filesystem",
   gpo_policy_entry: "persistence",
   ad_account_record: "authentication",
+  thumbcache_entry: "filesystem",
+  rdp_bitmap_cache: "network",
+  etw_record: "system",
+  rmm_session: "network",
+  appcompat_shim: "persistence",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
