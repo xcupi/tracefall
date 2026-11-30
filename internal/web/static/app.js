@@ -956,6 +956,8 @@ const ARTIFACT_TYPE_LABELS = {
   windows_wer: "Windows Error Reporting (Report.wer)",
   windows_setupapi: "Windows SetupAPI Device Install Log (setupapi.dev.log)",
   hosts_file: "System Hosts File (hosts)",
+  windows_bits_qmgr: "Windows BITS Queue Database (qmgr.db / qmgr*.dat)",
+  windows_search_index: "Windows Search Index (Windows.edb / Windows-gather.db)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1281,6 +1283,7 @@ const EVENT_CATEGORIES = {
   app_feature_usage: "execution",
   application_crash: "execution",
   hosts_entry: "network",
+  search_index_entry: "filesystem",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",

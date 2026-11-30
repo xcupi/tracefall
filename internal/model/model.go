@@ -731,6 +731,14 @@ const (
 	// ArtifactHostsFile covers static hostname-to-IP mapping files
 	// (C:\Windows\System32\drivers\etc\hosts and /etc/hosts).
 	ArtifactHostsFile = "hosts_file"
+
+	// ArtifactWindowsBITSQmgr covers Windows BITS persistent transfer queue
+	// databases (Win10/11 ESE qmgr.db and legacy qmgr0.dat/qmgr1.dat).
+	ArtifactWindowsBITSQmgr = "windows_bits_qmgr"
+
+	// ArtifactWindowsSearchIndex covers Windows Search Index databases
+	// (Win7-10 ESE Windows.edb and Win11 SQLite Windows-gather.db / Windows.db).
+	ArtifactWindowsSearchIndex = "windows_search_index"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1260,6 +1268,11 @@ const (
 	// EventHostsEntry is a static hostname-to-IP override recorded in a
 	// system hosts file (drivers\etc\hosts or /etc/hosts).
 	EventHostsEntry = "hosts_entry"
+
+	// EventSearchIndexEntry is an indexed file or document record recovered
+	// from Windows Search (Windows.edb, Windows-gather.db, or Windows.db),
+	// often surviving file deletion.
+	EventSearchIndexEntry = "search_index_entry"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

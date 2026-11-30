@@ -32,6 +32,7 @@ import (
 	"tracefall/internal/parsers/activitiescache"
 	"tracefall/internal/parsers/authlog"
 	"tracefall/internal/parsers/bashhistory"
+	"tracefall/internal/parsers/bitsqmgr"
 	"tracefall/internal/parsers/bodyfile"
 	browsercacheparser "tracefall/internal/parsers/browsercache"
 	browsercacheindexparser "tracefall/internal/parsers/browsercacheindex"
@@ -87,6 +88,7 @@ import (
 	"tracefall/internal/parsers/webaccess"
 	"tracefall/internal/parsers/webcache"
 	"tracefall/internal/parsers/winpca"
+	"tracefall/internal/parsers/winsearch"
 	"tracefall/internal/parsers/winwer"
 	"tracefall/internal/parsers/wmirepository"
 	"tracefall/internal/parsers/wpndb"
@@ -121,6 +123,8 @@ func Registry() []parsers.ArtifactParser {
 		winwer.New(),
 		setupapi.New(),
 		hostsfile.New(),
+		bitsqmgr.New(),
+		winsearch.New(),
 		pshistory.New(),
 		pstranscript.New(),
 		// Linux shell, login, audit, bodyfile, and persistence records.

@@ -641,6 +641,16 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Records static local DNS overrides (drivers\\etc\\hosts or /etc/hosts) commonly abused to block security/update domains or hijack internal destinations.",
 		note: "Static configuration snapshot without per-entry timestamps; file modification time is not treated as an edit instant.",
 	},
+	model.ArtifactWindowsBITSQmgr: {
+		label: "Windows BITS Queue Database (qmgr.db / qmgr*.dat)", family: FamilyNetwork, priority: PriorityHigh,
+		why:  "Records persistent BITS download/upload jobs, remote URLs, local destination paths, owner SIDs, and NotifyCmdLine persistence commands (T1197) even when BITS EVTX logs roll over.",
+		note: "Reads ESE qmgr.db (including defunct unreclaimed rows) and legacy qmgr0/1.dat files read-only without replaying ESE transaction logs.",
+	},
+	model.ArtifactWindowsSearchIndex: {
+		label: "Windows Search Index (Windows.edb / Windows-gather.db)", family: FamilyFileSystem, priority: PriorityMedium,
+		why:  "Preserves indexed file paths, modification times, sizes, and text snippets (SystemIndex_PropertyStore / SystemIndex_Gthr) that frequently survive file deletion.",
+		note: "Read-only bounded scan across Win7-10 ESE Windows.edb and Win11 SQLite Windows-gather.db/Windows.db; reflects indexed state at crawl time.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",

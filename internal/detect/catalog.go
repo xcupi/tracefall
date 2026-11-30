@@ -787,6 +787,14 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Static hosts overrides bypass DNS resolution to block security telemetry, disable updates, or redirect traffic to attacker-controlled infrastructure.",
 		Techniques: []string{"T1562.001", "T1565.001", "T1557"},
 	},
+	"bits-qmgr-suspicious-job": {
+		Title:        "Suspicious BITS persistent queue job (qmgr.db / qmgr*.dat)",
+		Detects:      "A BITS queue database entry configured with NotifyCmdLine execution/persistence (T1197) or staging payloads from raw IP addresses, non-standard ports, or user-writable staging paths.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Job configures NotifyCmdLine, downloads from a raw IP address, stages an executable/script payload, or writes to a user-writable staging path (severity and confidence to high)"},
+		Basis:      "The BITS queue database retains persistent transfer jobs and NotifyCmdLine triggers across reboots and often retains defunct rows after job deletion.",
+		Techniques: []string{"T1197", "T1105", "T1059"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule
