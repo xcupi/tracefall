@@ -369,6 +369,10 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.SourceReference, e.Extra["device_instance_id"], e.Extra["usb_serial"], e.Extra["local_time_recorded"])
 	case ArtifactHostsFile:
 		parts = append(parts, e.NetworkDest, e.Extra["hostname"], e.Extra["aliases"], e.Extra["hosts_file"])
+	case ArtifactWindowsBITSQmgr:
+		parts = append(parts, e.SourceReference, e.Extra["job_id"], e.Extra["remote_url"], e.Extra["local_path"], e.Extra["notify_cmdline"])
+	case ArtifactWindowsSearchIndex:
+		parts = append(parts, e.SourceReference, e.Extra["document_id"], e.Extra["item_url"], e.FilePath)
 	}
 	if e.EventType == EventSMBShareAccess {
 		parts = append(parts, e.NetworkSource, e.Extra["share_name"], e.Extra["relative_target_name"], e.Extra["access_mask"])

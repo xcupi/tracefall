@@ -77,7 +77,7 @@ func All() []Rule {
 		suspiciousHTTPPayloadCapture{},
 		browserDownloadOffensiveTool{},
 		edrContainmentActivity{}, // responder activity; see rules_edr_containment.go
-	}, append(append(append(append(append(append(append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), windowsExfilCredRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...), linuxMemoryRules()...), winPCARules()...), phpErrorRules()...), windowsWave1Rules()...), windowsWave2Rules()...)...)
+	}, append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), windowsExfilCredRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...), linuxMemoryRules()...), winPCARules()...), phpErrorRules()...), windowsWave1Rules()...), windowsWave2Rules()...), windowsWave3Rules()...)...)
 }
 
 // ---------- Rule 1: Office application spawning PowerShell ----------

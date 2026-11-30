@@ -2546,6 +2546,12 @@ func (r bitsSuspiciousDownloadRule) Evaluate(events []model.Event) []model.Findi
 		if e.EventType != model.EventBITSTransfer && e.Extra["bits_event_id"] == "" {
 			continue
 		}
+		// Persistent qmgr.db / qmgr*.dat queue records are owned exclusively by
+		// bits-qmgr-suspicious-job so NotifyCmdLine persistence and queue downloads
+		// never duplicate findings with BITS-Client EVTX rules.
+		if e.ArtifactType == model.ArtifactWindowsBITSQmgr {
+			continue
+		}
 		remoteURL := strings.TrimSpace(firstNonEmptyStr(e.Extra["remote_url"], e.Extra["url"]))
 		if remoteURL == "" {
 			continue
