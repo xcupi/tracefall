@@ -946,6 +946,8 @@ const ARTIFACT_TYPE_LABELS = {
   exim_log: "Exim4 mail log",
   velociraptor_collection: "Velociraptor collection (NDJSON)",
   linux_kdump: "Linux kernel crash dump (kdump)",
+  windows_pca: "Windows 11 Program Compatibility Assistant (PCA)",
+  bodyfile: "Sleuth Kit Bodyfile (MACB timeline)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1255,6 +1257,14 @@ const EVENT_CATEGORIES = {
   editor_session: "user_activity",
   file_delete: "filesystem",
   database_query: "system",
+  windows_pca_entry: "execution",
+  memory_linux_hidden_module: "system",
+  memory_linux_kernel_module: "system",
+  memory_linux_ftrace_hook: "system",
+  memory_linux_tracepoint_hook: "system",
+  memory_linux_syscall_hook: "system",
+  memory_linux_kmsg: "system",
+  memory_linux_envvar: "execution",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
