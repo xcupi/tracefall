@@ -1,6 +1,7 @@
 package winevent_test
 
 import (
+	"strings"
 	"testing"
 	"tracefall/internal/evtx/evtxgen"
 	"tracefall/internal/model"
@@ -130,5 +131,37 @@ func TestMSSQLApplicationEVTX_PositionalData1(t *testing.T) {
 	}
 	if e15457.EventType != model.EventSQLMessage || e15457.Extra["sql_data.Data1"] != "xp_cmdshell, 0, 1" {
 		t.Errorf("unexpected 15457 normalization: %+v", e15457)
+	}
+}
+
+func TestMSSQLSecurityAudit33205(t *testing.T) {
+	auditText := "Audit event: event_time:2026-04-15 10:15:00.0000000\n" +
+		"action_id:LGIF\n" +
+		"succeeded:false\n" +
+		"server_principal_name:sa\n" +
+		"server_instance_name:DB01\\PROD\n" +
+		"database_name:master\n" +
+		"client_ip:203.0.113.55\n" +
+		"application_name:sqlcmd\n" +
+		"statement:CREATE LOGIN backdoor WITH PASSWORD = 'TopSecretPassword!'\n"
+
+	var ev model.Event
+	ok := winevent.Normalize(&ev, winevent.Input{
+		Channel:  "Security",
+		Provider: "MSSQLSERVER$AUDIT",
+		EventID:  33205,
+		Data:     map[string]string{"Data1": auditText},
+	})
+	if !ok {
+		t.Fatal("Event 33205 on Security channel was not normalized")
+	}
+	if ev.EventType != model.EventMSSQLAudit || ev.User != "sa" || ev.NetworkSource != "203.0.113.55" {
+		t.Fatalf("unexpected 33205 event: %+v", ev)
+	}
+	if ev.Extra["sql_action"] != "LGIF" || ev.Extra["outcome"] != "failed" || ev.Extra["sql_instance"] != `DB01\PROD` {
+		t.Fatalf("unexpected 33205 extra: %+v", ev.Extra)
+	}
+	if strings.Contains(ev.Extra["sql_statement"], "TopSecretPassword!") {
+		t.Fatalf("expected password redacted in sql_statement, got %q", ev.Extra["sql_statement"])
 	}
 }

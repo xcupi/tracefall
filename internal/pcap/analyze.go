@@ -27,6 +27,7 @@ type Limits struct {
 	MaxDHCP          int
 	MaxARP           int
 	MaxICMP          int
+	MaxTDS           int
 	KeyLog           *KeyLog // optional read-only SSLKEYLOGFILE secrets
 }
 
@@ -37,6 +38,7 @@ func DefaultLimits() Limits {
 		MaxClock: 50_000, MaxPendingDNS: 20_000, MaxSMB: defaultMaxSMB, MaxTLS: defaultMaxTLS,
 		MaxFTP: defaultMaxFTP, MaxSMTP: defaultMaxSMTP, MaxKerberos: defaultMaxKerberos,
 		MaxDCERPC: defaultMaxDCERPC, MaxDHCP: defaultMaxDHCP, MaxARP: defaultMaxARP, MaxICMP: defaultMaxICMP,
+		MaxTDS: defaultMaxTDS,
 	}
 }
 
@@ -226,6 +228,7 @@ type Analysis struct {
 	ARP           []ARPRecord
 	ICMP          []ICMPRecord
 	WiFi          []WiFiRecord
+	TDS           []TDSRecord
 	Clock         []ClockObservation
 	Notes         []string
 	Err           error // set when the read ended early; everything before it is valid
@@ -293,6 +296,7 @@ type flow struct {
 	smtpCur           *SMTPRecord
 	rpcCtx            map[uint16]rpcBoundIface
 	rpcSeen           map[string]bool
+	isTDS             bool
 	openWireProbes    int
 	recorded          bool // its session, if any, has been written to the conversation
 	hasSyn            bool
@@ -550,6 +554,7 @@ func (a *analyzer) finish() {
 	sort.SliceStable(a.an.DCERPC, func(i, j int) bool { return a.an.DCERPC[i].Time.Before(a.an.DCERPC[j].Time) })
 	sort.SliceStable(a.an.DHCP, func(i, j int) bool { return a.an.DHCP[i].Time.Before(a.an.DHCP[j].Time) })
 	sort.SliceStable(a.an.ARP, func(i, j int) bool { return a.an.ARP[i].Time.Before(a.an.ARP[j].Time) })
+	sort.SliceStable(a.an.TDS, func(i, j int) bool { return a.an.TDS[i].Time.Before(a.an.TDS[j].Time) })
 	sort.SliceStable(a.an.ICMP, func(i, j int) bool {
 		if !a.an.ICMP[i].First.Equal(a.an.ICMP[j].First) {
 			return a.an.ICMP[i].First.Before(a.an.ICMP[j].First)

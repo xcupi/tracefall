@@ -15,11 +15,23 @@ var mssqlDataClientRe = regexp.MustCompile(`(?i)\[CLIENT:\s*([^\]\s]+)\s*\]`)
 // Positional insertion strings are retained without guessing their semantics.
 func normalizeMSSQLEvent(e *model.Event, in Input) (bool, bool) {
 	p := strings.ToLower(in.Provider)
-	engine := p == "mssqlserver" || strings.HasPrefix(p, "mssql$") && len(p) > 6
+	auditProv := p == "mssqlserver$audit" || (strings.HasPrefix(p, "mssql$") && strings.HasSuffix(p, "$audit") && len(p) > 12)
+	engine := p == "mssqlserver" || (strings.HasPrefix(p, "mssql$") && len(p) > 6 && !auditProv)
 	agent := p == "sqlserveragent" || strings.HasPrefix(p, "sqlagent$") && len(p) > 9
-	if !engine && !agent {
+	if !engine && !agent && !auditProv {
 		return false, false
 	}
+
+	// SQL Server Audit (Event ID 33205) can be written to either the Windows
+	// Security log or Application log (Microsoft Learn: Write SQL Server Audit
+	// Events to the Security Log).
+	if (engine || auditProv) && in.EventID == 33205 {
+		if !strings.EqualFold(in.Channel, "Security") && !strings.EqualFold(in.Channel, "Application") {
+			return true, false
+		}
+		return true, normalizeMSSQLAudit33205(e, in)
+	}
+
 	if !strings.EqualFold(in.Channel, "Application") {
 		return true, false
 	}
@@ -84,4 +96,113 @@ func normalizeMSSQLEvent(e *model.Event, in Input) (bool, bool) {
 		e.NetworkSource = e.Extra["client"]
 	}
 	return true, true
+}
+
+// normalizeMSSQLAudit33205 normalizes SQL Server Audit Event ID 33205 written
+// to the Windows Security or Application event log.
+func normalizeMSSQLAudit33205(e *model.Event, in Input) bool {
+	body := in.Data["Data1"]
+	if body == "" {
+		body = in.Data["Message"]
+	}
+	if body == "" {
+		body = in.Description
+	}
+	if strings.TrimSpace(body) == "" {
+		return false
+	}
+
+	e.EventType = model.EventMSSQLAudit
+	if in.Description != "" {
+		e.Extra["rendered_description"] = cmdsem.Redact(in.Description)
+	}
+	instance := "MSSQLSERVER"
+	provTrim := in.Provider
+	if strings.HasSuffix(strings.ToLower(provTrim), "$audit") {
+		provTrim = provTrim[:len(provTrim)-6]
+	}
+	if i := strings.IndexByte(provTrim, '$'); i >= 0 && i+1 < len(provTrim) {
+		instance = provTrim[i+1:]
+	}
+	e.Extra["instance"] = instance
+	e.Extra["sql_instance"] = instance
+	e.Extra["instance_basis"] = in.Channel + " event 33205"
+
+	kv := parseSQLAudit33205Body(body)
+	set := func(dst, src string) {
+		if v := strings.TrimSpace(kv[src]); v != "" {
+			e.Extra[dst] = v
+		}
+	}
+	set("sql_action", "action_id")
+	set("sql_succeeded", "succeeded")
+	set("login", "server_principal_name")
+	if e.Extra["login"] == "" {
+		set("login", "session_server_principal_name")
+	}
+	if inst := strings.TrimSpace(kv["server_instance_name"]); inst != "" {
+		e.Extra["instance"] = inst
+		e.Extra["sql_instance"] = inst
+	}
+	set("database", "database_name")
+	set("sql_object", "object_name")
+	set("sql_schema", "schema_name")
+	set("application_name", "application_name")
+	set("sql_client_ip", "client_ip")
+	set("client", "client_ip")
+	if stmt := strings.TrimSpace(kv["statement"]); stmt != "" {
+		e.Extra["sql_statement"] = cmdsem.Redact(stmt)
+	}
+	if strings.EqualFold(e.Extra["sql_succeeded"], "false") {
+		e.Extra["outcome"] = "failed"
+	} else if strings.EqualFold(e.Extra["sql_succeeded"], "true") {
+		e.Extra["outcome"] = "succeeded"
+	}
+	if e.Extra["login"] != "" {
+		e.User = e.Extra["login"]
+	}
+	if ip := e.Extra["client"]; ip != "" && !strings.EqualFold(ip, "local machine") && !strings.EqualFold(ip, "unknown") {
+		e.NetworkSource = ip
+	}
+	return true
+}
+
+func parseSQLAudit33205Body(body string) map[string]string {
+	out := make(map[string]string)
+	var curKey string
+	for _, raw := range strings.Split(body, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if k, v, ok := strings.Cut(trimmed, ":"); ok && isSQLAuditFieldName(k) {
+			curKey = strings.ToLower(strings.TrimSpace(k))
+			out[curKey] = strings.TrimSpace(v)
+			continue
+		}
+		// Multiline statement continuation
+		if curKey == "statement" {
+			if out[curKey] != "" {
+				out[curKey] += "\n" + trimmed
+			} else {
+				out[curKey] = trimmed
+			}
+		}
+	}
+	return out
+}
+
+func isSQLAuditFieldName(k string) bool {
+	k = strings.ToLower(strings.TrimSpace(k))
+	if k == "" || len(k) > 48 {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
 }

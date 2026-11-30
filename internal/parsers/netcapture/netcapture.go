@@ -740,6 +740,38 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			fmt.Sprintf("802.11 %s ssid=%q bssid=%s client=%s count=%d", wf.Kind, wf.SSID, wf.BSSID, wf.ClientMAC, wf.Count))
 	}
 
+	// ---- Microsoft SQL Server [MS-TDS] wire traffic (TCP/1433)
+	for i, td := range an.TDS {
+		ex := map[string]string{
+			"protocol":        "tcp",
+			"application":     "mssql_tds",
+			"client_port":     port(td.ClientPort),
+			"tds_packet_type": td.PacketType,
+		}
+		set := func(k, v string) {
+			if v != "" {
+				ex[k] = v
+			}
+		}
+		set("tds_user", td.User)
+		set("tds_client_host", td.ClientHost)
+		set("tds_app_name", td.AppName)
+		set("tds_server_name", td.ServerName)
+		set("tds_database", td.Database)
+		set("tds_proc_name", td.ProcName)
+		set("tds_statement", td.Statement)
+		b.add(model.Event{
+			Timestamp:       td.Time.UTC(),
+			User:            td.User,
+			EventType:       model.EventNetworkConnection,
+			NetworkSource:   td.Client.String(),
+			NetworkDest:     td.Server.String(),
+			NetworkDestPort: int(td.ServerPort),
+			Extra:           ex,
+		}, fmt.Sprintf("tds:%d", i+1),
+			fmt.Sprintf("tds %s %s:%d -> %s:%d user=%s proc=%s stmt=%q", td.PacketType, td.Client, td.ClientPort, td.Server, td.ServerPort, td.User, td.ProcName, td.Statement))
+	}
+
 	// ---- clocks
 	for i, c := range an.Clock {
 		ex := map[string]string{

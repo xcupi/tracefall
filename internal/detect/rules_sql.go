@@ -25,7 +25,14 @@ import (
 // with an undated one.
 
 func sqlRules() []Rule {
-	return []Rule{sqlLoginFailureBurst{}, sqlRiskyConfigEnabled{}, sqlDisabledComponentAttempt{}, sqlAuditStoppedWhileRunning{}}
+	return []Rule{
+		sqlLoginFailureBurst{},
+		sqlRiskyConfigEnabled{},
+		sqlDisabledComponentAttempt{},
+		sqlAuditStoppedWhileRunning{},
+		sqlServerSpawnsShellRule{},
+		sqlTDSSuspiciousWireCommandRule{},
+	}
 }
 
 const (
