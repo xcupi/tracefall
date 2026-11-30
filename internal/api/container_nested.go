@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"tracefall/internal/ad1"
+	"tracefall/internal/archive"
 	"tracefall/internal/model"
 )
 
@@ -44,6 +45,7 @@ const (
 	nestedContainerAD1
 	nestedContainerDisk
 	nestedContainerGzipDisk
+	nestedContainerTarGz
 )
 
 func isGzipDiskImageName(path string) bool {
@@ -77,6 +79,13 @@ func classifyNestedForensicContainer(path, name string) (nestedContainerKind, bo
 	if isGzipDiskImageName(lower) {
 		if hasGzipMagic(path) {
 			return nestedContainerGzipDisk, true
+		}
+		return nestedContainerNone, false
+	}
+
+	if archive.IsTarGzName(lower) {
+		if archive.SniffTarGzFile(path, name) {
+			return nestedContainerTarGz, true
 		}
 		return nestedContainerNone, false
 	}
@@ -221,6 +230,8 @@ func (s *Service) discoverNestedForensicContainers(caseID, root string) []Relate
 			res, err = s.discoverDiskImageFromPath(caseID, cand.path)
 		case nestedContainerGzipDisk:
 			res, err = s.discoverGzipDiskImageFromPath(caseID, cand.path)
+		case nestedContainerTarGz:
+			res, err = s.discoverNestedTarGzFromPath(caseID, cand.path)
 		}
 
 		if err != nil {
@@ -364,11 +375,25 @@ func decompressGzipBounded(srcPath, dstPath string, maxBytes int64) error {
 	return nil
 }
 
+// discoverNestedTarGzFromPath safely unpacks a gzip-compressed tar archive
+// (such as a UAC uac-*.tar.gz Linux triage package) discovered inside an
+// evidence folder as its own related collection while preserving its source
+// path in OriginalFilename so pipeline resume and nestedRelatedCollections can
+// track it.
+func (s *Service) discoverNestedTarGzFromPath(caseID, path string) (DiscoverResult, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return DiscoverResult{}, err
+	}
+	defer f.Close()
+	return s.DiscoverEvidenceFromUpload(caseID, f, path)
+}
+
 // nestedRelatedCollections lists every nested container collection (memory
-// image, AD1 image, or disk image) discovered inside parentColID's evidence
-// directory that still has unimported discovered source files. Works for both
-// local-path directories and extracted ZIP upload collections, and survives
-// pipeline resume.
+// image, AD1 image, disk image, or nested .tar.gz triage archive) discovered
+// inside parentColID's evidence directory that still has unimported discovered
+// source files. Works for both local-path directories and extracted ZIP upload
+// collections, and survives pipeline resume.
 func (s *Service) nestedRelatedCollections(caseID, parentColID string) []RelatedCollection {
 	parent, err := s.store.GetCollection(parentColID)
 	if err != nil || parent.CaseID != caseID {
@@ -393,7 +418,7 @@ func (s *Service) nestedRelatedCollections(caseID, parentColID string) []Related
 			continue
 		}
 		switch c.SourceType {
-		case model.SourceTypeMemoryImage, model.SourceTypeAD1, model.SourceTypeDiskImage:
+		case model.SourceTypeMemoryImage, model.SourceTypeAD1, model.SourceTypeDiskImage, model.SourceTypeUpload:
 		default:
 			continue
 		}

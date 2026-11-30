@@ -567,8 +567,19 @@ func (r *Runner) runIntoWithCache(ctx context.Context, image, outDir, cacheDir, 
 		return nil, RunInfo{}, err
 	}
 	t.cacheDir = cacheDir
+	// Auto-discover sibling Volatility 3 ISF symbol tables (.json, .json.gz,
+	// .json.xz) placed beside the memory image (common for Linux dumps paired
+	// with their kernel ISF JSON) so analysts do not have to manually copy
+	// per-case ISF files into a global symbol directory.
+	extraSymDirs := siblingISFSymbolDirs(image, r.cfg.SymbolDirs, cacheDir)
+	for _, d := range extraSymDirs {
+		t.binds = append(t.binds, d)
+	}
 	args := []string{"-q", "-r", "json", "-f", t.location}
 	for _, d := range r.cfg.SymbolDirs {
+		args = append(args, "-s", d)
+	}
+	for _, d := range extraSymDirs {
 		args = append(args, "-s", d)
 	}
 	args = append(args, "--cache-path", cacheDir)
@@ -761,3 +772,114 @@ func ParseRows(raw []byte) ([]map[string]any, error) {
 }
 
 var _ = io.Discard
+
+// siblingISFSymbolDirs returns read-only sibling directories next to image
+// (image's own directory and optional symbols/ child) that contain Volatility 3
+// ISF symbol files (.json, .json.gz, .json.xz) and are not already listed in
+// configuredDirs or overlapping cacheDir.
+func siblingISFSymbolDirs(image string, configuredDirs []string, cacheDir string) []string {
+	if image == "" || LooksLikeArchive(image) {
+		return nil
+	}
+	imgDir := filepath.Dir(image)
+	if imgDir == "" || imgDir == "." || imgDir == "/" || imgDir == os.TempDir() {
+		return nil
+	}
+	absImgDir, err := filepath.Abs(imgDir)
+	if err != nil {
+		return nil
+	}
+	absCache, _ := filepath.Abs(cacheDir)
+	if realCache, err := filepath.EvalSymlinks(absCache); err == nil {
+		absCache = realCache
+	}
+	configured := map[string]bool{}
+	for _, d := range configuredDirs {
+		if a, err := filepath.Abs(d); err == nil {
+			if realD, err := filepath.EvalSymlinks(a); err == nil {
+				a = realD
+			}
+			configured[a] = true
+		}
+	}
+
+	candidates := []string{absImgDir, filepath.Join(absImgDir, "symbols")}
+	var out []string
+	for _, dir := range candidates {
+		realDir := dir
+		if rd, err := filepath.EvalSymlinks(dir); err == nil {
+			realDir = rd
+		}
+		if configured[realDir] {
+			continue
+		}
+		if absCache != "" && (absCache == realDir || strings.HasPrefix(absCache, realDir+string(filepath.Separator))) {
+			continue
+		}
+		if dirContainsISF(realDir) {
+			out = append(out, realDir)
+			configured[realDir] = true
+		}
+	}
+	return out
+}
+
+func dirContainsISF(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		name := strings.ToLower(e.Name())
+		if e.IsDir() {
+			if name == "linux" || name == "windows" || name == "mac" {
+				if sub, err := os.ReadDir(filepath.Join(dir, e.Name())); err == nil {
+					for _, se := range sub {
+						if !se.IsDir() && looksLikeISFFile(filepath.Join(dir, e.Name(), se.Name()), se.Name()) {
+							return true
+						}
+					}
+				}
+			}
+			continue
+		}
+		if looksLikeISFFile(filepath.Join(dir, e.Name()), e.Name()) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeISFFile(path, name string) bool {
+	lower := strings.ToLower(name)
+	isJSON := strings.HasSuffix(lower, ".json")
+	isGZ := strings.HasSuffix(lower, ".json.gz")
+	isXZ := strings.HasSuffix(lower, ".json.xz")
+	if !isJSON && !isGZ && !isXZ {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var head [512]byte
+	n, _ := f.ReadAt(head[:], 0)
+	h := head[:n]
+	switch {
+	case isGZ:
+		return len(h) >= 2 && h[0] == 0x1f && h[1] == 0x8b
+	case isXZ:
+		return len(h) >= 6 && bytes.Equal(h[:6], []byte{0xfd, '7', 'z', 'X', 'Z', 0x00})
+	default:
+		// Volatility 3 ISF JSON files begin with '{' and contain "metadata",
+		// "symbols", or "user_types" near the top.
+		trimmed := bytes.TrimSpace(h)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			return false
+		}
+		return bytes.Contains(h, []byte(`"metadata"`)) ||
+			bytes.Contains(h, []byte(`"symbols"`)) ||
+			bytes.Contains(h, []byte(`"user_types"`))
+	}
+}

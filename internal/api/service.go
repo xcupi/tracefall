@@ -782,11 +782,12 @@ func (s *Service) DiscoverEvidenceFromPath(caseID, path string) (DiscoverResult,
 		if sniffGzipDiskImage(path, path) {
 			return s.discoverGzipDiskImageFromPath(caseID, path)
 		}
-		// A ZIP archive (e.g. a KAPE triage package): opened read-only and
-		// processed through the same staging, integrity-hashing, and safe
-		// extraction path as an uploaded archive. The original file on disk
-		// is never modified or moved.
-		if sniffZIPFile(path) {
+		// A ZIP or gzip-compressed tar archive (e.g. a KAPE ZIP or UAC
+		// .tar.gz Linux triage package): opened read-only and processed
+		// through the same staging, integrity-hashing, and safe extraction
+		// path as an uploaded archive. The original file on disk is never
+		// modified or moved.
+		if sniffZIPFile(path) || archive.SniffTarGzFile(path, path) {
 			f, err := os.Open(path)
 			if err != nil {
 				return DiscoverResult{}, fmt.Errorf("%w: %s", ErrEvidencePathNotFound, path)
@@ -968,7 +969,7 @@ func (s *Service) discoverStaged(caseID, stagingPath string, uploadSize int64, a
 	evidenceDir := s.files.EvidenceDir(caseID, collectionID)
 	collection := model.Collection{
 		ID: collectionID, CaseID: caseID, CreatedAt: time.Now().UTC(),
-		SourceType: model.SourceTypeUpload, ArchiveHash: archiveHash, IntegritySHA512: integrity,
+		SourceType: model.SourceTypeUpload, OriginalFilename: filename, ArchiveHash: archiveHash, IntegritySHA512: integrity,
 		EvidenceDirectory: evidenceDir, IngestionStatus: model.CollectionStatusPending,
 	}
 
@@ -995,7 +996,13 @@ func (s *Service) discoverStaged(caseID, stagingPath string, uploadSize int64, a
 	}
 	stagingClaimed = true // ownership transferred to the collection dir; its own cleanup (above) covers it from here
 
-	extractRes, err := archive.ExtractFile(uploadPath, evidenceDir, s.extractLimits)
+	var extractRes archive.Result
+	var err error
+	if archive.SniffTarGzFile(uploadPath, filename) {
+		extractRes, err = archive.ExtractTarGzFile(uploadPath, evidenceDir, s.extractLimits)
+	} else {
+		extractRes, err = archive.ExtractFile(uploadPath, evidenceDir, s.extractLimits)
+	}
 	if err != nil {
 		return DiscoverResult{}, err
 	}

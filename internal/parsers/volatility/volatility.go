@@ -218,6 +218,10 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 		pluginName[pr.Logical] = pr.Plugin
 	}
 
+	if strings.EqualFold(a.Info["OS"], "linux") || hasLinuxPlugins(rowsOf) {
+		return parseLinuxAnalysis(a, rowsOf, pluginName, statuses, failed)
+	}
+
 	var out parsers.ParseResult
 	skipped := 0
 	truncated := false

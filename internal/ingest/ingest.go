@@ -32,6 +32,7 @@ import (
 	"tracefall/internal/parsers/activitiescache"
 	"tracefall/internal/parsers/authlog"
 	"tracefall/internal/parsers/bashhistory"
+	"tracefall/internal/parsers/bodyfile"
 	browsercacheparser "tracefall/internal/parsers/browsercache"
 	browsercacheindexparser "tracefall/internal/parsers/browsercacheindex"
 	"tracefall/internal/parsers/browserhistory"
@@ -82,6 +83,7 @@ import (
 	"tracefall/internal/parsers/volatility"
 	"tracefall/internal/parsers/webaccess"
 	"tracefall/internal/parsers/webcache"
+	"tracefall/internal/parsers/winpca"
 	"tracefall/internal/parsers/wmirepository"
 	"tracefall/internal/parsers/wpndb"
 	"tracefall/internal/parsers/wtmp"
@@ -111,10 +113,12 @@ func Registry() []parsers.ArtifactParser {
 		// reason: a collection holding both PECmd output and the .pf it
 		// came from classifies each by its own most specific match.
 		prefetchraw.New(),
+		winpca.New(),
 		pshistory.New(),
 		pstranscript.New(),
-		// Linux shell, login, audit, and persistence records.
+		// Linux shell, login, audit, bodyfile, and persistence records.
 		bashhistory.New(),
+		bodyfile.New(),
 		wtmp.New(),
 		authlog.New(),
 		syslog.New(),

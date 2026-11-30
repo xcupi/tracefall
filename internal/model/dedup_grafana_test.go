@@ -40,11 +40,11 @@ func TestDedup_GrafanaSameRowFromARecollectionStillDeduplicates(t *testing.T) {
 }
 
 func TestDedup_OtherArtifactsAreUnchangedByTheGrafanaRule(t *testing.T) {
-	e := grafanaRow(EventWebRequest, "line:7")
-	e.ArtifactType = ArtifactWebAccessLog
+	e := grafanaRow(EventPrefetchExecution, "row:7")
+	e.ArtifactType = ArtifactPrefetch
 	f := e
-	f.SourceReference = "line:99"
+	f.SourceReference = "row:99"
 	if e.ComputeDedupHash() != f.ComputeDedupHash() {
-		t.Fatal("a timestamped web request now depends on its line number")
+		t.Fatal("a timestamped prefetch execution now depends on its row number")
 	}
 }

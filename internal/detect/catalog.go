@@ -650,6 +650,51 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "The record shows a file matching a known offensive tool name was downloaded by browser; it does not by itself prove execution, intent, or unauthorized use. Dual-use reconnaissance and tunneling tools stay medium, while credential-dumping and C2 frameworks escalate to high. Corroborate with execution artifacts such as Prefetch, Amcache, shell history, or process creation records.",
 		Techniques: []string{"T1105", "T1003"},
 	},
+	"linux-memory-hidden-kernel-module": {
+		Title:        "Hidden Linux kernel module recovered from memory",
+		Detects:      "A Linux kernel module found by Volatility 3 hidden_modules or modxview scanning that is absent from /proc/modules or /sys/module.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Unlinking a loaded kernel module from the active module list is a primary stealth mechanism of Linux kernel module (LKM) rootkits and does not occur during normal module loading.",
+		Techniques: []string{"T1014", "T1547.006"},
+	},
+	"linux-memory-kernel-hook": {
+		Title:        "Linux kernel ftrace, tracepoint, or syscall table hook in memory",
+		Detects:      "Active ftrace callbacks (CheckFtrace), kernel tracepoint probes (CheckTracepoints), or non-standard syscall table handlers (Check_syscall) detected by Volatility 3.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Hook is owned by a hidden kernel module, has an unresolved callback/probe symbol, or modifies the syscall table directly (severity and confidence to high)"},
+		Basis:      "Kernel function hooking via ftrace, tracepoints, or syscall table replacement is the core interception mechanism used by modern Linux rootkits to hide files, processes, and network traffic or provide covert backdoors.",
+		Techniques: []string{"T1014"},
+	},
+	"linux-memory-suspicious-env": {
+		Title:        "Suspicious Linux process environment variable in memory",
+		Detects:      "A Linux process in memory holding LD_PRELOAD, LD_AUDIT, HISTFILE=/dev/null, HISTSIZE=0, or a suspicious shell/network PROMPT_COMMAND.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "medium",
+		Escalates:  []string{"LD_PRELOAD, LD_AUDIT, or network-active PROMPT_COMMAND present (severity to high)"},
+		Basis:      "Dynamic linker preloading and history suppression are common Linux persistence and defense-evasion techniques, though legitimate debuggers and testing wrappers can also set LD_PRELOAD.",
+		Techniques: []string{"T1574.006", "T1562.003", "T1546.004"},
+	},
+	"linux-memory-tainted-kernel-log": {
+		Title:        "Out-of-tree or unsigned kernel module load logged in Linux kmsg",
+		Detects:      "A Linux kernel ring buffer (kmsg) entry reporting an out-of-tree or unsigned kernel module tainting the kernel, excluding known virtualization and GPU drivers.",
+		BaseSeverity: "medium", BaseConfidence: "high", MaxSeverity: "medium", MaxConfidence: "high",
+		Basis:      "Loading an unsigned out-of-tree kernel module is required by LKM rootkits when Secure Boot is disabled, though custom enterprise drivers can also emit the same taint message.",
+		Techniques: []string{"T1014", "T1547.006"},
+	},
+	"windows-pca-driver-blocked": {
+		Title:        "Windows 11 PCA blocked kernel driver load",
+		Detects:      "A PcaGeneralDb0/1.txt entry with RecordType 1 (driver_blocked, e.g. BlockReasonHvci or BlockReasonCet) indicating Windows blocked a driver from loading.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Blocked kernel driver records in PcaGeneralDb are high-value indicators of Bring Your Own Vulnerable Driver (BYOVD) attempts or incompatible legacy drivers rejected by HVCI/blocklist policy.",
+		Techniques: []string{"T1068", "T1562.001"},
+	},
+	"windows-pca-suspicious-tool": {
+		Title:        "High-risk exfiltration, wiper, or offensive tool in Windows 11 PCA",
+		Detects:      "A Windows 11 PCA entry (PcaAppLaunchDic.txt or PcaGeneralDb0/1.txt) naming a high-specificity exfiltration, secure-deletion, credential-dumping, or tunneling binary (e.g. rclone, sdelete, mimikatz, chisel).",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "medium",
+		Escalates:  []string{"Tool is a cloud exfiltration, secure-deletion, credential-dumping, or tunneling binary, or was launched from a user-writable directory (severity to high)"},
+		Basis:      "PCA records confirm GUI execution or compatibility events for the binary path in UTC; corroborate with Prefetch, Amcache, file activity, and network logs to verify authorization.",
+		Techniques: []string{"T1567.002", "T1070.004", "T1003", "T1572"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

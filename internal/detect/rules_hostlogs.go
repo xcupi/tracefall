@@ -151,6 +151,8 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 	vmPost200 := map[[3]string][]model.Event{}
 	pluginUploads := map[[3]string][]model.Event{}
 	pluginJSPs := map[[3]string][]model.Event{}
+	loginPosts := map[[3]string][]model.Event{}
+	wpBatch207 := map[[3]string][]model.Event{}
 
 	addToGroup := func(sk [3]string, cat string, e model.Event) {
 		k := key{sk[0], sk[1], sk[2], cat}
@@ -193,8 +195,41 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 		if webattack.IsTomcatManagerDeploy(method, uri, status) {
 			addToGroup(sk, webattack.AuthBypassWebshell, e)
 		}
+		if webattack.IsLoginPostRequest(method, uri) {
+			loginPosts[sk] = append(loginPosts[sk], e)
+		}
+		if webattack.IsWordPressRESTBatch207(method, uri, status) {
+			wpBatch207[sk] = append(wpBatch207[sk], e)
+		}
 		for _, c := range webattack.ClassifyRequest(uri, ua, e.Extra["referrer"], webExtraFields(e.Extra)...) {
 			addToGroup(sk, c, e)
+		}
+	}
+	// Repeated POST requests (>= 10) to web login endpoints from one source IP
+	// indicate automated password guessing / credential stuffing.
+	for sk, reqs := range loginPosts {
+		if len(reqs) < 10 {
+			continue
+		}
+		for _, e := range reqs {
+			addToGroup(sk, webattack.CredentialStuffing, e)
+		}
+	}
+	// WordPress REST API /batch/v1 HTTP 207 Multi-Status requests when sent by
+	// an automated client, repeated (>= 2), or paired with other attack signals
+	// from the same source IP (e.g. WAF bypass via ?rest_route=/batch/v1).
+	for sk, reqs := range wpBatch207 {
+		automated := false
+		for _, e := range reqs {
+			if webattack.IsAutomatedUserAgent(e.Extra["user_agent"]) || strings.Contains(strings.ToLower(e.Extra["uri"]), "rest_route=") {
+				automated = true
+				break
+			}
+		}
+		if len(reqs) >= 2 || automated || len(catsBySource[sk]) > 0 {
+			for _, e := range reqs {
+				addToGroup(sk, webattack.RESTBatchAbuse, e)
+			}
 		}
 	}
 	// Correlate /_next/ probing with sensitive /admin or /api/admin 2xx hits
@@ -279,6 +314,16 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 		case webattack.WebShell, webattack.PathTraversal, webattack.CommandInjection, webattack.PHPCGIExploit:
 			if any2xx {
 				sev = model.SeverityHigh
+			}
+		case webattack.CredentialStuffing:
+			conf = model.ConfidenceMedium
+			if len(reqs) >= 15 {
+				sev = model.SeverityHigh
+			}
+		case webattack.RESTBatchAbuse:
+			if len(reqs) >= 2 || len(catsBySource[[3]string{k.host, k.artifact, k.src}]) >= 2 {
+				sev = model.SeverityHigh
+				conf = model.ConfidenceMedium
 			}
 		}
 		if len(reqs) >= 5 || len(catsBySource[[3]string{k.host, k.artifact, k.src}]) >= 2 {

@@ -255,6 +255,23 @@ func (e Event) ComputeDedupHash() string {
 				e.Extra["company"], e.Extra["service"])
 		case "memory_hive":
 			parts = append(parts, e.Extra["offset"])
+		case EventMemoryConsole:
+			// Linux Volatility 3 bash history entries carry real CommandTime
+			// timestamps, so distinct commands in the same second need their
+			// source reference and command text preserved.
+			parts = append(parts, e.SourceReference, e.CommandLine)
+		case "memory_linux_hidden_module", "memory_linux_kernel_module":
+			parts = append(parts, e.Extra["module_name"], e.Extra["offset"])
+		case "memory_linux_ftrace_hook":
+			parts = append(parts, e.Extra["module"], e.Extra["hooked_symbols"], e.Extra["callback_address"], e.Extra["ftrace_ops_address"])
+		case "memory_linux_tracepoint_hook":
+			parts = append(parts, e.Extra["module"], e.Extra["tracepoint"], e.Extra["probe_address"])
+		case "memory_linux_syscall_hook":
+			parts = append(parts, e.Extra["table_name"], e.Extra["syscall_index"], e.Extra["handler_address"])
+		case "memory_linux_kmsg":
+			parts = append(parts, e.SourceReference, e.Extra["kmsg_offset_sec"], e.Extra["line"])
+		case "memory_linux_envvar":
+			parts = append(parts, e.Extra["env_key"], e.Extra["env_value"])
 		}
 	}
 	// SQL configuration values and SQL-provider insertion data are evidence
@@ -324,6 +341,18 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.SourceReference, e.CommandLine, e.NetworkSource, e.Extra["velociraptor_artifact"], e.Extra["velociraptor_flow_id"], e.Extra["unit"], e.Extra["state"])
 	case ArtifactLinuxKdump:
 		parts = append(parts, e.Extra["os_release"], e.Extra["crashtime"], e.Extra["kernel_offset"])
+	case ArtifactWebAccessLog, ArtifactIISLog:
+		// Standard Apache/Nginx (%t / $time_local) and IIS W3C logs record
+		// timestamps at 1-second resolution without unique request IDs.
+		// Distinct requests within the same second (e.g. credential stuffing,
+		// scanning, or REST API bursts) must retain their per-file line
+		// ordinal and request attributes so they never collapse, while
+		// re-importing the same log file still deduplicates identically.
+		parts = append(parts, e.SourceReference, e.NetworkSource, e.Extra["method"], e.Extra["uri"], e.Extra["status"], e.Extra["bytes"])
+	case ArtifactWindowsPCA:
+		parts = append(parts, e.SourceReference, e.Extra["pca_source"], e.Extra["record_type"], e.Extra["program_id"], e.Extra["message"])
+	case ArtifactBodyfile:
+		parts = append(parts, e.SourceReference, e.Extra["inode"], e.Extra["mode"], e.Extra["mtime"], e.Extra["crtime"])
 	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, unitSep)))
 	return hex.EncodeToString(sum[:])
