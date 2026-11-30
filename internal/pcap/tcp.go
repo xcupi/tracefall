@@ -56,7 +56,7 @@ func (a *analyzer) tcp(t time.Time, d Decoded) {
 	}
 
 	if !f.checked && len(d.Payload) > 0 {
-		a.classify(f, toServer, d.Payload)
+		a.classify(f, toServer, t, d.Payload)
 	}
 	if f.isHTTP && !f.httpBroken {
 		dir := f.resp
@@ -64,6 +64,10 @@ func (a *analyzer) tcp(t time.Time, d Decoded) {
 			dir = f.req
 		}
 		a.feedHTTP(f, dir, toServer, t, d)
+	} else if f.isTLS {
+		if !toServer && !f.tlsSrvDone && len(d.Payload) > 0 {
+			a.feedTLSServer(f, d.Payload)
+		}
 	} else if !f.isHTTP && !f.rdp && len(d.Payload) > 0 {
 		a.inspectSMB2(f, t, d.Payload)
 		if !f.isSMB && (f.conv == nil || f.conv.Application != "tls") && f.openWireProbes < maxOpenWireProbes {
@@ -122,7 +126,7 @@ func looksLikeRequest(p []byte) bool {
 // classify looks at the first payload of a connection, once. It identifies
 // protocols from their bytes, never from the port: RDP's connection request,
 // a TLS client hello, an HTTP request.
-func (a *analyzer) classify(f *flow, toServer bool, p []byte) {
+func (a *analyzer) classify(f *flow, toServer bool, t time.Time, p []byte) {
 	f.checked = true
 	switch {
 	case toServer && looksLikeRequest(p):
@@ -145,12 +149,33 @@ func (a *analyzer) classify(f *flow, toServer bool, p []byte) {
 				f.conv.RDPCookie = cookie
 			}
 			f.conv.RDPProtocols = protos
-		} else if sni, ok := parseSNI(p); ok && f.conv != nil {
-			if f.conv.Application == "" {
-				f.conv.Application = "tls"
+		} else if ch, ok := parseClientHello(p); ok {
+			f.isTLS = true
+			f.tlsRec = &TLSRecord{
+				Time:       t,
+				Client:     f.client.ip,
+				Server:     f.server.ip,
+				ClientPort: f.client.port,
+				ServerPort: f.server.port,
+				Version:    tlsVersionName(ch.MaxVersion),
+				ServerName: ch.SNI,
+				ALPN:       ch.ALPN,
+				JA3:        ch.JA3,
+				JA4:        ch.JA4,
 			}
-			if f.conv.TLSServerName == "" {
-				f.conv.TLSServerName = sni
+			if f.conv != nil {
+				if f.conv.Application == "" {
+					f.conv.Application = "tls"
+				}
+				if f.conv.TLSServerName == "" && ch.SNI != "" {
+					f.conv.TLSServerName = ch.SNI
+				}
+				if f.conv.TLSJA3 == "" {
+					f.conv.TLSJA3 = ch.JA3
+				}
+				if f.conv.TLSJA4 == "" {
+					f.conv.TLSJA4 = ch.JA4
+				}
 			}
 		}
 	}

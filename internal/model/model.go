@@ -769,6 +769,16 @@ const (
 	// ArtifactWindowsAppCompatSDB covers Windows Application Compatibility
 	// Shim Database (.sdb, "sdbf") files (MITRE T1546.011).
 	ArtifactWindowsAppCompatSDB = "windows_appcompat_sdb"
+
+	// ArtifactZeekLog covers Zeek (Bro) Network Security Monitoring logs in
+	// ASCII TSV (#separator/#fields) or JSON Lines format (conn, dns, http,
+	// ssl, x509, files, smb_*, kerberos, ntlm, rdp, ssh, smtp, ftp, dhcp,
+	// notice).
+	ArtifactZeekLog = "zeek_log"
+
+	// ArtifactSuricataEVE covers Suricata EVE JSON Lines telemetry (eve.json:
+	// alert, dns, http, tls, flow, ssh, smb, krb5, rdp, fileinfo, anomaly).
+	ArtifactSuricataEVE = "suricata_eve"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1334,6 +1344,25 @@ const (
 	// EventAppCompatShim is an executable shim, patch, or injected DLL entry
 	// recovered from a Windows Application Compatibility .sdb database.
 	EventAppCompatShim = "appcompat_shim"
+
+	// EventTLSHandshake records TLS ClientHello/ServerHello fingerprinting
+	// (SNI, ALPN, version, cipher, JA3, JA4, JA3S) and X.509 certificate
+	// metadata from PCAP, Zeek ssl/x509 logs, or Suricata EVE TLS records.
+	EventTLSHandshake = "tls_handshake"
+
+	// EventNetworkAlert records a network IDS/NSM alert or notice emitted by
+	// Suricata EVE (alert/anomaly) or Zeek (notice.log).
+	EventNetworkAlert = "network_alert"
+
+	// EventNetworkFileTransfer records a file observed in transit over the
+	// network (Zeek files.log/ftp.log, Suricata fileinfo, or PCAP file
+	// transfers), including hashes, MIME type, filename, and byte volume.
+	EventNetworkFileTransfer = "network_file_transfer"
+
+	// EventNetworkKerberos records a Kerberos authentication or service ticket
+	// exchange observed on the wire (Zeek kerberos.log, Suricata krb5, or
+	// PCAP port 88 dissector).
+	EventNetworkKerberos = "network_kerberos"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

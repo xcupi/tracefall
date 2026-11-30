@@ -234,6 +234,9 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		set("rdp_cookie_user", c.RDPCookie)
 		set("rdp_protocols_requested", c.RDPProtocols)
 		set("tls_server_name", c.TLSServerName)
+		set("ja3", c.TLSJA3)
+		set("ja4", c.TLSJA4)
+		set("ja3s", c.TLSJA3S)
 		set("openwire_class", c.OpenWireClass)
 		set("openwire_url", c.OpenWireURL)
 		if c.Application == "rdp" {
@@ -392,6 +395,46 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			FilePath:        firstNonEmpty(sm.File, sm.Share),
 			Extra:           ex,
 		}, fmt.Sprintf("smb:%d", i+1), raw)
+	}
+
+	// ---- TLS handshakes (JA3, JA4, JA3S, ALPN, X.509 leaf certificate)
+	for i, tl := range an.TLS {
+		ex := map[string]string{
+			"protocol":    "tcp",
+			"application": "tls",
+			"client_port": port(tl.ClientPort),
+			"server_port": port(tl.ServerPort),
+		}
+		set := func(k, v string) {
+			if v != "" {
+				ex[k] = v
+			}
+		}
+		set("tls_version", tl.Version)
+		set("tls_server_name", tl.ServerName)
+		set("tls_alpn", tl.ALPN)
+		set("ja3", tl.JA3)
+		set("ja4", tl.JA4)
+		set("ja3s", tl.JA3S)
+		set("tls_cipher", tl.ChosenCipher)
+		if tl.HasCert {
+			set("cert_subject", tl.CertSubject)
+			set("cert_issuer", tl.CertIssuer)
+			set("cert_serial", tl.CertSerial)
+			set("cert_not_before", rfc(tl.CertNotBefore))
+			set("cert_not_after", rfc(tl.CertNotAfter))
+			ex["cert_self_signed"] = strconv.FormatBool(tl.CertSelfSigned)
+			set("cert_sha256", tl.CertSHA256)
+		}
+		b.add(model.Event{
+			Timestamp:       tl.Time.UTC(),
+			EventType:       model.EventTLSHandshake,
+			NetworkSource:   tl.Client.String(),
+			NetworkDest:     tl.Server.String(),
+			NetworkDestPort: int(tl.ServerPort),
+			Extra:           ex,
+		}, fmt.Sprintf("tls:%d", i+1),
+			fmt.Sprintf("tls %s:%d -> %s:%d sni=%s ja3=%s ja4=%s ja3s=%s", tl.Client, tl.ClientPort, tl.Server, tl.ServerPort, tl.ServerName, tl.JA3, tl.JA4, tl.JA3S))
 	}
 
 	// ---- clocks
