@@ -84,8 +84,9 @@ func (a *analyzer) tcp(t time.Time, d Decoded) {
 			if f.server.port == 88 {
 				a.inspectKerberosTCP(f, t, d.Payload)
 			}
+			a.inspectTDS(f, toServer, t, d.Payload)
 			a.inspectSMB2(f, t, d.Payload)
-			if !f.isSMB && !f.isFTP && !f.isSMTP {
+			if !f.isSMB && !f.isFTP && !f.isSMTP && !f.isTDS {
 				a.inspectDCERPC(f, t, "tcp_rpc", d.Payload)
 			}
 			if !f.isSMB && (f.conv == nil || f.conv.Application != "tls") && f.openWireProbes < maxOpenWireProbes {

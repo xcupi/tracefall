@@ -922,6 +922,22 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Deauthentication floods, rogue open AP clones, and forced WPA 4-way handshake captures are primary wireless Adversary-in-the-Middle and offline credential harvesting indicators.",
 		Techniques: []string{"T1498", "T1557", "T1110.002"},
 	},
+	"sql-server-spawns-shell": {
+		Title:        "SQL Server process spawned a command shell, PowerShell, or LOLBin",
+		Detects:      "sqlservr.exe, sqlagent.exe, launchpad.exe, or SQL Reporting Services spawning cmd.exe, PowerShell, script hosts, recon utilities, or binaries in user-writable paths.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"Parent is sqlservr.exe/launchpad.exe (high), or command line contains encoded PowerShell, download cradle, recon/dump tokens, or user-writable binary path (critical for engine, high for SQL Agent)"},
+		Basis:      "Database engine processes spawning OS shells is the primary host-level execution artifact of xp_cmdshell, sp_OACreate, SQLCLR, and SQL Agent post-exploitation (T1505.001).",
+		Techniques: []string{"T1505.001", "T1059.003", "T1059.001"},
+	},
+	"sql-tds-suspicious-wire-command": {
+		Title:        "Suspicious SQL Server [MS-TDS] command observed on the wire",
+		Detects:      "Cleartext PCAP [MS-TDS] SQL Batch or RPC packets on TCP/1433 invoking xp_cmdshell, sp_OACreate, sp_configure, sp_addsrvrolemember, xp_dirtree, OPENROWSET, or login creation.",
+		BaseSeverity: "medium", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Invokes xp_cmdshell, sp_OACreate, sp_addsrvrolemember, xp_dirtree, or enables Ole Automation / CLR (severity to high)"},
+		Basis:      "Direct [MS-TDS] wire dissection exposes SQL remote code execution, server role escalation, and NTLM coercion even when SQL Server Audit or host Event Logs are missing.",
+		Techniques: []string{"T1505.001", "T1059", "T1187"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule
