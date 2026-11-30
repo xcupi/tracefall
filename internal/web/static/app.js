@@ -11435,6 +11435,8 @@ const CORR_LABELS = {
   web_to_host: "Web delivery to host",
   // One machine in the case reaching another.
   host_relation: "Host-to-host relation",
+  // Network telemetry correlated with endpoint process, DNS, or auth events.
+  network_to_endpoint: "Network-to-endpoint correlation",
 };
 
 // renderCorrelationsTab splits correlations into activity chains (a

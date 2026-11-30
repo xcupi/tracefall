@@ -225,6 +225,7 @@ type Analysis struct {
 	DHCP          []DHCPRecord
 	ARP           []ARPRecord
 	ICMP          []ICMPRecord
+	WiFi          []WiFiRecord
 	Clock         []ClockObservation
 	Notes         []string
 	Err           error // set when the read ended early; everything before it is valid
@@ -312,6 +313,7 @@ type analyzer struct {
 	ntpReq    map[ntpKey]time.Time
 	arpTable  map[netip.Addr]string
 	icmpPairs map[icmpKey]*ICMPRecord
+	wifi      *wifiState
 	keyLog    *KeyLog
 	notes     map[string]bool
 }
@@ -373,6 +375,12 @@ func (a *analyzer) packet(p Packet) {
 	st.LinkTypes[p.LinkType]++
 	if p.OrigLen > len(p.Data) {
 		st.Truncated++
+	}
+	if p.LinkType == LinkIEEE80211 || p.LinkType == LinkIEEE80211Radiotap {
+		if !a.inspectWiFi(p.Time, p.LinkType, p.Data) {
+			st.NotDecoded++
+		}
+		return
 	}
 	d, ok := Decode(p.LinkType, p.Data)
 	if !ok {
@@ -532,6 +540,7 @@ func (a *analyzer) finish() {
 	for _, rec := range a.icmpPairs {
 		a.an.ICMP = append(a.an.ICMP, *rec)
 	}
+	a.finalizeWiFi()
 	sort.SliceStable(a.an.HTTP, func(i, j int) bool { return a.an.HTTP[i].RequestAt.Before(a.an.HTTP[j].RequestAt) })
 	sort.SliceStable(a.an.SMB, func(i, j int) bool { return a.an.SMB[i].Time.Before(a.an.SMB[j].Time) })
 	sort.SliceStable(a.an.TLS, func(i, j int) bool { return a.an.TLS[i].Time.Before(a.an.TLS[j].Time) })

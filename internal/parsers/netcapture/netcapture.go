@@ -699,6 +699,47 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			fmt.Sprintf("icmp %s -> %s req=%d rep=%d max_payload=%d total_bytes=%d", ic.Src, ic.Dst, ic.EchoRequests, ic.EchoReplies, ic.MaxPayload, ic.TotalBytes))
 	}
 
+	// ---- Wireless 802.11 management & EAPOL observations
+	for i, wf := range an.WiFi {
+		ex := map[string]string{
+			"protocol":        "802.11",
+			"application":     "wifi",
+			"wifi_event_kind": wf.Kind,
+			"last_seen_utc":   rfc(wf.Last),
+			"frame_count":     strconv.FormatUint(wf.Count, 10),
+		}
+		set := func(k, v string) {
+			if v != "" {
+				ex[k] = v
+			}
+		}
+		set("wifi_ssid", wf.SSID)
+		set("wifi_bssid", wf.BSSID)
+		set("wifi_client_mac", wf.ClientMAC)
+		set("wifi_security", wf.Security)
+		if wf.Channel > 0 {
+			ex["wifi_channel"] = strconv.Itoa(wf.Channel)
+		}
+		if wf.Kind == "deauth_flood" {
+			ex["wifi_deauth_count"] = strconv.FormatUint(wf.Count, 10)
+			ex["wifi_reason_code"] = strconv.Itoa(int(wf.ReasonCode))
+		}
+		if wf.EAPOLMessages != "" {
+			ex["wifi_eapol_messages"] = wf.EAPOLMessages
+		}
+		if wf.EvilTwinConflict {
+			ex["wifi_evil_twin_conflict"] = "true"
+		}
+		b.add(model.Event{
+			Timestamp:     wf.First.UTC(),
+			EventType:     model.EventNetworkConnection,
+			NetworkSource: firstNonEmpty(wf.ClientMAC, wf.BSSID),
+			NetworkDest:   firstNonEmpty(wf.BSSID, wf.SSID),
+			Extra:         ex,
+		}, fmt.Sprintf("wifi:%d", i+1),
+			fmt.Sprintf("802.11 %s ssid=%q bssid=%s client=%s count=%d", wf.Kind, wf.SSID, wf.BSSID, wf.ClientMAC, wf.Count))
+	}
+
 	// ---- clocks
 	for i, c := range an.Clock {
 		ex := map[string]string{
