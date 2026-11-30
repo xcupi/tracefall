@@ -739,6 +739,16 @@ const (
 	// ArtifactWindowsSearchIndex covers Windows Search Index databases
 	// (Win7-10 ESE Windows.edb and Win11 SQLite Windows-gather.db / Windows.db).
 	ArtifactWindowsSearchIndex = "windows_search_index"
+
+	// ArtifactWindowsSYSVOLGPO covers Active Directory SYSVOL Group Policy
+	// artifacts: binary Registry.pol ([MS-GPREG]), GptTmpl.inf security
+	// templates, Group Policy Preferences (GPP) XML files, and scripts.ini.
+	ArtifactWindowsSYSVOLGPO = "windows_sysvol_gpo"
+
+	// ArtifactWindowsNTDSDit covers offline Active Directory NTDS.dit ESE
+	// databases audited read-only for account posture, delegation, sIDHistory,
+	// SPNs, and Shadow Credentials (without decrypting password hashes).
+	ArtifactWindowsNTDSDit = "windows_ntds_dit"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1273,6 +1283,15 @@ const (
 	// from Windows Search (Windows.edb, Windows-gather.db, or Windows.db),
 	// often surviving file deletion.
 	EventSearchIndexEntry = "search_index_entry"
+
+	// EventGPOPolicyEntry is a Group Policy setting recovered from SYSVOL
+	// (Registry.pol, GptTmpl.inf, GPP XML, or scripts.ini).
+	EventGPOPolicyEntry = "gpo_policy_entry"
+
+	// EventADAccountRecord is an Active Directory security principal posture
+	// record recovered read-only from NTDS.dit datatable (UAC flags, SPNs,
+	// sIDHistory, Shadow Credentials, RBCD, adminCount, timestamps).
+	EventADAccountRecord = "ad_account_record"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

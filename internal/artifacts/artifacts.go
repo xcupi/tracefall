@@ -651,6 +651,16 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Preserves indexed file paths, modification times, sizes, and text snippets (SystemIndex_PropertyStore / SystemIndex_Gthr) that frequently survive file deletion.",
 		note: "Read-only bounded scan across Win7-10 ESE Windows.edb and Win11 SQLite Windows-gather.db/Windows.db; reflects indexed state at crawl time.",
 	},
+	model.ArtifactWindowsSYSVOLGPO: {
+		label: "Active Directory SYSVOL GPO (Registry.pol / GptTmpl.inf / GPP XML)", family: FamilyOther, priority: PriorityHigh,
+		why:  "Exposes domain-wide Group Policy persistence, privilege assignments, Defender/security overrides, logon/startup scripts, and MS14-025 GPP cpassword credentials.",
+		note: "Static policy snapshot without per-entry edit timestamps; GPP cpassword values are flagged for presence and never decrypted or stored.",
+	},
+	model.ArtifactWindowsNTDSDit: {
+		label: "Active Directory NTDS.dit (Read-Only Posture Audit)", family: FamilyOther, priority: PriorityCritical,
+		why:  "Audits offline Active Directory principals for AS-REP Roasting (DONT_REQ_PREAUTH), Unconstrained Delegation, RBCD, sIDHistory, Shadow Credentials, privileged SPNs, and adminCount.",
+		note: "Strictly read-only ESE datatable inspection via internal/ese; password hash columns (unicodePwd/dBCSPwd/supplementalCredentials) are never read or decrypted.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",

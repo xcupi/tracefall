@@ -373,6 +373,10 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.SourceReference, e.Extra["job_id"], e.Extra["remote_url"], e.Extra["local_path"], e.Extra["notify_cmdline"])
 	case ArtifactWindowsSearchIndex:
 		parts = append(parts, e.SourceReference, e.Extra["document_id"], e.Extra["item_url"], e.FilePath)
+	case ArtifactWindowsSYSVOLGPO:
+		parts = append(parts, e.SourceReference, e.Extra["gpo_guid"], e.Extra["gpo_file_kind"], e.Extra["policy_key"], e.Extra["policy_value"], e.Extra["policy_data"])
+	case ArtifactWindowsNTDSDit:
+		parts = append(parts, e.SourceReference, e.Extra["sam_account_name"], e.Extra["object_sid"], e.Extra["dnt"])
 	}
 	if e.EventType == EventSMBShareAccess {
 		parts = append(parts, e.NetworkSource, e.Extra["share_name"], e.Extra["relative_target_name"], e.Extra["access_mask"])
