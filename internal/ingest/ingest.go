@@ -30,6 +30,7 @@ import (
 	"tracefall/internal/model"
 	"tracefall/internal/parsers"
 	"tracefall/internal/parsers/activitiescache"
+	"tracefall/internal/parsers/appcompatsdb"
 	"tracefall/internal/parsers/authlog"
 	"tracefall/internal/parsers/bashhistory"
 	"tracefall/internal/parsers/bitsqmgr"
@@ -74,21 +75,25 @@ import (
 	"tracefall/internal/parsers/prefetchraw"
 	"tracefall/internal/parsers/pshistory"
 	"tracefall/internal/parsers/pstranscript"
+	"tracefall/internal/parsers/rdpcache"
 	"tracefall/internal/parsers/recmd"
 	recyclebinparser "tracefall/internal/parsers/recyclebin"
 	recyclebincontentparser "tracefall/internal/parsers/recyclebincontent"
 	"tracefall/internal/parsers/registry"
+	"tracefall/internal/parsers/rmmlogs"
 	"tracefall/internal/parsers/scheduledtasks"
 	"tracefall/internal/parsers/setupapi"
 	"tracefall/internal/parsers/sqltrace"
 	"tracefall/internal/parsers/srum"
 	"tracefall/internal/parsers/syslog"
 	"tracefall/internal/parsers/sysvolgpo"
+	"tracefall/internal/parsers/thumbcache"
 	"tracefall/internal/parsers/usnjrnl"
 	"tracefall/internal/parsers/velociraptor"
 	"tracefall/internal/parsers/volatility"
 	"tracefall/internal/parsers/webaccess"
 	"tracefall/internal/parsers/webcache"
+	"tracefall/internal/parsers/winetl"
 	"tracefall/internal/parsers/winpca"
 	"tracefall/internal/parsers/winsearch"
 	"tracefall/internal/parsers/winwer"
@@ -129,6 +134,11 @@ func Registry() []parsers.ArtifactParser {
 		winsearch.New(),
 		sysvolgpo.New(),
 		ntds.New(),
+		thumbcache.New(),
+		rdpcache.New(),
+		winetl.New(),
+		rmmlogs.New(),
+		appcompatsdb.New(),
 		pshistory.New(),
 		pstranscript.New(),
 		// Linux shell, login, audit, bodyfile, and persistence records.

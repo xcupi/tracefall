@@ -661,6 +661,31 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Audits offline Active Directory principals for AS-REP Roasting (DONT_REQ_PREAUTH), Unconstrained Delegation, RBCD, sIDHistory, Shadow Credentials, privileged SPNs, and adminCount.",
 		note: "Strictly read-only ESE datatable inspection via internal/ese; password hash columns (unicodePwd/dBCSPwd/supplementalCredentials) are never read or decrypted.",
 	},
+	model.ArtifactWindowsThumbcache: {
+		label: "Windows Explorer Thumbcache (thumbcache_*.db)", family: FamilyMedia, priority: PriorityMedium,
+		why:  "Preserves cached image thumbnail metadata, identifier strings, CRC-64 checksums, and SHA-256 digests (CMMM v20-v32) proving visual file presence even after deletion.",
+		note: "Thumbcache entries carry no per-entry timestamps; correlates with Windows.edb/ShellBags via ThumbcacheID.",
+	},
+	model.ArtifactWindowsRDPBitmapCache: {
+		label: "Windows RDP Bitmap Cache (Cache*.bin / bcache*.bmc)", family: FamilyNetwork, priority: PriorityMedium,
+		why:  "Proves outbound Remote Desktop visual activity by cataloging cached 64x64 screen bitmap tiles (RDP8bmp / bcache) from mstsc.exe client profiles.",
+		note: "Bitmap cache files carry no per-tile timestamps; tile counts, key hashes, and cache digests corroborate Terminal Server Client MRU history.",
+	},
+	model.ArtifactWindowsETL: {
+		label: "Windows Event Trace Log (.etl)", family: FamilyEventLog, priority: PriorityHigh,
+		why:  "Recovers ETW session headers and EVENT_RECORD metadata (UTC timestamps, PIDs, TIDs, Provider GUIDs, Event IDs) natively on Linux without Windows TDH APIs.",
+		note: "Parses _WMI_BUFFER_HEADER and EVENT_HEADER records in bounded mode; provider-specific binary payloads remain raw.",
+	},
+	model.ArtifactRMMLog: {
+		label: "RMM Remote Access Logs (AnyDesk / TeamViewer / ScreenConnect)", family: FamilyNetwork, priority: PriorityHigh,
+		why:  "Captures remote operator IDs, source IPs, incoming/outgoing sessions, and file transfers from commonly abused Remote Monitoring & Management tools (MITRE T1219).",
+		note: "Supports AnyDesk ad.trace/ad_svc.trace, TeamViewer Connections_incoming.txt/Logfile, and ScreenConnect session logs.",
+	},
+	model.ArtifactWindowsAppCompatSDB: {
+		label: "Windows AppCompat Shim Database (.sdb)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Decodes binary Application Compatibility Shim Databases (sdbf) to expose custom executable shims, DLL injections, and patches installed for persistence (MITRE T1546.011).",
+		note: "Flags custom non-OS .sdb databases while ignoring stock Windows AppPatch system databases (sysmain.sdb, drvmain.sdb, etc.).",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",
