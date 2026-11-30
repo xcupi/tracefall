@@ -948,6 +948,7 @@ const ARTIFACT_TYPE_LABELS = {
   linux_kdump: "Linux kernel crash dump (kdump)",
   windows_pca: "Windows 11 Program Compatibility Assistant (PCA)",
   bodyfile: "Sleuth Kit Bodyfile (MACB timeline)",
+  php_error_log: "PHP / WordPress debug & error log",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1265,6 +1266,7 @@ const EVENT_CATEGORIES = {
   memory_linux_syscall_hook: "system",
   memory_linux_kmsg: "system",
   memory_linux_envvar: "execution",
+  php_error: "system",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
