@@ -65,6 +65,8 @@ import (
 	"tracefall/internal/parsers/mssql"
 	"tracefall/internal/parsers/mssqlxe"
 	"tracefall/internal/parsers/netcapture"
+	"tracefall/internal/parsers/netfirewall"
+	"tracefall/internal/parsers/netflow"
 	"tracefall/internal/parsers/notepadpp"
 	"tracefall/internal/parsers/ntds"
 	"tracefall/internal/parsers/packagelog"
@@ -84,6 +86,7 @@ import (
 	"tracefall/internal/parsers/scheduledtasks"
 	"tracefall/internal/parsers/setupapi"
 	"tracefall/internal/parsers/sqltrace"
+	"tracefall/internal/parsers/squidlog"
 	"tracefall/internal/parsers/srum"
 	"tracefall/internal/parsers/suricata"
 	"tracefall/internal/parsers/syslog"
@@ -201,6 +204,9 @@ func Registry() []parsers.ArtifactParser {
 		// collide with container, database, or generic JSON logs.
 		zeek.New(),
 		suricata.New(),
+		squidlog.New(),
+		netflow.New(),
+		netfirewall.New(),
 		// Roadmap item 4: the combined Volatility output for a memory
 		// image. Detected by its fixed name and confirmed by its schema
 		// marker, so nothing else can be claimed as one.

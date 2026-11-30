@@ -779,6 +779,19 @@ const (
 	// ArtifactSuricataEVE covers Suricata EVE JSON Lines telemetry (eve.json:
 	// alert, dns, http, tls, flow, ssh, smb, krb5, rdp, fileinfo, anomaly).
 	ArtifactSuricataEVE = "suricata_eve"
+
+	// ArtifactSquidLog covers Squid Web Proxy native access.log files
+	// (including CONNECT tunnels, MIME types, and user attribution).
+	ArtifactSquidLog = "squid_proxy_log"
+
+	// ArtifactNetFlow covers NetFlow v5/v9, IPFIX (RFC 7011), and nfdump
+	// CSV/JSON network flow telemetry exports.
+	ArtifactNetFlow = "netflow_ipfix"
+
+	// ArtifactPerimeterFirewall covers enterprise perimeter firewall logs:
+	// Cisco ASA syslog, Palo Alto PAN-OS TRAFFIC/THREAT CSV, Fortinet
+	// FortiGate key=value logs, and pfSense/OPNsense filterlog.
+	ArtifactPerimeterFirewall = "perimeter_firewall_log"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,

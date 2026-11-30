@@ -898,6 +898,14 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Decoding DCE/RPC interface UUIDs and opnums directly from packet captures exposes DCSync, NTLM coercion, and remote execution even without host Event Logs.",
 		Techniques: []string{"T1003.006", "T1187", "T1569.002", "T1053.005", "T1021.002"},
 	},
+	"network-proxy-tunnel-or-suspicious-download": {
+		Title:        "Suspicious Squid web proxy CONNECT tunnel, payload download, or denial burst",
+		Detects:      "Squid proxy CONNECT tunnels to external bare IPs or non-443 ports, downloads of executable/script/archive MIME types or extensions, or bursts of >=10 denied proxy requests from one client.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"CONNECT tunnel directly to an external bare IP or executable/script download from an external bare IP (severity and confidence to high)"},
+		Basis:      "Corporate web proxies record outbound CONNECT tunnels and payload MIME types that often reveal C2 egress bypass and tool staging even when TLS payloads are encrypted.",
+		Techniques: []string{"T1090", "T1105", "T1071.001"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule
