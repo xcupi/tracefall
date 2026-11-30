@@ -949,6 +949,10 @@ const ARTIFACT_TYPE_LABELS = {
   windows_pca: "Windows 11 Program Compatibility Assistant (PCA)",
   bodyfile: "Sleuth Kit Bodyfile (MACB timeline)",
   php_error_log: "PHP / WordPress debug & error log",
+  windows_usb_device: "Windows USB & Mounted Volumes (Registry)",
+  windows_rdp_client_mru: "Windows Outbound RDP Client History (Registry)",
+  windows_wordwheel_query: "Windows Explorer Search History (WordWheelQuery)",
+  windows_feature_usage: "Windows 10/11 Explorer FeatureUsage (Registry)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1267,6 +1271,11 @@ const EVENT_CATEGORIES = {
   memory_linux_kmsg: "system",
   memory_linux_envvar: "execution",
   php_error: "system",
+  smb_share_access: "network",
+  device_activity: "filesystem",
+  rdp_client_history: "network",
+  user_search_query: "user_activity",
+  app_feature_usage: "execution",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",

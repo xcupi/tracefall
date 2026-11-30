@@ -58,6 +58,8 @@ func normalizeWinServerExtEvent(ev *model.Event, in Input) (handled, mapped bool
 		return normalizeOpenSSHEvent(ev, in)
 	case in.EventID == 4662 || in.EventID == 5136:
 		return normalizeDirectoryServiceEvent(ev, in)
+	case in.EventID == 5140 || in.EventID == 5145:
+		return normalizeSMBShareAccessEvent(ev, in)
 	default:
 		return false, false
 	}
@@ -474,6 +476,50 @@ func normalizeDirectoryServiceEvent(ev *model.Event, in Input) (handled, mapped 
 	default:
 		return false, false
 	}
+}
+
+// normalizeSMBShareAccessEvent maps Windows Security Event IDs 5140 (network
+// share object accessed) and 5145 (detailed file share object access check).
+func normalizeSMBShareAccessEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	ch := strings.ToLower(strings.TrimSpace(in.Channel))
+	if ch != "" && ch != "security" {
+		return false, false
+	}
+	p := in.Data
+	shareName := strings.TrimSpace(firstNonEmpty(p["ShareName"], p["ShareLocalPath"]))
+	relTarget := strings.TrimSpace(p["RelativeTargetName"])
+	ip := dashToEmpty(strings.TrimSpace(firstNonEmpty(p["IpAddress"], p["SourceAddress"], in.RemoteHost)))
+	if shareName == "" && relTarget == "" && ip == "" {
+		return true, false
+	}
+	ev.EventType = model.EventSMBShareAccess
+	ev.User = firstNonEmpty(dashToEmpty(strings.TrimSpace(p["SubjectUserName"])), ev.User)
+	ev.NetworkSource = ip
+	if relTarget != "" && shareName != "" {
+		ev.FilePath = strings.TrimRight(shareName, `\`) + `\` + strings.TrimLeft(relTarget, `\`)
+	} else {
+		ev.FilePath = firstNonEmpty(shareName, relTarget)
+	}
+	setExtra(ev, "actor_domain", p["SubjectDomainName"])
+	setExtra(ev, "actor_sid", p["SubjectUserSid"])
+	setExtra(ev, "logon_id", p["SubjectLogonId"])
+	setExtra(ev, "object_type", p["ObjectType"])
+	setExtra(ev, "share_name", shareName)
+	setExtra(ev, "share_local_path", p["ShareLocalPath"])
+	setExtra(ev, "relative_target_name", truncateExtra(relTarget, winServerFieldBytes))
+	setExtra(ev, "source_port", dashToEmpty(strings.TrimSpace(p["IpPort"])))
+	setExtra(ev, "access_mask", p["AccessMask"])
+	setExtra(ev, "access_list", truncateExtra(p["AccessList"], winServerFieldBytes))
+	if in.EventID == 5145 {
+		ev.Extra["action"] = "smb_share_object_checked"
+		ev.Extra["evidence_meaning"] = "Security auditing recorded a detailed file-share object access check (5145) naming the share, relative file path, and client IP."
+	} else {
+		ev.Extra["action"] = "smb_share_accessed"
+		ev.Extra["evidence_meaning"] = "Security auditing recorded a network share connection (5140) naming the share and client IP."
+	}
+	ev.Extra["outcome"] = "observed"
+	ev.Extra["limitations"] = "Administrative tools, backup agents, and Group Policy access shares such as SYSVOL/IPC$/ADMIN$ routinely; corroborate with logon (4624), service creation (7045), or file creation."
+	return true, true
 }
 
 var (

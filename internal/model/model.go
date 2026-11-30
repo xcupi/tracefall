@@ -701,6 +701,22 @@ const (
 	// whose entries begin with PHP's native "[dd-Mon-yyyy HH:MM:SS TZ]" header
 	// (including multi-line database error queries and stack traces).
 	ArtifactPHPErrorLog = "php_error_log"
+
+	// ArtifactUSBDevice covers Windows USB and removable-volume registry records
+	// (SYSTEM\...\Enum\USBSTOR, Enum\USB, MountedDevices, and NTUSER MountPoints2).
+	ArtifactUSBDevice = "windows_usb_device"
+
+	// ArtifactRDPClientMRU covers outbound Windows RDP client history recorded in
+	// NTUSER.DAT under Software\Microsoft\Terminal Server Client\{Default,Servers}.
+	ArtifactRDPClientMRU = "windows_rdp_client_mru"
+
+	// ArtifactWordWheelQuery covers Windows Explorer search queries recorded in
+	// NTUSER.DAT under Explorer\WordWheelQuery.
+	ArtifactWordWheelQuery = "windows_wordwheel_query"
+
+	// ArtifactFeatureUsage covers Windows 10/11 Explorer FeatureUsage execution
+	// counters (AppSwitched, AppLaunch, ShowJumpView) in NTUSER.DAT.
+	ArtifactFeatureUsage = "windows_feature_usage"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1201,6 +1217,26 @@ const (
 	// EventPHPError is one PHP error_log or WordPress WP_DEBUG_LOG entry
 	// (warning, notice, fatal/parse error, or database error query).
 	EventPHPError = "php_error"
+
+	// EventSMBShareAccess is a Windows Security Event ID 5140 (network share
+	// accessed) or 5145 (detailed file share object access check).
+	EventSMBShareAccess = "smb_share_access"
+
+	// EventDeviceActivity is a USB or removable volume registry record
+	// (USBSTOR, USB, MountedDevices, or MountPoints2).
+	EventDeviceActivity = "device_activity"
+
+	// EventRDPClientHistory is an outbound Windows RDP client history entry
+	// (Terminal Server Client Default MRU or Servers UsernameHint).
+	EventRDPClientHistory = "rdp_client_history"
+
+	// EventUserSearchQuery is a user-entered Windows Explorer search term
+	// recorded in WordWheelQuery.
+	EventUserSearchQuery = "user_search_query"
+
+	// EventAppFeatureUsage is a Windows 10/11 Explorer FeatureUsage execution
+	// or interaction counter (AppSwitched, AppLaunch, ShowJumpView).
+	EventAppFeatureUsage = "app_feature_usage"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits
