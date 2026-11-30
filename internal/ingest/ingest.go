@@ -65,6 +65,7 @@ import (
 	"tracefall/internal/parsers/mssqlxe"
 	"tracefall/internal/parsers/netcapture"
 	"tracefall/internal/parsers/notepadpp"
+	"tracefall/internal/parsers/ntds"
 	"tracefall/internal/parsers/packagelog"
 	"tracefall/internal/parsers/pecmd"
 	"tracefall/internal/parsers/pfirewall"
@@ -82,6 +83,7 @@ import (
 	"tracefall/internal/parsers/sqltrace"
 	"tracefall/internal/parsers/srum"
 	"tracefall/internal/parsers/syslog"
+	"tracefall/internal/parsers/sysvolgpo"
 	"tracefall/internal/parsers/usnjrnl"
 	"tracefall/internal/parsers/velociraptor"
 	"tracefall/internal/parsers/volatility"
@@ -125,6 +127,8 @@ func Registry() []parsers.ArtifactParser {
 		hostsfile.New(),
 		bitsqmgr.New(),
 		winsearch.New(),
+		sysvolgpo.New(),
+		ntds.New(),
 		pshistory.New(),
 		pstranscript.New(),
 		// Linux shell, login, audit, bodyfile, and persistence records.

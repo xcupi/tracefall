@@ -795,6 +795,22 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "The BITS queue database retains persistent transfer jobs and NotifyCmdLine triggers across reboots and often retains defunct rows after job deletion.",
 		Techniques: []string{"T1197", "T1105", "T1059"},
 	},
+	"ad-sysvol-gpo-suspicious-policy": {
+		Title:        "Suspicious Active Directory SYSVOL GPO policy or MS14-025 cpassword",
+		Detects:      "SYSVOL Group Policy entries containing MS14-025 GPP cpassword credentials, Defender/WDigest/Run-key overrides in Registry.pol, non-default high-risk privileges or local Administrators grants in GptTmpl.inf, or suspicious script/task commands in GPP XML or scripts.ini.",
+		BaseSeverity: "high", BaseConfidence: "medium", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"GPP XML contains an embedded cpassword attribute (MS14-025, severity to critical and confidence to high)"},
+		Basis:      "SYSVOL GPO modifications deploy immediately across domain-joined systems and are a primary domain-wide persistence and credential-exposure vector.",
+		Techniques: []string{"T1484.001", "T1552.006", "T1562.001", "T1053.005", "T1098"},
+	},
+	"ad-ntds-suspicious-account-config": {
+		Title:        "Suspicious Active Directory account posture in offline NTDS.dit",
+		Detects:      "Offline NTDS.dit principals carrying sIDHistory, Shadow Credentials (msDS-KeyCredentialLink), RBCD (msDS-AllowedToActOnBehalfOfOtherIdentity), DONT_REQ_PREAUTH (AS-REP Roastable), non-DC Unconstrained Delegation, or privileged adminCount=1 user SPNs.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"Principal has sIDHistory populated (severity to critical), or Shadow Credentials, RBCD, DONT_REQ_PREAUTH, or non-DC Unconstrained Delegation (severity and confidence to high)"},
+		Basis:      "Auditing NTDS.dit datatable posture directly exposes stealthy Active Directory persistence and Kerberos abuse conditions without accessing or decrypting password hashes.",
+		Techniques: []string{"T1134.005", "T1556.006", "T1134.001", "T1558.004", "T1558.003", "T1098"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

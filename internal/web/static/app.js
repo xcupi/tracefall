@@ -958,6 +958,8 @@ const ARTIFACT_TYPE_LABELS = {
   hosts_file: "System Hosts File (hosts)",
   windows_bits_qmgr: "Windows BITS Queue Database (qmgr.db / qmgr*.dat)",
   windows_search_index: "Windows Search Index (Windows.edb / Windows-gather.db)",
+  windows_sysvol_gpo: "Active Directory SYSVOL GPO (Registry.pol / GptTmpl.inf / GPP XML)",
+  windows_ntds_dit: "Active Directory NTDS.dit (Read-Only Posture Audit)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1284,6 +1286,8 @@ const EVENT_CATEGORIES = {
   application_crash: "execution",
   hosts_entry: "network",
   search_index_entry: "filesystem",
+  gpo_policy_entry: "persistence",
+  ad_account_record: "authentication",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
