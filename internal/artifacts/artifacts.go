@@ -591,6 +591,16 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Preserves Linux kernel utsname, panic timestamp, CPU count, and VMCOREINFO metadata (OSRELEASE, KERNELOFFSET, CRASHTIME) from kernel crash dumps.",
 		note: "Bounded metadata reader: inspects only the flattened makedumpfile header / disk_dump_header and VMCOREINFO block without loading full physical memory pages.",
 	},
+	model.ArtifactWindowsPCA: {
+		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",
+		note: "PcaAppLaunchDic.txt records the latest GUI execution time per path; PcaGeneralDb0/1.txt is an append-only compatibility event log with ProgramId and exit/block details.",
+	},
+	model.ArtifactBodyfile: {
+		label: "Sleuth Kit Bodyfile (MACB timeline)", family: FamilyFileSystem, priority: PriorityHigh,
+		why:  "Provides Unix epoch UTC filesystem metadata timestamps (atime, mtime, ctime, crtime), modes, UID/GID, inodes, and sizes exported by fls or UAC.",
+		note: "Filesystem metadata only: records file MACB state as captured, not who created or executed the file. High-volume static OS package trees are bounded on large host timelines.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",

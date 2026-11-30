@@ -35,6 +35,8 @@ const (
 	AuthBypassWebshell  = "auth_bypass_webshell"
 	Shellshock          = "shellshock"
 	PHPCGIExploit       = "php_cgi_exploitation"
+	CredentialStuffing  = "credential_stuffing"
+	RESTBatchAbuse      = "rest_batch_abuse"
 )
 
 // Techniques returns the ATT&CK techniques a category corresponds to.
@@ -52,6 +54,10 @@ func Techniques(category string) []string {
 		return []string{"T1190", "T1059.004"}
 	case PHPCGIExploit:
 		return []string{"T1190", "T1505.003"}
+	case CredentialStuffing:
+		return []string{"T1110.001"}
+	case RESTBatchAbuse:
+		return []string{"T1190"}
 	default:
 		return []string{"T1190"}
 	}
@@ -89,6 +95,10 @@ func Label(category string) string {
 		return "Shellshock bash function injection"
 	case PHPCGIExploit:
 		return "PHP or CGI exploitation probe"
+	case CredentialStuffing:
+		return "web login brute-force / credential stuffing"
+	case RESTBatchAbuse:
+		return "WordPress REST API batch endpoint abuse (HTTP 207 Multi-Status)"
 	}
 	return category
 }
@@ -422,4 +432,39 @@ func IsTomcatManagerDeploy(method, uri, status string) bool {
 		return strings.Contains(path, "/manager/text/deploy")
 	}
 	return false
+}
+
+var (
+	loginPostPathRe = regexp.MustCompile(`(?i)(?:^|/)(?:wp-login\.php|xmlrpc\.php|admin/login|api/(?:v\d+/)?(?:auth/)?login|signin|login)(?:[/?#]|$)`)
+	wpRestBatchRe   = regexp.MustCompile(`(?i)(?:/wp-json/batch/v1(?:[/?#]|$)|[?&]rest_route=/batch/v1(?:[&#]|$))`)
+)
+
+// IsLoginPostRequest reports whether a request is an HTTP POST to a web login
+// or authentication endpoint (e.g. /wp-login.php, /xmlrpc.php, /api/login).
+func IsLoginPostRequest(method, uri string) bool {
+	if !strings.EqualFold(strings.TrimSpace(method), "POST") {
+		return false
+	}
+	return loginPostPathRe.MatchString(Decode(uri))
+}
+
+// IsWordPressRESTBatch207 reports whether a request is an HTTP POST to the
+// WordPress REST API batch endpoint (/wp-json/batch/v1 or
+// /?rest_route=/batch/v1) answered with HTTP 207 Multi-Status (or 2xx), where
+// up to 25 sub-requests can be multiplexed inside a single logged entry.
+func IsWordPressRESTBatch207(method, uri, status string) bool {
+	if !strings.EqualFold(strings.TrimSpace(method), "POST") {
+		return false
+	}
+	if status != "207" && (len(status) != 3 || status[0] != '2') {
+		return false
+	}
+	return wpRestBatchRe.MatchString(Decode(uri))
+}
+
+// IsAutomatedUserAgent reports whether a User-Agent string belongs to a
+// scripted HTTP client or security scanner rather than an interactive browser.
+func IsAutomatedUserAgent(ua string) bool {
+	u := strings.TrimSpace(ua)
+	return u == "" || nonBrowserUARe.MatchString(u) || scannerAgents.MatchString(u)
 }

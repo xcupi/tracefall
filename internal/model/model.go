@@ -685,6 +685,17 @@ const (
 	// format or standard kdump disk_dump_header) parsed for bounded utsname,
 	// crash timestamp, and VMCOREINFO metadata.
 	ArtifactLinuxKdump = "linux_kdump"
+
+	// ArtifactWindowsPCA is a Windows 11 22H2+ Program Compatibility Assistant
+	// (PCA) text log (PcaAppLaunchDic.txt, PcaGeneralDb0.txt, PcaGeneralDb1.txt)
+	// written by PcaSvc under C:\Windows\appcompat\pca\. All recorded timestamps
+	// are UTC.
+	ArtifactWindowsPCA = "windows_pca"
+
+	// ArtifactBodyfile is a Sleuth Kit 3.x 11-column pipe-delimited filesystem
+	// metadata timeline (bodyfile.txt / *.bodyfile, e.g. from fls or UAC).
+	// Records carry Unix epoch UTC MACB timestamps (atime, mtime, ctime, crtime).
+	ArtifactBodyfile = "bodyfile"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1175,6 +1186,12 @@ const (
 	// failure, or server lifecycle record logged by a database engine such
 	// as PostgreSQL.
 	EventDatabaseQuery = "database_query"
+
+	// EventWindowsPCA is one Windows 11 Program Compatibility Assistant (PCA)
+	// entry from PcaAppLaunchDic.txt (last GUI execution time, UTC) or
+	// PcaGeneralDb0/1.txt (compatibility / abnormal-exit / blocked-driver /
+	// installer-failure record, UTC).
+	EventWindowsPCA = "windows_pca_entry"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

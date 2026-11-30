@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -110,12 +111,44 @@ var contextPlan = []struct {
 	{"hivelist", []string{"windows.registry.hivelist.HiveList"}},
 }
 
+type pluginSpec struct {
+	logical    string
+	candidates []string
+}
+
 var plan = append(append([]struct {
 	logical    string
 	candidates []string
 }{}, detectionPlan...), contextPlan...)
 
-const infoPlugin = "windows.info.Info"
+// linuxPlan is the ordered Volatility 3 Linux plugin set: rootkit/hook
+// detection plugins first, then process, network, shell, module, kernel log,
+// environment, and interface context plugins. Prefers canonical v2.28+
+// linux.malware.* namespaces with legacy linux.* fallbacks.
+var linuxPlan = []pluginSpec{
+	// Detection plugins first.
+	{"linux_hidden_modules", []string{"linux.malware.hidden_modules.Hidden_modules", "linux.hidden_modules.Hidden_modules"}},
+	{"linux_modxview", []string{"linux.malware.modxview.Modxview", "linux.modxview.Modxview"}},
+	{"linux_check_ftrace", []string{"linux.tracing.ftrace.CheckFtrace"}},
+	{"linux_check_tracepoints", []string{"linux.tracing.tracepoints.CheckTracepoints"}},
+	{"linux_check_syscall", []string{"linux.malware.check_syscall.Check_syscall", "linux.check_syscall.Check_syscall"}},
+	// Context plugins next.
+	{"linux_pslist", []string{"linux.pslist.PsList"}},
+	{"linux_psaux", []string{"linux.psaux.PsAux"}},
+	{"linux_sockstat", []string{"linux.sockstat.Sockstat"}},
+	{"linux_bash", []string{"linux.bash.Bash"}},
+	{"linux_lsmod", []string{"linux.lsmod.Lsmod"}},
+	{"linux_kmsg", []string{"linux.kmsg.Kmsg"}},
+	{"linux_envars", []string{"linux.envars.Envars"}},
+	{"linux_ip_addr", []string{"linux.ip.Addr"}},
+	{"linux_kthreads", []string{"linux.kthreads.Kthreads"}},
+}
+
+const (
+	infoPlugin          = "windows.info.Info"
+	bannersPlugin       = "banners.Banners"
+	linuxBoottimePlugin = "linux.boottime.Boottime"
+)
 
 // Identity is what Volatility says about an image before any analysis.
 type Identity struct {
@@ -125,10 +158,9 @@ type Identity struct {
 	available  map[string]bool
 }
 
-// Identify runs windows.info, the cheapest plugin that proves Volatility
-// can read the image at all. It fails with ErrSymbols when it cannot, and the
-// returned error says which kernel PDB the image contains and whether its
-// symbol table is installed (see Runner.explainSymbolError).
+// Identify probes windows.info first (preserving Windows behavior), and if
+// that fails and this Volatility offers Linux plugins, probes banners.Banners
+// and linux.boottime.Boottime to identify Linux memory images.
 func Identify(ctx context.Context, r *Runner, image string) (Identity, error) {
 	id := Identity{Isolation: string(r.Isolation()), Info: map[string]string{}}
 	version, err := r.Version(ctx)
@@ -140,21 +172,96 @@ func Identify(ctx context.Context, r *Runner, image string) (Identity, error) {
 		return id, err
 	}
 	out, _, err := r.Run(ctx, image, infoPlugin)
-	if err != nil {
-		return id, fmt.Errorf("identifying the image: %w", r.explainSymbolError(ctx, image, err))
+	if err == nil {
+		rows, parseErr := ParseRows(out)
+		if parseErr != nil {
+			return id, parseErr
+		}
+		for _, row := range rows {
+			k, _ := row["Variable"].(string)
+			v, _ := row["Value"].(string)
+			if k != "" {
+				id.Info[k] = v
+			}
+		}
+		id.Info["OS"] = "windows"
+		return id, nil
 	}
-	rows, err := ParseRows(out)
-	if err != nil {
-		return id, err
-	}
-	for _, row := range rows {
-		k, _ := row["Variable"].(string)
-		v, _ := row["Value"].(string)
-		if k != "" {
-			id.Info[k] = v
+
+	// Probe Linux memory image if this Volatility offers Linux plugins and
+	// Windows identification failed due to missing/unmatched symbols or layer.
+	if (errors.Is(err, ErrSymbols) || errors.Is(err, ErrUnrecognised)) && id.available[linuxBoottimePlugin] {
+		linuxID, linuxErr, isLinux := identifyLinux(ctx, r, image, id)
+		if isLinux {
+			return linuxID, linuxErr
 		}
 	}
-	return id, nil
+	return id, fmt.Errorf("identifying the image: %w", r.explainSymbolError(ctx, image, err))
+}
+
+func identifyLinux(ctx context.Context, r *Runner, image string, id Identity) (Identity, error, bool) {
+	banner := ""
+	if id.available[bannersPlugin] {
+		if bout, _, berr := r.Run(ctx, image, bannersPlugin); berr == nil {
+			if brows, perr := ParseRows(bout); perr == nil {
+				banner = pickLinuxBanner(brows)
+			}
+		}
+	}
+	// If banners.Banners ran and found no Linux banner at all, avoid running
+	// linux.boottime on non-Linux dumps (fast path for missing Windows symbols).
+	if id.available[bannersPlugin] && banner == "" {
+		return id, nil, false
+	}
+	out, _, err := r.Run(ctx, image, linuxBoottimePlugin)
+	if err != nil {
+		if banner != "" {
+			if errors.Is(err, ErrSymbols) || errors.Is(err, ErrUnrecognised) {
+				return id, fmt.Errorf("identifying Linux memory image: kernel banner %q matched no installed Volatility 3 ISF symbol table; place the matching Linux ISF (.json/.json.gz/.json.xz) beside the memory image or in TRACEFALL_VOLATILITY_SYMBOLS: %w", banner, ErrSymbols), true
+			}
+			return id, fmt.Errorf("identifying Linux memory image (%q): %w", banner, err), true
+		}
+		return id, nil, false
+	}
+	rows, parseErr := ParseRows(out)
+	if parseErr != nil {
+		return id, parseErr, true
+	}
+	id.Info["OS"] = "linux"
+	if banner != "" {
+		id.Info["LinuxBanner"] = banner
+	}
+	for _, row := range rows {
+		if bt, ok := row["Boot Time"].(string); ok && strings.TrimSpace(bt) != "" {
+			id.Info["BootTime"] = strings.TrimSpace(bt)
+			break
+		}
+	}
+	return id, nil, true
+}
+
+func pickLinuxBanner(rows []map[string]any) string {
+	best := ""
+	bestClean := false
+	for _, r := range rows {
+		b, _ := r["Banner"].(string)
+		b = strings.TrimSpace(b)
+		if !strings.HasPrefix(b, "Linux version ") || len(b) >= 400 {
+			continue
+		}
+		clean := strings.Count(b, "(") == strings.Count(b, ")") && strings.Contains(b, "UTC")
+		switch {
+		case best == "":
+			best, bestClean = b, clean
+		case clean && !bestClean:
+			best, bestClean = b, true
+		case clean == bestClean && strings.Contains(b, "UTC") && !strings.Contains(best, "UTC"):
+			best, bestClean = b, clean
+		case clean && bestClean && len(b) < len(best):
+			best = b
+		}
+	}
+	return best
 }
 
 // Collect runs the Windows plugin set against image.
@@ -188,20 +295,34 @@ func Collect(ctx context.Context, r *Runner, image string, progress func(plugin 
 	}
 	version := id.Volatility
 	available := id.available
+	isLinux := strings.EqualFold(id.Info["OS"], "linux")
 	if progress != nil {
-		progress(infoPlugin)
+		if isLinux {
+			progress(linuxBoottimePlugin)
+		} else {
+			progress(infoPlugin)
+		}
+	}
+
+	activePlan := make([]pluginSpec, 0, len(plan))
+	if isLinux {
+		activePlan = append(activePlan, linuxPlan...)
+	} else {
+		for _, p := range plan {
+			activePlan = append(activePlan, pluginSpec{logical: p.logical, candidates: p.candidates})
+		}
 	}
 
 	// Prepare deterministic plugin result slots in plan order (detection
 	// plugins first, then context plugins). Unavailable plugins are recorded
 	// immediately and skipped by the worker pool.
-	results := make([]PluginResult, len(plan))
+	results := make([]PluginResult, len(activePlan))
 	type pluginJob struct {
 		idx  int
 		name string
 	}
-	jobs := make([]pluginJob, 0, len(plan))
-	for i, p := range plan {
+	jobs := make([]pluginJob, 0, len(activePlan))
+	for i, p := range activePlan {
 		res := PluginResult{Logical: p.logical, Status: StatusFailed, Rows: []map[string]any{}}
 		name, ok := ResolvePlugin(available, p.candidates...)
 		if !ok {

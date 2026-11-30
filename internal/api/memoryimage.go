@@ -994,13 +994,20 @@ func extentCountOf(rep memoryImageReport) int {
 
 // analysisSentence states which analysis ran, for the audit line.
 func analysisSentence(rep memoryImageReport) string {
+	osLabel := rep.Info["NTBuildLab"]
+	if osLabel == "" {
+		osLabel = rep.Info["LinuxBanner"]
+	}
+	if osLabel == "" {
+		osLabel = rep.Info["OS"]
+	}
 	switch rep.AnalysisMode {
 	case memoryModeNativeOnly:
 		return "analysed natively (Volatility did not identify it)"
 	case memoryModeBoth:
-		return fmt.Sprintf("Volatility %s identified %s and the native scanner also ran", rep.Volatility, rep.Info["NTBuildLab"])
+		return fmt.Sprintf("Volatility %s identified %s and the native scanner also ran", rep.Volatility, osLabel)
 	default:
-		return fmt.Sprintf("Volatility %s identified %s", rep.Volatility, rep.Info["NTBuildLab"])
+		return fmt.Sprintf("Volatility %s identified %s", rep.Volatility, osLabel)
 	}
 }
 
@@ -1093,8 +1100,10 @@ func (s *Service) catalogMemoryImage(caseID string, collection model.Collection,
 		if id.Isolation == string(memory.IsolationNone) {
 			rep.Notes = append(rep.Notes, "Volatility ran WITHOUT a sandbox: parsing this image was not contained")
 		}
-		if _, ok := id.Info["SystemTime"]; !ok {
-			rep.Notes = append(rep.Notes, "the image carries no system time, so findings that have no time of their own cannot be placed on the timeline")
+		if _, hasSys := id.Info["SystemTime"]; !hasSys {
+			if _, hasBoot := id.Info["BootTime"]; !hasBoot {
+				rep.Notes = append(rep.Notes, "the image carries no system time, so findings that have no time of their own cannot be placed on the timeline")
+			}
 		}
 	}
 	if rep.AnalysisMode == memoryModeNativeOnly {
