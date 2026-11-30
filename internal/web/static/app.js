@@ -965,6 +965,8 @@ const ARTIFACT_TYPE_LABELS = {
   windows_etl: "Windows Event Trace Log (.etl)",
   rmm_log: "RMM Remote Access Logs (AnyDesk / TeamViewer / ScreenConnect)",
   windows_appcompat_sdb: "Windows AppCompat Shim Database (.sdb)",
+  zeek_log: "Zeek (Bro) NSM Logs",
+  suricata_eve: "Suricata EVE JSON (eve.json)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1298,6 +1300,10 @@ const EVENT_CATEGORIES = {
   etw_record: "system",
   rmm_session: "network",
   appcompat_shim: "persistence",
+  tls_handshake: "network",
+  network_alert: "network",
+  network_file_transfer: "network",
+  network_kerberos: "authentication",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",

@@ -387,6 +387,13 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.SourceReference, e.Extra["rmm_tool"], e.Extra["remote_id"], e.NetworkSource, e.Extra["rmm_action"])
 	case ArtifactWindowsAppCompatSDB:
 		parts = append(parts, e.SourceReference, e.Extra["sdb_database_id"], e.Extra["target_exe"], e.Extra["shim_name"], e.Extra["shim_dll"])
+	case ArtifactZeekLog:
+		parts = append(parts, e.SourceReference, e.Extra["zeek_log_type"], e.Extra["zeek_uid"], e.Extra["fuid"], e.Extra["dns_query"], e.Extra["ja3"], e.Extra["notice_note"])
+	case ArtifactSuricataEVE:
+		parts = append(parts, e.SourceReference, e.Extra["suricata_event_type"], e.Extra["flow_id"], e.Extra["signature_id"], e.Extra["dns_query"], e.Extra["ja3"])
+	}
+	if e.EventType == EventTLSHandshake {
+		parts = append(parts, e.NetworkSource, e.NetworkDest, e.Extra["tls_server_name"], e.Extra["ja3"], e.Extra["ja4"], e.Extra["cert_sha256"])
 	}
 	if e.EventType == EventSMBShareAccess {
 		parts = append(parts, e.NetworkSource, e.Extra["share_name"], e.Extra["relative_target_name"], e.Extra["access_mask"])

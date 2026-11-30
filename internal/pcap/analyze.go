@@ -18,11 +18,12 @@ type Limits struct {
 	MaxClock         int
 	MaxPendingDNS    int
 	MaxSMB           int
+	MaxTLS           int
 }
 
 // DefaultLimits suit a capture of a few hundred megabytes.
 func DefaultLimits() Limits {
-	return Limits{MaxFlows: 200_000, MaxConversations: 200_000, MaxDNS: 200_000, MaxHTTP: 100_000, MaxClock: 50_000, MaxPendingDNS: 20_000, MaxSMB: defaultMaxSMB}
+	return Limits{MaxFlows: 200_000, MaxConversations: 200_000, MaxDNS: 200_000, MaxHTTP: 100_000, MaxClock: 50_000, MaxPendingDNS: 20_000, MaxSMB: defaultMaxSMB, MaxTLS: defaultMaxTLS}
 }
 
 // Conversation is all traffic between one client and one service: the same
@@ -53,6 +54,9 @@ type Conversation struct {
 	RDPCookie     string // mstshash from the connection request, if present
 	RDPProtocols  string // protocols the client offered
 	TLSServerName string // SNI from the first client hello seen
+	TLSJA3        string // JA3 from the first client hello seen
+	TLSJA4        string // JA4 from the first client hello seen
+	TLSJA3S       string // JA3S from the first server hello seen
 	OpenWireClass string // Apache ActiveMQ OpenWire exploit class name, if observed
 	OpenWireURL   string // URL accompanying an OpenWire exploit payload, if observed
 
@@ -76,6 +80,17 @@ func (a *analyzer) recordSession(f *flow) {
 	f.recorded = true
 	if f.rdp && f.conv != nil && f.pkts >= minSessionPackets && len(f.conv.Sessions) < maxSessions*4 {
 		f.conv.Sessions = append(f.conv.Sessions, Session{ClientPort: f.client.port, First: f.first, Last: f.last, Packets: f.pkts, Bytes: f.bytes})
+	}
+	if f.tlsRec != nil {
+		maxTLS := a.lim.MaxTLS
+		if maxTLS <= 0 {
+			maxTLS = defaultMaxTLS
+		}
+		if len(a.an.TLS) < maxTLS {
+			a.an.TLS = append(a.an.TLS, *f.tlsRec)
+		} else {
+			a.note("TLS handshake limit reached: further handshakes are not recorded")
+		}
 	}
 }
 
@@ -175,6 +190,7 @@ type Analysis struct {
 	DNS           []DNSRecord
 	HTTP          []HTTPTransaction
 	SMB           []SMBRecord
+	TLS           []TLSRecord
 	Clock         []ClockObservation
 	Notes         []string
 	Err           error // set when the read ended early; everything before it is valid
@@ -222,6 +238,10 @@ type flow struct {
 	rdp            bool
 	isSMB          bool
 	smbSeen        map[string]bool
+	isTLS          bool
+	tlsRec         *TLSRecord
+	tlsSrvBuf      []byte
+	tlsSrvDone     bool
 	openWireProbes int
 	recorded       bool // its session, if any, has been written to the conversation
 	hasSyn         bool
@@ -433,6 +453,7 @@ func (a *analyzer) finish() {
 	}
 	sort.SliceStable(a.an.HTTP, func(i, j int) bool { return a.an.HTTP[i].RequestAt.Before(a.an.HTTP[j].RequestAt) })
 	sort.SliceStable(a.an.SMB, func(i, j int) bool { return a.an.SMB[i].Time.Before(a.an.SMB[j].Time) })
+	sort.SliceStable(a.an.TLS, func(i, j int) bool { return a.an.TLS[i].Time.Before(a.an.TLS[j].Time) })
 	sort.SliceStable(a.an.DNS, func(i, j int) bool { return a.an.DNS[i].Time.Before(a.an.DNS[j].Time) })
 	sort.SliceStable(a.an.Clock, func(i, j int) bool { return a.an.Clock[i].CaptureAt.Before(a.an.Clock[j].CaptureAt) })
 	sort.SliceStable(a.an.Conversations, func(i, j int) bool {

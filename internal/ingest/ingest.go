@@ -85,6 +85,7 @@ import (
 	"tracefall/internal/parsers/setupapi"
 	"tracefall/internal/parsers/sqltrace"
 	"tracefall/internal/parsers/srum"
+	"tracefall/internal/parsers/suricata"
 	"tracefall/internal/parsers/syslog"
 	"tracefall/internal/parsers/sysvolgpo"
 	"tracefall/internal/parsers/thumbcache"
@@ -100,6 +101,7 @@ import (
 	"tracefall/internal/parsers/wmirepository"
 	"tracefall/internal/parsers/wpndb"
 	"tracefall/internal/parsers/wtmp"
+	"tracefall/internal/parsers/zeek"
 	"tracefall/internal/regf"
 	"tracefall/internal/wmirepo"
 )
@@ -194,6 +196,11 @@ func Registry() []parsers.ArtifactParser {
 		// Packet captures: claimed by extension and confirmed by their magic
 		// number, and also found by magic number under any name.
 		netcapture.New(),
+		// Network Security Monitoring (NSM) & IDS telemetry: Zeek TSV/JSON
+		// and Suricata EVE JSON, both strictly content-confirmed so they never
+		// collide with container, database, or generic JSON logs.
+		zeek.New(),
+		suricata.New(),
 		// Roadmap item 4: the combined Volatility output for a memory
 		// image. Detected by its fixed name and confirmed by its schema
 		// marker, so nothing else can be claimed as one.

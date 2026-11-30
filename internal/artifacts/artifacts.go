@@ -686,6 +686,16 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Decodes binary Application Compatibility Shim Databases (sdbf) to expose custom executable shims, DLL injections, and patches installed for persistence (MITRE T1546.011).",
 		note: "Flags custom non-OS .sdb databases while ignoring stock Windows AppPatch system databases (sysmain.sdb, drvmain.sdb, etc.).",
 	},
+	model.ArtifactZeekLog: {
+		label: "Zeek (Bro) NSM Logs", family: FamilyNetwork, priority: PriorityCritical,
+		why:  "Provides structured connection, DNS, HTTP, TLS/X.509, file transfer, SMB, Kerberos, NTLM, RDP, SSH, SMTP, FTP, DHCP, and Notice telemetry correlated by uid/fuid.",
+		note: "Supports both Zeek ASCII TSV (#separator/#fields) and JSON Lines formats across all major protocol logs.",
+	},
+	model.ArtifactSuricataEVE: {
+		label: "Suricata EVE JSON (eve.json)", family: FamilyNetwork, priority: PriorityCritical,
+		why:  "Records IDS signature alerts, protocol anomalies, DNS, HTTP, TLS, flow summaries, SSH, SMB, Kerberos, RDP, and fileinfo metadata linked by flow_id.",
+		note: "Streaming NDJSON parser verified by Suricata EVE schema fields so it never conflicts with Docker, MongoDB, or other JSON logs.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",
