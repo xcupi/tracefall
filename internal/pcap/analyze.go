@@ -1,6 +1,7 @@
 package pcap
 
 import (
+	"bytes"
 	"io"
 	"net/netip"
 	"sort"
@@ -26,6 +27,7 @@ type Limits struct {
 	MaxDHCP          int
 	MaxARP           int
 	MaxICMP          int
+	KeyLog           *KeyLog // optional read-only SSLKEYLOGFILE secrets
 }
 
 // DefaultLimits suit a capture of a few hundred megabytes.
@@ -102,6 +104,9 @@ func (a *analyzer) recordSession(f *flow) {
 	if f.smtpCur != nil {
 		a.flushSMTP(f)
 	}
+	if f.tlsDec != nil {
+		a.flushDecryptedTLS(f)
+	}
 	if f.tlsRec != nil {
 		maxTLS := a.lim.MaxTLS
 		if maxTLS <= 0 {
@@ -170,6 +175,7 @@ type HTTPTransaction struct {
 	Incomplete      string // why not
 	ResponseAbsent  bool   // request without a response
 	RequestAbsent   bool   // response without a request
+	Decrypted       bool   // true when extracted from TLS decrypted via SSLKEYLOGFILE / PCAPNG DSB
 }
 
 // ClockObservation is a clock value seen on the wire together with the
@@ -253,40 +259,47 @@ type convKey struct {
 }
 
 type flow struct {
-	conv           *Conversation
-	client         endpoint
-	server         endpoint
-	checked        bool // first client payload examined for RDP / TLS / HTTP
-	isHTTP         bool
-	httpBroken     bool
-	req, resp      *httpDir
-	reqs           []*pendingRequest
-	finC, finS     bool
-	ended          bool
-	rdp            bool
-	isSMB          bool
-	smbSeen        map[string]bool
-	isTLS          bool
-	tlsRec         *TLSRecord
-	tlsSrvBuf      []byte
-	tlsSrvDone     bool
-	isSSH          bool
-	isFTP          bool
-	ftpUser        string
-	isSMTP         bool
-	smtpHelo       string
-	smtpInData     bool
-	smtpCur        *SMTPRecord
-	rpcCtx         map[uint16]rpcBoundIface
-	rpcSeen        map[string]bool
-	openWireProbes int
-	recorded       bool // its session, if any, has been written to the conversation
-	hasSyn         bool
-	synSeq         uint32
-	first          time.Time
-	last           time.Time
-	pkts           uint64
-	bytes          uint64
+	conv              *Conversation
+	client            endpoint
+	server            endpoint
+	checked           bool // first client payload examined for RDP / TLS / HTTP
+	isHTTP            bool
+	httpBroken        bool
+	req, resp         *httpDir
+	reqs              []*pendingRequest
+	finC, finS        bool
+	ended             bool
+	rdp               bool
+	isSMB             bool
+	smbSeen           map[string]bool
+	isTLS             bool
+	tlsRec            *TLSRecord
+	tlsSrvBuf         []byte
+	tlsSrvDone        bool
+	tlsHasClientHello bool
+	tlsClientRand     [32]byte
+	tlsHasServerHello bool
+	tlsServerRand     [32]byte
+	tlsChosenCipher   uint16
+	tlsNegVer         uint16
+	tlsDec            *tlsDecryptState
+	isSSH             bool
+	isFTP             bool
+	ftpUser           string
+	isSMTP            bool
+	smtpHelo          string
+	smtpInData        bool
+	smtpCur           *SMTPRecord
+	rpcCtx            map[uint16]rpcBoundIface
+	rpcSeen           map[string]bool
+	openWireProbes    int
+	recorded          bool // its session, if any, has been written to the conversation
+	hasSyn            bool
+	synSeq            uint32
+	first             time.Time
+	last              time.Time
+	pkts              uint64
+	bytes             uint64
 }
 
 type analyzer struct {
@@ -299,6 +312,7 @@ type analyzer struct {
 	ntpReq    map[ntpKey]time.Time
 	arpTable  map[netip.Addr]string
 	icmpPairs map[icmpKey]*ICMPRecord
+	keyLog    *KeyLog
 	notes     map[string]bool
 }
 
@@ -312,10 +326,21 @@ func Analyze(rd *Reader, lim Limits) *Analysis {
 		flows:   map[pair]*flow{},
 		pendDNS: map[dnsKey]*DNSRecord{},
 		ntpReq:  map[ntpKey]time.Time{},
+		keyLog:  lim.KeyLog,
 		notes:   map[string]bool{},
 	}
+	var lastDSBLen int
 	for {
 		pkt, err := rd.Next()
+		if len(rd.keyLogData) > lastDSBLen {
+			chunk := rd.keyLogData[lastDSBLen:]
+			lastDSBLen = len(rd.keyLogData)
+			if a.keyLog == nil {
+				a.keyLog = ParseKeyLog(bytes.NewReader(chunk))
+			} else {
+				a.keyLog.Merge(bytes.NewReader(chunk))
+			}
+		}
 		if err != nil {
 			if err != io.EOF {
 				a.an.Err = err
@@ -462,6 +487,8 @@ func (a *analyzer) udp(t time.Time, d Decoded) {
 			}
 		case 88:
 			a.inspectKerberosUDP(t, cl, sv, c, d.Payload)
+		case 443, 8443, 853:
+			a.inspectQUICInitial(t, cl, sv, c, d.Payload)
 		}
 	}
 }

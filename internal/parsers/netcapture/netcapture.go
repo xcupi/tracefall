@@ -120,8 +120,40 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	if err != nil {
 		return parsers.ParseResult{}, fmt.Errorf("netcapture: %w", err)
 	}
-	an := pcap.Analyze(rd, pcap.DefaultLimits())
+	lim := pcap.DefaultLimits()
+	if kl := loadBundleKeyLog(ctx); kl != nil {
+		lim.KeyLog = kl
+	}
+	an := pcap.Analyze(rd, lim)
 	return mapAnalysis(an, filepath.Base(absPath)), nil
+}
+
+func loadBundleKeyLog(ctx parsers.ParseContext) *pcap.KeyLog {
+	if ctx.EvidenceRoot == "" || len(ctx.BundleFiles) == 0 {
+		return nil
+	}
+	rootClean := filepath.Clean(ctx.EvidenceRoot)
+	var kl *pcap.KeyLog
+	for _, bf := range ctx.BundleFiles {
+		if !strings.EqualFold(bf.Role, "sslkeylog") || bf.Path == "" {
+			continue
+		}
+		target := filepath.Clean(filepath.Join(rootClean, filepath.FromSlash(bf.Path)))
+		if !strings.HasPrefix(target, rootClean+string(os.PathSeparator)) {
+			continue
+		}
+		kf, err := os.Open(target)
+		if err != nil {
+			continue
+		}
+		if kl == nil {
+			kl = pcap.ParseKeyLog(kf)
+		} else {
+			kl.Merge(kf)
+		}
+		_ = kf.Close()
+	}
+	return kl
 }
 
 type builder struct {
@@ -316,6 +348,9 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		set("server_date", rfc(h.ServerDate))
 		set("response_utc", rfc(h.ResponseAt))
 		set("file_signature", h.Signature)
+		if h.Decrypted {
+			ex["tls_decrypted"] = "true"
+		}
 		if h.BodyIsText {
 			ex["body_is_text"] = "true"
 		}
@@ -407,13 +442,27 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		}, fmt.Sprintf("smb:%d", i+1), raw)
 	}
 
-	// ---- TLS handshakes (JA3, JA4, JA3S, ALPN, X.509 leaf certificate)
+	// ---- TLS & QUIC Initial handshakes (JA3, JA4, JA3S, ALPN, X.509 leaf certificate)
 	for i, tl := range an.TLS {
+		transport := tl.Transport
+		if transport == "" {
+			transport = "tcp"
+		}
+		protoStr := "tcp"
+		appStr := "tls"
+		if transport == "quic" {
+			protoStr = "udp"
+			appStr = "quic"
+		}
 		ex := map[string]string{
-			"protocol":    "tcp",
-			"application": "tls",
-			"client_port": port(tl.ClientPort),
-			"server_port": port(tl.ServerPort),
+			"protocol":      protoStr,
+			"application":   appStr,
+			"tls_transport": transport,
+			"client_port":   port(tl.ClientPort),
+			"server_port":   port(tl.ServerPort),
+		}
+		if tl.Decrypted {
+			ex["tls_decrypted"] = "true"
 		}
 		set := func(k, v string) {
 			if v != "" {

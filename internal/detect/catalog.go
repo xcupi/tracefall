@@ -906,6 +906,14 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Corporate web proxies record outbound CONNECT tunnels and payload MIME types that often reveal C2 egress bypass and tool staging even when TLS payloads are encrypted.",
 		Techniques: []string{"T1090", "T1105", "T1071.001"},
 	},
+	"network-encrypted-dns-doh-or-dot": {
+		Title:        "Encrypted DNS (DoH / DoT) resolver activity",
+		Detects:      "Explicit RFC 8484 DNS-over-HTTPS requests (/dns-query or application/dns-message), TLS/QUIC handshakes to known public DoH endpoints, or DNS-over-TLS connections on port 853.",
+		BaseSeverity: "low", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Known public DoH SNI or port 853 TLS handshake (severity to medium); explicit /dns-query or application/dns-message request, or bare-IP/self-signed port 853 DoT (severity to high)"},
+		Basis:      "DoH and DoT encrypt DNS queries and can bypass internal DNS monitoring and sinkholes; verify whether the resolver is authorized for the host.",
+		Techniques: []string{"T1071.004", "T1572"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

@@ -47,10 +47,13 @@ const (
 	maxPacketBytes  = 1 << 20 // a record longer than this is not a packet
 	maxBlockBytes   = 16 << 20
 	maxInterfaces   = 4096
+	maxDSBKeyBytes  = 4 << 20
 	pcapMagicMicro  = 0xa1b2c3d4
 	pcapMagicNano   = 0xa1b23c4d
 	pcapngSHB       = 0x0A0D0D0A
 	pcapngByteOrder = 0x1A2B3C4D
+	pcapngDSB       = 0x0000000A // Decryption Secrets Block
+	dsbSecretsTLS   = 0x544C534B // "TLSK"
 )
 
 // Packet is one captured frame.
@@ -66,14 +69,15 @@ var ErrUnsupported = errors.New("pcap: not a supported capture format")
 
 // Reader yields the packets of a capture in file order.
 type Reader struct {
-	r        *bufio.Reader
-	order    binary.ByteOrder
-	ng       bool
-	nano     bool
-	linkType int
-	ifaces   []iface // pcapng
-	buf      []byte
-	count    uint64
+	r          *bufio.Reader
+	order      binary.ByteOrder
+	ng         bool
+	nano       bool
+	linkType   int
+	ifaces     []iface // pcapng
+	buf        []byte
+	count      uint64
+	keyLogData []byte // optional TLS keylog bytes from PCAPNG DSB blocks
 }
 
 type iface struct {
@@ -234,6 +238,15 @@ func (r *Reader) nextNG() (Packet, error) {
 				Time:     time.Unix(0, 0).UTC().Add(time.Duration(ts) * ifc.units),
 				LinkType: ifc.link, Data: body[20 : 20+capLen], OrigLen: orig,
 			}, nil
+		case pcapngDSB: // Decryption Secrets Block (TLS Key Log)
+			if len(body) >= 8 {
+				secType := r.order.Uint32(body[0:4])
+				secLen := int(r.order.Uint32(body[4:8]))
+				if secType == dsbSecretsTLS && secLen > 0 && 8+secLen <= len(body) && len(r.keyLogData)+secLen <= maxDSBKeyBytes {
+					r.keyLogData = append(r.keyLogData, body[8:8+secLen]...)
+					r.keyLogData = append(r.keyLogData, '\n')
+				}
+			}
 		}
 		// Simple packets carry no time and statistics blocks no packet: skipped.
 	}
