@@ -695,6 +695,13 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "PCA records confirm GUI execution or compatibility events for the binary path in UTC; corroborate with Prefetch, Amcache, file activity, and network logs to verify authorization.",
 		Techniques: []string{"T1567.002", "T1070.004", "T1003", "T1572"},
 	},
+	"php-backend-sql-injection": {
+		Title:        "SQL injection query captured in backend PHP/WordPress error log",
+		Detects:      "A PHP error_log or WordPress WP_DEBUG_LOG database error entry whose captured SQL query contains SQL injection constructs such as UNION SELECT, INTO OUTFILE/DUMPFILE, LOAD_FILE, INFORMATION_SCHEMA, or SLEEP/BENCHMARK.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Database syntax error entries containing UNION SELECT or file/sleep injection clauses directly confirm an attacker-controlled SQL injection payload reached the backend database layer, often with hex-encoded literals.",
+		Techniques: []string{"T1190"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

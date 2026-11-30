@@ -696,6 +696,11 @@ const (
 	// metadata timeline (bodyfile.txt / *.bodyfile, e.g. from fls or UAC).
 	// Records carry Unix epoch UTC MACB timestamps (atime, mtime, ctime, crtime).
 	ArtifactBodyfile = "bodyfile"
+
+	// ArtifactPHPErrorLog is a PHP error_log / WordPress WP_DEBUG_LOG text log
+	// whose entries begin with PHP's native "[dd-Mon-yyyy HH:MM:SS TZ]" header
+	// (including multi-line database error queries and stack traces).
+	ArtifactPHPErrorLog = "php_error_log"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1192,6 +1197,10 @@ const (
 	// PcaGeneralDb0/1.txt (compatibility / abnormal-exit / blocked-driver /
 	// installer-failure record, UTC).
 	EventWindowsPCA = "windows_pca_entry"
+
+	// EventPHPError is one PHP error_log or WordPress WP_DEBUG_LOG entry
+	// (warning, notice, fatal/parse error, or database error query).
+	EventPHPError = "php_error"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

@@ -353,6 +353,8 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.SourceReference, e.Extra["pca_source"], e.Extra["record_type"], e.Extra["program_id"], e.Extra["message"])
 	case ArtifactBodyfile:
 		parts = append(parts, e.SourceReference, e.Extra["inode"], e.Extra["mode"], e.Extra["mtime"], e.Extra["crtime"])
+	case ArtifactPHPErrorLog:
+		parts = append(parts, e.SourceReference, e.Extra["php_level"], e.Extra["source_file"], e.Extra["source_line"], e.Extra["message"])
 	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, unitSep)))
 	return hex.EncodeToString(sum[:])

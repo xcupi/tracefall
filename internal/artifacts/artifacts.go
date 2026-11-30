@@ -601,6 +601,11 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Provides Unix epoch UTC filesystem metadata timestamps (atime, mtime, ctime, crtime), modes, UID/GID, inodes, and sizes exported by fls or UAC.",
 		note: "Filesystem metadata only: records file MACB state as captured, not who created or executed the file. High-volume static OS package trees are bounded on large host timelines.",
 	},
+	model.ArtifactPHPErrorLog: {
+		label: "PHP / WordPress debug & error log", family: FamilyLog, priority: PriorityHigh,
+		why:  "Records backend PHP runtime warnings, fatal errors, and WordPress wpdb SQL error queries (including injected queries and hex-encoded literals) with PHP error_log timestamps.",
+		note: "Multi-line entries such as wpdb SQL syntax errors are grouped into one record and printable 0x-hex SQL literals are decoded alongside the raw query.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",

@@ -66,6 +66,7 @@ import (
 	"tracefall/internal/parsers/packagelog"
 	"tracefall/internal/parsers/pecmd"
 	"tracefall/internal/parsers/pfirewall"
+	"tracefall/internal/parsers/phperror"
 	"tracefall/internal/parsers/postgreslog"
 	"tracefall/internal/parsers/prefetchraw"
 	"tracefall/internal/parsers/pshistory"
@@ -128,6 +129,7 @@ func Registry() []parsers.ArtifactParser {
 		mongodblog.New(),
 		postgreslog.New(),
 		eximlog.New(),
+		phperror.New(),
 		// Package and web server logs. dpkg.log is name-only. The access
 		// log is claimed by name, and also by the layout of its first
 		// line, so a renamed log is still found while no other text file
