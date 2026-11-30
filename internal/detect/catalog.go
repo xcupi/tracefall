@@ -874,6 +874,30 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Observing RC4-downgraded TGS requests or AS-REQ error bursts on the wire detects Kerberoasting and Kerberos brute-force even when Domain Controller EVTX logs are unavailable.",
 		Techniques: []string{"T1558.003", "T1558.004", "T1110"},
 	},
+	"network-cleartext-protocol-or-ftp-exfil": {
+		Title:        "Cleartext FTP exfiltration/staging or high-risk SMTP attachment",
+		Detects:      "Cleartext FTP STOR/APPE uploads, FTP RETR downloads of executables/scripts/archives, or SMTP mail transactions carrying high-risk executable/script/archive attachments (from PCAP or Zeek).",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"External destination IP or high-risk archive/executable/dump file extension (severity to high)"},
+		Basis:      "Unencrypted FTP uploads and executable/archive SMTP attachments are frequently used for tool staging, phishing delivery, and data exfiltration.",
+		Techniques: []string{"T1048.003", "T1105", "T1040", "T1566.001"},
+	},
+	"network-icmp-tunneling-or-arp-spoof": {
+		Title:        "Potential ICMP covert tunneling or ARP spoofing conflict",
+		Detects:      "ARP IP-to-MAC ownership conflicts (multiple MAC addresses claiming the same IP) or ICMP Echo traffic carrying oversized (>=128 byte) varying payloads.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"ARP IP-to-MAC conflict (severity and confidence to high), or ICMP Echo payloads >=256 bytes / >=32 KiB total / varying payloads to external host (severity and confidence to high)"},
+		Basis:      "ARP MAC conflicts indicate layer-2 Adversary-in-the-Middle spoofing; oversized varying ICMP Echo payloads indicate covert C2 or exfiltration tunnels.",
+		Techniques: []string{"T1557.002", "T1095", "T1048.003"},
+	},
+	"network-dcerpc-lateral-or-dcsync-wire": {
+		Title:        "Windows DCE/RPC lateral movement, coercion, or DCSync on the wire",
+		Detects:      "DCE/RPC v5 Bind or Request PDUs (over SMB2 named pipes or direct TCP) targeting DRSUAPI (DCSync), EFSRPC (PetitPotam), SVCCTL (remote services), ATSVC/ITaskSchedulerService (remote tasks), SPOOLSS, SAMR, WINREG, or LSARPC.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"DRSUAPI IDL_DRSGetNCChanges (DCSync, severity to critical); EFSRPC coercion, DRSUAPI bind, SVCCTL CreateService/StartService, or Task Scheduler RegisterTask (severity to high)"},
+		Basis:      "Decoding DCE/RPC interface UUIDs and opnums directly from packet captures exposes DCSync, NTLM coercion, and remote execution even without host Event Logs.",
+		Techniques: []string{"T1003.006", "T1187", "T1569.002", "T1053.005", "T1021.002"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

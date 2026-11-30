@@ -17,7 +17,7 @@ type dnsKey struct {
 }
 
 var dnsTypes = map[uint16]string{
-	1: "A", 2: "NS", 5: "CNAME", 6: "SOA", 12: "PTR", 15: "MX", 16: "TXT", 28: "AAAA", 33: "SRV", 255: "ANY", 252: "AXFR",
+	1: "A", 2: "NS", 5: "CNAME", 6: "SOA", 12: "PTR", 15: "MX", 16: "TXT", 28: "AAAA", 33: "SRV", 251: "IXFR", 252: "AXFR", 255: "ANY",
 	65: "HTTPS",
 }
 
@@ -31,7 +31,24 @@ func qtypeName(t uint16) string {
 // dns parses a UDP payload as a DNS, mDNS or LLMNR message and records it. It
 // returns true when the bytes really were such a message.
 func (a *analyzer) dns(t time.Time, d Decoded, cl, sv endpoint) bool {
-	p := d.Payload
+	proto := map[uint16]string{53: "dns", 5353: "mdns", 5355: "llmnr"}[sv.port]
+	return a.dnsPayload(t, d.Payload, cl, sv, proto)
+}
+
+// dnsTCP parses RFC 1035 2-byte length-prefixed DNS messages over TCP port 53
+// (commonly used for AXFR/IXFR zone transfers and large TXT payloads).
+func (a *analyzer) dnsTCP(t time.Time, p []byte, cl, sv endpoint) bool {
+	if len(p) < 14 {
+		return false
+	}
+	msgLen := int(binary.BigEndian.Uint16(p[0:2]))
+	if msgLen < 12 || 2+msgLen > len(p) {
+		return false
+	}
+	return a.dnsPayload(t, p[2:2+msgLen], cl, sv, "dns-tcp")
+}
+
+func (a *analyzer) dnsPayload(t time.Time, p []byte, cl, sv endpoint, proto string) bool {
 	if len(p) < 12 {
 		return false
 	}
@@ -40,7 +57,6 @@ func (a *analyzer) dns(t time.Time, d Decoded, cl, sv endpoint) bool {
 	if qd < 1 || qd > 8 || an > 64 || flags&0x7800 != 0 { // opcode 0 (standard query) only
 		return false
 	}
-	proto := map[uint16]string{53: "dns", 5353: "mdns", 5355: "llmnr"}[sv.port]
 	isResp := flags&0x8000 != 0
 	off := 12
 	name, n, ok := dnsName(p, off)

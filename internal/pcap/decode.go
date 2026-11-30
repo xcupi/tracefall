@@ -26,9 +26,10 @@ const (
 
 // IP protocol numbers.
 const (
-	ProtoICMP = 1
-	ProtoTCP  = 6
-	ProtoUDP  = 17
+	ProtoICMP   = 1
+	ProtoTCP    = 6
+	ProtoUDP    = 17
+	ProtoICMPv6 = 58
 )
 
 // Decode reduces a frame to its IP and transport fields. It returns false for
@@ -190,6 +191,8 @@ func transport(d Decoded, t []byte) (Decoded, bool) {
 		if l := int(binary.BigEndian.Uint16(t[4:6])); l >= 8 && l-8 < len(d.Payload) {
 			d.Payload = d.Payload[:l-8]
 		}
+	case ProtoICMP, ProtoICMPv6:
+		d.Payload = t
 	}
 	return d, true
 }

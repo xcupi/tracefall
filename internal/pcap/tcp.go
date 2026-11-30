@@ -69,10 +69,26 @@ func (a *analyzer) tcp(t time.Time, d Decoded) {
 			a.feedTLSServer(f, d.Payload)
 		}
 	} else if !f.isHTTP && !f.rdp && len(d.Payload) > 0 {
-		a.inspectSMB2(f, t, d.Payload)
-		if !f.isSMB && (f.conv == nil || f.conv.Application != "tls") && f.openWireProbes < maxOpenWireProbes {
-			f.openWireProbes++
-			a.inspectOpenWire(f, d.Payload)
+		a.inspectSSH(f, toServer, d.Payload)
+		if !f.isSSH {
+			a.inspectFTP(f, toServer, t, d.Payload)
+			a.inspectSMTP(f, toServer, t, d.Payload)
+			if f.server.port == 53 && a.dnsTCP(t, d.Payload, f.client, f.server) {
+				if f.conv != nil && f.conv.Application == "" {
+					f.conv.Application = "dns"
+				}
+			}
+			if f.server.port == 88 {
+				a.inspectKerberosTCP(f, t, d.Payload)
+			}
+			a.inspectSMB2(f, t, d.Payload)
+			if !f.isSMB && !f.isFTP && !f.isSMTP {
+				a.inspectDCERPC(f, t, "tcp_rpc", d.Payload)
+			}
+			if !f.isSMB && (f.conv == nil || f.conv.Application != "tls") && f.openWireProbes < maxOpenWireProbes {
+				f.openWireProbes++
+				a.inspectOpenWire(f, d.Payload)
+			}
 		}
 	}
 	if d.Flags&(FlagFIN|FlagRST) != 0 && f.isHTTP && !toServer {
