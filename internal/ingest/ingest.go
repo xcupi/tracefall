@@ -47,6 +47,7 @@ import (
 	filezillaparser "tracefall/internal/parsers/filezilla"
 	"tracefall/internal/parsers/grafanadb"
 	"tracefall/internal/parsers/grafanalogfile"
+	"tracefall/internal/parsers/hostsfile"
 	"tracefall/internal/parsers/iislog"
 	imageparser "tracefall/internal/parsers/image"
 	"tracefall/internal/parsers/journal"
@@ -76,6 +77,7 @@ import (
 	recyclebincontentparser "tracefall/internal/parsers/recyclebincontent"
 	"tracefall/internal/parsers/registry"
 	"tracefall/internal/parsers/scheduledtasks"
+	"tracefall/internal/parsers/setupapi"
 	"tracefall/internal/parsers/sqltrace"
 	"tracefall/internal/parsers/srum"
 	"tracefall/internal/parsers/syslog"
@@ -85,6 +87,7 @@ import (
 	"tracefall/internal/parsers/webaccess"
 	"tracefall/internal/parsers/webcache"
 	"tracefall/internal/parsers/winpca"
+	"tracefall/internal/parsers/winwer"
 	"tracefall/internal/parsers/wmirepository"
 	"tracefall/internal/parsers/wpndb"
 	"tracefall/internal/parsers/wtmp"
@@ -115,6 +118,9 @@ func Registry() []parsers.ArtifactParser {
 		// came from classifies each by its own most specific match.
 		prefetchraw.New(),
 		winpca.New(),
+		winwer.New(),
+		setupapi.New(),
+		hostsfile.New(),
 		pshistory.New(),
 		pstranscript.New(),
 		// Linux shell, login, audit, bodyfile, and persistence records.

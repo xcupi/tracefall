@@ -626,6 +626,21 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Records GUI application launch and focus-switch counts (AppSwitched, AppLaunch, ShowJumpView) in NTUSER.DAT as corroborating evidence of interactive execution.",
 		note: "Provides cumulative interaction counts and key LastWrite rather than individual per-run timestamps.",
 	},
+	model.ArtifactWindowsWER: {
+		label: "Windows Error Reporting (Report.wer)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Records application crashes and hangs with UTC EventTime, full executable path, faulting module, exception code, and loaded DLLs -- frequently surviving binary deletion.",
+		note: "Proves a binary ran and crashed/faulted at the recorded UTC EventTime; does not prove whether a payload succeeded before crashing.",
+	},
+	model.ArtifactWindowsSetupAPI: {
+		label: "Windows SetupAPI Device Install Log (setupapi.dev.log)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Records first-time USB and PnP hardware device installations with hardware VID/PID, serial numbers, and section start timestamps correlating directly with SYSTEM\\Enum\\USBSTOR.",
+		note: "SetupAPI logs record host local wall-clock time; converted to UTC only when a host TimeBasis from the SYSTEM hive is present.",
+	},
+	model.ArtifactHostsFile: {
+		label: "System Hosts File (hosts)", family: FamilyOther, priority: PriorityHigh,
+		why:  "Records static local DNS overrides (drivers\\etc\\hosts or /etc/hosts) commonly abused to block security/update domains or hijack internal destinations.",
+		note: "Static configuration snapshot without per-entry timestamps; file modification time is not treated as an edit instant.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",

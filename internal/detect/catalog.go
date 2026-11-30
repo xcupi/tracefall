@@ -771,6 +771,22 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "These persistence mechanisms execute DLLs or commands during user logon, process creation, network administration, or spooler startup outside standard Run keys.",
 		Techniques: []string{"T1547.014", "T1546.007", "T1546.009", "T1547.010"},
 	},
+	"windows-wer-suspicious-crash": {
+		Title:        "Suspicious binary or LSASS crash in Windows Error Reporting (Report.wer)",
+		Detects:      "A Report.wer crash entry involving lsass.exe, a known offensive/credential-dumping tool, an executable running from a user-writable staging directory, or a staging-path DLL loaded during the crash.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Crashing binary is lsass.exe or matches a known offensive/credential-dumping tool (severity and confidence to high)"},
+		Basis:      "Windows Error Reporting preserves the full AppPath, loaded DLLs, and UTC EventTime even after an attacker deletes the payload binary, making WER crashes high-value execution evidence.",
+		Techniques: []string{"T1003.001", "T1059", "T1204.002", "T1574.002"},
+	},
+	"hosts-file-tampering": {
+		Title:        "Hosts file tampering (security/update sinkhole or DNS hijack)",
+		Detects:      "Non-baseline entries in drivers\\etc\\hosts or /etc/hosts that sinkhole AV/EDR/OS-update/revocation domains to loopback/0.0.0.0 or hijack public identity/cloud domains.",
+		BaseSeverity: "medium", BaseConfidence: "low", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Target domain is a security/AV/EDR/update/CRL domain or major cloud/identity provider (severity to high, confidence to medium/high)"},
+		Basis:      "Static hosts overrides bypass DNS resolution to block security telemetry, disable updates, or redirect traffic to attacker-controlled infrastructure.",
+		Techniques: []string{"T1562.001", "T1565.001", "T1557"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule
