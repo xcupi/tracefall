@@ -237,6 +237,16 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		set("ja3", c.TLSJA3)
 		set("ja4", c.TLSJA4)
 		set("ja3s", c.TLSJA3S)
+		set("ssh_client", c.SSHClientBanner)
+		set("ssh_server", c.SSHServerBanner)
+		set("hassh", c.HASSH)
+		set("hassh_server", c.HASSHServer)
+		if c.SMBReadBytes > 0 {
+			ex["smb_read_bytes"] = strconv.FormatUint(c.SMBReadBytes, 10)
+		}
+		if c.SMBWriteBytes > 0 {
+			ex["smb_write_bytes"] = strconv.FormatUint(c.SMBWriteBytes, 10)
+		}
 		set("openwire_class", c.OpenWireClass)
 		set("openwire_url", c.OpenWireURL)
 		if c.Application == "rdp" {
@@ -435,6 +445,209 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			Extra:           ex,
 		}, fmt.Sprintf("tls:%d", i+1),
 			fmt.Sprintf("tls %s:%d -> %s:%d sni=%s ja3=%s ja4=%s ja3s=%s", tl.Client, tl.ClientPort, tl.Server, tl.ServerPort, tl.ServerName, tl.JA3, tl.JA4, tl.JA3S))
+	}
+
+	// ---- FTP commands (PASS arguments are never stored)
+	for i, ft := range an.FTP {
+		evType := model.EventNetworkConnection
+		if ft.Command == "RETR" || ft.Command == "STOR" || ft.Command == "APPE" {
+			evType = model.EventNetworkFileTransfer
+		}
+		ex := map[string]string{
+			"protocol":    "tcp",
+			"application": "ftp",
+			"client_port": port(ft.ClientPort),
+			"ftp_command": ft.Command,
+		}
+		if ft.Arg != "" {
+			ex["ftp_arg"] = ft.Arg
+			if evType == model.EventNetworkFileTransfer {
+				ex["filename"] = ft.Arg
+			}
+		}
+		b.add(model.Event{
+			Timestamp:       ft.Time.UTC(),
+			User:            ft.User,
+			EventType:       evType,
+			FilePath:        ft.Arg,
+			NetworkSource:   ft.Client.String(),
+			NetworkDest:     ft.Server.String(),
+			NetworkDestPort: int(ft.ServerPort),
+			Extra:           ex,
+		}, fmt.Sprintf("ftp:%d", i+1),
+			fmt.Sprintf("ftp %s:%d -> %s:%d user=%s cmd=%s arg=%s", ft.Client, ft.ClientPort, ft.Server, ft.ServerPort, ft.User, ft.Command, ft.Arg))
+	}
+
+	// ---- SMTP mail transactions
+	for i, sm := range an.SMTP {
+		ex := map[string]string{
+			"protocol":    "tcp",
+			"application": "smtp",
+			"client_port": port(sm.ClientPort),
+		}
+		set := func(k, v string) {
+			if v != "" {
+				ex[k] = v
+			}
+		}
+		set("smtp_helo", sm.Helo)
+		set("smtp_mailfrom", sm.MailFrom)
+		if len(sm.RcptTo) > 0 {
+			ex["smtp_rcptto"] = strings.Join(sm.RcptTo, ",")
+		}
+		set("smtp_from", sm.From)
+		set("smtp_to", sm.To)
+		set("smtp_subject", sm.Subject)
+		set("smtp_msg_id", sm.MessageID)
+		set("smtp_mailer", sm.Mailer)
+		set("smtp_attachment", sm.Attachment)
+		b.add(model.Event{
+			Timestamp:       sm.Time.UTC(),
+			EventType:       model.EventNetworkConnection,
+			FilePath:        sm.Attachment,
+			NetworkSource:   sm.Client.String(),
+			NetworkDest:     sm.Server.String(),
+			NetworkDestPort: int(sm.ServerPort),
+			Extra:           ex,
+		}, fmt.Sprintf("smtp:%d", i+1),
+			fmt.Sprintf("smtp %s -> %s from=%s to=%s subject=%q", sm.Client, sm.Server, sm.MailFrom, strings.Join(sm.RcptTo, ","), sm.Subject))
+	}
+
+	// ---- Kerberos v5 (port 88 UDP/TCP)
+	for i, kb := range an.Kerberos {
+		ex := map[string]string{
+			"application":      "kerberos",
+			"client_port":      port(kb.ClientPort),
+			"krb_request_type": kb.MsgType,
+		}
+		set := func(k, v string) {
+			if v != "" {
+				ex[k] = v
+			}
+		}
+		set("krb_client", kb.CName)
+		set("krb_realm", kb.Realm)
+		set("krb_service", kb.SName)
+		set("krb_cipher", kb.Cipher)
+		set("krb_error_msg", kb.ErrorCode)
+		if kb.WeakEncryption {
+			ex["krb_weak_encryption"] = "true"
+		}
+		b.add(model.Event{
+			Timestamp:       kb.Time.UTC(),
+			User:            kb.CName,
+			EventType:       model.EventNetworkKerberos,
+			NetworkSource:   kb.Client.String(),
+			NetworkDest:     kb.Server.String(),
+			NetworkDestPort: int(kb.ServerPort),
+			Extra:           ex,
+		}, fmt.Sprintf("krb5:%d", i+1),
+			fmt.Sprintf("krb5 %s %s -> %s client=%s service=%s cipher=%s err=%s", kb.MsgType, kb.Client, kb.Server, kb.CName, kb.SName, kb.Cipher, kb.ErrorCode))
+	}
+
+	// ---- DCE/RPC over SMB2 pipes or direct TCP
+	for i, rp := range an.DCERPC {
+		ex := map[string]string{
+			"protocol":         "tcp",
+			"application":      "dcerpc",
+			"client_port":      port(rp.ClientPort),
+			"dcerpc_transport": rp.Transport,
+			"dcerpc_pdu":       rp.PDUType,
+			"dcerpc_uuid":      rp.UUID,
+			"dcerpc_interface": rp.Interface,
+		}
+		if rp.HasOpnum {
+			ex["dcerpc_opnum"] = strconv.Itoa(rp.Opnum)
+		}
+		if rp.Operation != "" {
+			ex["dcerpc_operation"] = rp.Operation
+		}
+		b.add(model.Event{
+			Timestamp:       rp.Time.UTC(),
+			EventType:       model.EventNetworkConnection,
+			NetworkSource:   rp.Client.String(),
+			NetworkDest:     rp.Server.String(),
+			NetworkDestPort: int(rp.ServerPort),
+			Extra:           ex,
+		}, fmt.Sprintf("dcerpc:%d", i+1),
+			fmt.Sprintf("dcerpc %s %s %s:%d -> %s:%d iface=%s op=%s", rp.Transport, rp.PDUType, rp.Client, rp.ClientPort, rp.Server, rp.ServerPort, rp.Interface, rp.Operation))
+	}
+
+	// ---- DHCP host attribution
+	for i, dh := range an.DHCP {
+		ex := map[string]string{
+			"protocol":      "udp",
+			"application":   "dhcp",
+			"dhcp_msg_type": dh.MessageType,
+			"dhcp_mac":      dh.MAC,
+		}
+		if dh.AssignedIP.IsValid() && !dh.AssignedIP.IsUnspecified() {
+			ex["dhcp_assigned_ip"] = dh.AssignedIP.String()
+		}
+		if dh.Hostname != "" {
+			ex["dhcp_hostname"] = dh.Hostname
+		}
+		if dh.LeaseSec > 0 {
+			ex["dhcp_lease_time"] = strconv.FormatUint(uint64(dh.LeaseSec), 10)
+		}
+		dst := dh.ServerIP.String()
+		if dh.AssignedIP.IsValid() && !dh.AssignedIP.IsUnspecified() {
+			dst = dh.AssignedIP.String()
+		}
+		b.add(model.Event{
+			Timestamp:       dh.Time.UTC(),
+			Host:            dh.Hostname,
+			EventType:       model.EventNetworkConnection,
+			NetworkSource:   dh.ClientIP.String(),
+			NetworkDest:     dst,
+			NetworkDestPort: 67,
+			Extra:           ex,
+		}, fmt.Sprintf("dhcp:%d", i+1),
+			fmt.Sprintf("dhcp %s mac=%s ip=%s host=%s", dh.MessageType, dh.MAC, ex["dhcp_assigned_ip"], dh.Hostname))
+	}
+
+	// ---- ARP mappings & spoofing conflicts
+	for i, ar := range an.ARP {
+		ex := map[string]string{
+			"protocol":    "arp",
+			"application": "arp",
+			"arp_opcode":  ar.Opcode,
+			"arp_mac":     ar.SenderMAC,
+		}
+		if ar.Conflict {
+			ex["arp_conflict"] = "true"
+			ex["arp_previous_mac"] = ar.PreviousMAC
+		}
+		b.add(model.Event{
+			Timestamp:     ar.Time.UTC(),
+			EventType:     model.EventNetworkConnection,
+			NetworkSource: ar.SenderIP.String(),
+			NetworkDest:   ar.TargetIP.String(),
+			Extra:         ex,
+		}, fmt.Sprintf("arp:%d", i+1),
+			fmt.Sprintf("arp %s %s is-at %s conflict=%v prev=%s", ar.Opcode, ar.SenderIP, ar.SenderMAC, ar.Conflict, ar.PreviousMAC))
+	}
+
+	// ---- ICMP Echo summaries
+	for i, ic := range an.ICMP {
+		ex := map[string]string{
+			"protocol":             "icmp",
+			"application":          "icmp",
+			"last_seen_utc":        rfc(ic.Last),
+			"icmp_echo_requests":   strconv.FormatUint(ic.EchoRequests, 10),
+			"icmp_echo_replies":    strconv.FormatUint(ic.EchoReplies, 10),
+			"icmp_max_payload":     strconv.Itoa(ic.MaxPayload),
+			"icmp_total_bytes":     strconv.FormatUint(ic.TotalBytes, 10),
+			"icmp_unique_payloads": strconv.Itoa(ic.UniquePayloads),
+		}
+		b.add(model.Event{
+			Timestamp:     ic.First.UTC(),
+			EventType:     model.EventNetworkConnection,
+			NetworkSource: ic.Src.String(),
+			NetworkDest:   ic.Dst.String(),
+			Extra:         ex,
+		}, fmt.Sprintf("icmp:%d", i+1),
+			fmt.Sprintf("icmp %s -> %s req=%d rep=%d max_payload=%d total_bytes=%d", ic.Src, ic.Dst, ic.EchoRequests, ic.EchoReplies, ic.MaxPayload, ic.TotalBytes))
 	}
 
 	// ---- clocks

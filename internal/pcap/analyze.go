@@ -19,11 +19,23 @@ type Limits struct {
 	MaxPendingDNS    int
 	MaxSMB           int
 	MaxTLS           int
+	MaxFTP           int
+	MaxSMTP          int
+	MaxKerberos      int
+	MaxDCERPC        int
+	MaxDHCP          int
+	MaxARP           int
+	MaxICMP          int
 }
 
 // DefaultLimits suit a capture of a few hundred megabytes.
 func DefaultLimits() Limits {
-	return Limits{MaxFlows: 200_000, MaxConversations: 200_000, MaxDNS: 200_000, MaxHTTP: 100_000, MaxClock: 50_000, MaxPendingDNS: 20_000, MaxSMB: defaultMaxSMB, MaxTLS: defaultMaxTLS}
+	return Limits{
+		MaxFlows: 200_000, MaxConversations: 200_000, MaxDNS: 200_000, MaxHTTP: 100_000,
+		MaxClock: 50_000, MaxPendingDNS: 20_000, MaxSMB: defaultMaxSMB, MaxTLS: defaultMaxTLS,
+		MaxFTP: defaultMaxFTP, MaxSMTP: defaultMaxSMTP, MaxKerberos: defaultMaxKerberos,
+		MaxDCERPC: defaultMaxDCERPC, MaxDHCP: defaultMaxDHCP, MaxARP: defaultMaxARP, MaxICMP: defaultMaxICMP,
+	}
 }
 
 // Conversation is all traffic between one client and one service: the same
@@ -50,15 +62,21 @@ type Conversation struct {
 	// Sessions are the Remote Desktop connections that carried real traffic
 	// (not a bare handshake or a probe), each with its client port, which is
 	// what ties a connection to a logon event that names the same port.
-	Sessions      []Session
-	RDPCookie     string // mstshash from the connection request, if present
-	RDPProtocols  string // protocols the client offered
-	TLSServerName string // SNI from the first client hello seen
-	TLSJA3        string // JA3 from the first client hello seen
-	TLSJA4        string // JA4 from the first client hello seen
-	TLSJA3S       string // JA3S from the first server hello seen
-	OpenWireClass string // Apache ActiveMQ OpenWire exploit class name, if observed
-	OpenWireURL   string // URL accompanying an OpenWire exploit payload, if observed
+	Sessions        []Session
+	RDPCookie       string // mstshash from the connection request, if present
+	RDPProtocols    string // protocols the client offered
+	TLSServerName   string // SNI from the first client hello seen
+	TLSJA3          string // JA3 from the first client hello seen
+	TLSJA4          string // JA4 from the first client hello seen
+	TLSJA3S         string // JA3S from the first server hello seen
+	SSHClientBanner string // SSH client identification string
+	SSHServerBanner string // SSH server identification string
+	HASSH           string // SSH client KEXINIT MD5 fingerprint
+	HASSHServer     string // SSH server KEXINIT MD5 fingerprint
+	SMBReadBytes    uint64 // cumulative SMB2_READ response payload bytes
+	SMBWriteBytes   uint64 // cumulative SMB2_WRITE request payload bytes
+	OpenWireClass   string // Apache ActiveMQ OpenWire exploit class name, if observed
+	OpenWireURL     string // URL accompanying an OpenWire exploit payload, if observed
 
 	order int // creation order, for stable output
 }
@@ -80,6 +98,9 @@ func (a *analyzer) recordSession(f *flow) {
 	f.recorded = true
 	if f.rdp && f.conv != nil && f.pkts >= minSessionPackets && len(f.conv.Sessions) < maxSessions*4 {
 		f.conv.Sessions = append(f.conv.Sessions, Session{ClientPort: f.client.port, First: f.first, Last: f.last, Packets: f.pkts, Bytes: f.bytes})
+	}
+	if f.smtpCur != nil {
+		a.flushSMTP(f)
 	}
 	if f.tlsRec != nil {
 		maxTLS := a.lim.MaxTLS
@@ -191,6 +212,13 @@ type Analysis struct {
 	HTTP          []HTTPTransaction
 	SMB           []SMBRecord
 	TLS           []TLSRecord
+	FTP           []FTPRecord
+	SMTP          []SMTPRecord
+	Kerberos      []KerberosRecord
+	DCERPC        []DCERPCRecord
+	DHCP          []DHCPRecord
+	ARP           []ARPRecord
+	ICMP          []ICMPRecord
 	Clock         []ClockObservation
 	Notes         []string
 	Err           error // set when the read ended early; everything before it is valid
@@ -242,6 +270,15 @@ type flow struct {
 	tlsRec         *TLSRecord
 	tlsSrvBuf      []byte
 	tlsSrvDone     bool
+	isSSH          bool
+	isFTP          bool
+	ftpUser        string
+	isSMTP         bool
+	smtpHelo       string
+	smtpInData     bool
+	smtpCur        *SMTPRecord
+	rpcCtx         map[uint16]rpcBoundIface
+	rpcSeen        map[string]bool
 	openWireProbes int
 	recorded       bool // its session, if any, has been written to the conversation
 	hasSyn         bool
@@ -260,6 +297,8 @@ type analyzer struct {
 	pendDNS   map[dnsKey]*DNSRecord
 	pendOrder []dnsKey
 	ntpReq    map[ntpKey]time.Time
+	arpTable  map[netip.Addr]string
+	icmpPairs map[icmpKey]*ICMPRecord
 	notes     map[string]bool
 }
 
@@ -312,6 +351,10 @@ func (a *analyzer) packet(p Packet) {
 	}
 	d, ok := Decode(p.LinkType, p.Data)
 	if !ok {
+		if l3, et, stripped := stripLink(p.LinkType, p.Data); stripped && et == 0x0806 {
+			a.inspectARP(p.Time, l3)
+			return
+		}
 		st.NotDecoded++
 		return
 	}
@@ -324,6 +367,8 @@ func (a *analyzer) packet(p Packet) {
 		a.tcp(p.Time, d)
 	case ProtoUDP:
 		a.udp(p.Time, d)
+	case ProtoICMP, ProtoICMPv6:
+		a.icmp(p.Time, d)
 	}
 }
 
@@ -411,6 +456,12 @@ func (a *analyzer) udp(t time.Time, d Decoded) {
 			if a.ntp(t, d) {
 				c.Application = "ntp"
 			}
+		case 67, 68:
+			if a.dhcp(t, d) {
+				c.Application = "dhcp"
+			}
+		case 88:
+			a.inspectKerberosUDP(t, cl, sv, c, d.Payload)
 		}
 	}
 }
@@ -451,9 +502,24 @@ func (a *analyzer) finish() {
 			a.note("more Remote Desktop sessions than the limit: the busiest are kept")
 		}
 	}
+	for _, rec := range a.icmpPairs {
+		a.an.ICMP = append(a.an.ICMP, *rec)
+	}
 	sort.SliceStable(a.an.HTTP, func(i, j int) bool { return a.an.HTTP[i].RequestAt.Before(a.an.HTTP[j].RequestAt) })
 	sort.SliceStable(a.an.SMB, func(i, j int) bool { return a.an.SMB[i].Time.Before(a.an.SMB[j].Time) })
 	sort.SliceStable(a.an.TLS, func(i, j int) bool { return a.an.TLS[i].Time.Before(a.an.TLS[j].Time) })
+	sort.SliceStable(a.an.FTP, func(i, j int) bool { return a.an.FTP[i].Time.Before(a.an.FTP[j].Time) })
+	sort.SliceStable(a.an.SMTP, func(i, j int) bool { return a.an.SMTP[i].Time.Before(a.an.SMTP[j].Time) })
+	sort.SliceStable(a.an.Kerberos, func(i, j int) bool { return a.an.Kerberos[i].Time.Before(a.an.Kerberos[j].Time) })
+	sort.SliceStable(a.an.DCERPC, func(i, j int) bool { return a.an.DCERPC[i].Time.Before(a.an.DCERPC[j].Time) })
+	sort.SliceStable(a.an.DHCP, func(i, j int) bool { return a.an.DHCP[i].Time.Before(a.an.DHCP[j].Time) })
+	sort.SliceStable(a.an.ARP, func(i, j int) bool { return a.an.ARP[i].Time.Before(a.an.ARP[j].Time) })
+	sort.SliceStable(a.an.ICMP, func(i, j int) bool {
+		if !a.an.ICMP[i].First.Equal(a.an.ICMP[j].First) {
+			return a.an.ICMP[i].First.Before(a.an.ICMP[j].First)
+		}
+		return a.an.ICMP[i].Src.Compare(a.an.ICMP[j].Src) < 0
+	})
 	sort.SliceStable(a.an.DNS, func(i, j int) bool { return a.an.DNS[i].Time.Before(a.an.DNS[j].Time) })
 	sort.SliceStable(a.an.Clock, func(i, j int) bool { return a.an.Clock[i].CaptureAt.Before(a.an.Clock[j].CaptureAt) })
 	sort.SliceStable(a.an.Conversations, func(i, j int) bool {

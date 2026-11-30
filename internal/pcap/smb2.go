@@ -15,6 +15,9 @@ const (
 	smb2CmdSessSetup  = 0x0001
 	smb2CmdTreeConn   = 0x0003
 	smb2CmdCreate     = 0x0005
+	smb2CmdRead       = 0x0008
+	smb2CmdWrite      = 0x0009
+	smb2CmdIoctl      = 0x000b
 	smb2FlagResponse  = 0x00000001
 	maxSMBFieldBytes  = 2048
 	maxOpenWireProbes = 6
@@ -122,6 +125,36 @@ func (a *analyzer) parseSMB2Messages(f *flow, t time.Time, buf []byte) {
 			}
 		case smb2CmdSessSetup:
 			a.parseNTLMSSP(f, t, msg[smb2HeaderSize:])
+		case smb2CmdRead:
+			if isResp && len(msg) >= smb2HeaderSize+8 && f.conv != nil {
+				dataLen := uint64(binary.LittleEndian.Uint32(msg[smb2HeaderSize+4 : smb2HeaderSize+8]))
+				f.conv.SMBReadBytes += dataLen
+			}
+		case smb2CmdWrite:
+			if !isResp && len(msg) >= smb2HeaderSize+8 {
+				dataOff := int(binary.LittleEndian.Uint16(msg[smb2HeaderSize+2 : smb2HeaderSize+4]))
+				dataLen := binary.LittleEndian.Uint32(msg[smb2HeaderSize+4 : smb2HeaderSize+8])
+				if f.conv != nil {
+					f.conv.SMBWriteBytes += uint64(dataLen)
+				}
+				if dataOff >= smb2HeaderSize && dataOff < len(msg) {
+					end := dataOff + int(dataLen)
+					if end > len(msg) {
+						end = len(msg)
+					}
+					if end-dataOff >= 24 {
+						a.inspectDCERPC(f, t, "smb_pipe", msg[dataOff:end])
+					}
+				}
+			}
+		case smb2CmdIoctl:
+			if !isResp && len(msg) >= smb2HeaderSize+36 {
+				inOff := int(binary.LittleEndian.Uint32(msg[smb2HeaderSize+24 : smb2HeaderSize+28]))
+				inLen := int(binary.LittleEndian.Uint32(msg[smb2HeaderSize+28 : smb2HeaderSize+32]))
+				if inOff >= smb2HeaderSize && inLen >= 24 && inOff+inLen <= len(msg) {
+					a.inspectDCERPC(f, t, "smb_pipe", msg[inOff:inOff+inLen])
+				}
+			}
 		}
 
 		if nextCmd == 0 || int(nextCmd) < smb2HeaderSize || int(nextCmd) > len(buf) {
