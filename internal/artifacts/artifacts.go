@@ -696,6 +696,21 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Records IDS signature alerts, protocol anomalies, DNS, HTTP, TLS, flow summaries, SSH, SMB, Kerberos, RDP, and fileinfo metadata linked by flow_id.",
 		note: "Streaming NDJSON parser verified by Suricata EVE schema fields so it never conflicts with Docker, MongoDB, or other JSON logs.",
 	},
+	model.ArtifactSquidLog: {
+		label: "Squid Web Proxy Log (access.log)", family: FamilyNetwork, priority: PriorityHigh,
+		why:  "Captures outbound HTTP/HTTPS proxy requests, CONNECT tunnels, response byte counts, MIME types, and authenticated proxy users for C2 and download triage.",
+		note: "Parses Squid native 10-column access.log format verified strictly by epoch timestamp and Squid action/status syntax.",
+	},
+	model.ArtifactNetFlow: {
+		label: "NetFlow / IPFIX / nfdump Flow Telemetry", family: FamilyNetwork, priority: PriorityHigh,
+		why:  "Provides high-scale 5-tuple network flow summaries (byte/packet counts, TCP flags, durations) for C2 beaconing and data exfiltration analysis.",
+		note: "Supports nfdump CSV/JSON exports as well as binary NetFlow v5, NetFlow v9 (RFC 3954), and IPFIX (RFC 7011) template/data streams.",
+	},
+	model.ArtifactPerimeterFirewall: {
+		label: "Perimeter Firewall Logs (ASA / PAN-OS / FortiGate / pfSense)", family: FamilyNetwork, priority: PriorityHigh,
+		why:  "Records perimeter allow/deny decisions, NAT translations, byte volumes, and NGFW threat/UTM alerts across enterprise network boundaries.",
+		note: "Supports Cisco ASA (%ASA-*), Palo Alto PAN-OS TRAFFIC/THREAT CSV, Fortinet FortiGate key=value logs, and pfSense filterlog.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",

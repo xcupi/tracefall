@@ -967,6 +967,9 @@ const ARTIFACT_TYPE_LABELS = {
   windows_appcompat_sdb: "Windows AppCompat Shim Database (.sdb)",
   zeek_log: "Zeek (Bro) NSM Logs",
   suricata_eve: "Suricata EVE JSON (eve.json)",
+  squid_proxy_log: "Squid Web Proxy Log (access.log)",
+  netflow_ipfix: "NetFlow / IPFIX / nfdump Flow Telemetry",
+  perimeter_firewall_log: "Perimeter Firewall Logs (ASA / PAN-OS / FortiGate / pfSense)",
 };
 
 // artifactLabel names an artifact type for display.

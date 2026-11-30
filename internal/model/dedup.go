@@ -391,6 +391,12 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.SourceReference, e.Extra["zeek_log_type"], e.Extra["zeek_uid"], e.Extra["fuid"], e.Extra["dns_query"], e.Extra["ja3"], e.Extra["notice_note"])
 	case ArtifactSuricataEVE:
 		parts = append(parts, e.SourceReference, e.Extra["suricata_event_type"], e.Extra["flow_id"], e.Extra["signature_id"], e.Extra["dns_query"], e.Extra["ja3"])
+	case ArtifactSquidLog:
+		parts = append(parts, e.SourceReference, e.NetworkSource, e.Extra["method"], e.Extra["url"], e.Extra["status"], e.Extra["bytes"])
+	case ArtifactNetFlow:
+		parts = append(parts, e.SourceReference, e.Extra["flow_format"], e.NetworkSource, e.NetworkDest, e.Extra["bytes_to_server"], e.Extra["packets_to_server"])
+	case ArtifactPerimeterFirewall:
+		parts = append(parts, e.SourceReference, e.Extra["firewall_vendor"], e.NetworkSource, e.NetworkDest, e.Extra["firewall_action"], e.Extra["alert_signature"])
 	}
 	if e.EventType == EventTLSHandshake {
 		parts = append(parts, e.NetworkSource, e.NetworkDest, e.Extra["tls_server_name"], e.Extra["ja3"], e.Extra["ja4"], e.Extra["cert_sha256"])
