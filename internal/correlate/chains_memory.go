@@ -1109,10 +1109,10 @@ func buildLinuxFilelessImplantChains(caseID string, events []model.Event, reg *h
 // ---------- Chain 5: cloud_control_plane_to_memory_chain (FOR509) ----------
 
 type cloudExecAnchor struct {
-	ev         model.Event
-	opLabel    string
-	targets    []string // lowercased hostnames / instance IDs / pod names / IPs
-	cmdTokens  map[string]bool
+	ev        model.Event
+	opLabel   string
+	targets   []string // lowercased hostnames / instance IDs / pod names / IPs
+	cmdTokens map[string]bool
 }
 
 var cloudCmdStopWords = map[string]bool{

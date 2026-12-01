@@ -500,15 +500,15 @@ func (r memoryRogueRootCertificate) Evaluate(events []model.Event) []model.Findi
 		certKey string
 	}
 	type group struct {
-		store       string
-		subject     string
-		issuer      string
-		certName    string
-		thumbprint  string
-		keyPath     string
-		selfSigned  bool
-		reasons     map[string]bool
-		events      []model.Event
+		store      string
+		subject    string
+		issuer     string
+		certName   string
+		thumbprint string
+		keyPath    string
+		selfSigned bool
+		reasons    map[string]bool
+		events     []model.Event
 	}
 
 	groups := map[key]*group{}
@@ -718,9 +718,9 @@ func (r memoryDeletedMFTExecutable) Evaluate(events []model.Event) []model.Findi
 		pattern string // "deleted_executable" | "suspicious_ads"
 	}
 	type group struct {
-		samples   map[string]bool
-		records   map[string]bool
-		events    []model.Event
+		samples map[string]bool
+		records map[string]bool
+		events  []model.Event
 	}
 
 	groups := map[key]*group{}

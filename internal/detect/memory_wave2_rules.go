@@ -502,11 +502,11 @@ func sameKernelDriver(driverName, targetMod string) bool {
 
 func (r memoryKernelIRPOrSSDTHook) Evaluate(events []model.Event) []model.Finding {
 	type key struct {
-		caseID     string
-		host       string
-		hookKind   string
-		driverKey  string
-		targetKey  string
+		caseID    string
+		host      string
+		hookKind  string
+		driverKey string
+		targetKey string
 	}
 	type group struct {
 		driverDisp string
@@ -1409,20 +1409,20 @@ var cloudIMDSPatterns = []cloudIMDSPattern{
 }
 
 var legitimateCloudGuestAgents = map[string]bool{
-	"amazon-ssm-agent":            true,
-	"amazon-ssm-agent.exe":        true,
-	"ssm-agent-worker":            true,
-	"ssm-agent-worker.exe":        true,
-	"waagent":                     true,
-	"walinuxagent":                true,
-	"windowsazureguestagent.exe":  true,
-	"google_guest_agent":          true,
-	"gce-guest-agent":             true,
-	"cloud-init":                  true,
-	"ec2config":                   true,
-	"ec2config.exe":               true,
-	"ec2launch":                   true,
-	"ec2launch.exe":               true,
+	"amazon-ssm-agent":           true,
+	"amazon-ssm-agent.exe":       true,
+	"ssm-agent-worker":           true,
+	"ssm-agent-worker.exe":       true,
+	"waagent":                    true,
+	"walinuxagent":               true,
+	"windowsazureguestagent.exe": true,
+	"google_guest_agent":         true,
+	"gce-guest-agent":            true,
+	"cloud-init":                 true,
+	"ec2config":                  true,
+	"ec2config.exe":              true,
+	"ec2launch":                  true,
+	"ec2launch.exe":              true,
 }
 
 var reCloudShellOrDownloader = regexp.MustCompile(`(?i)(?:^|[\s"'/\\;|&])(?:curl(?:\.exe)?|wget(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|invoke-webrequest|invoke-restmethod|iwr|irm|python3?(?:\.exe)?|certutil(?:\.exe)?|bitsadmin(?:\.exe)?)(?:\b|$)`)
