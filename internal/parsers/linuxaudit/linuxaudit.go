@@ -32,6 +32,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"tracefall/internal/cmdsem"
 	"tracefall/internal/model"
 	"tracefall/internal/normalize"
 	"tracefall/internal/parsers"
@@ -50,9 +51,15 @@ const (
 )
 
 var (
-	auditRotationRe = regexp.MustCompile(`(?i)^audit\.log\.[0-9]+$`)
-	auditLineRe     = regexp.MustCompile(`^(?:node=(\S+)\s+)?type=([A-Z0-9_]+)\s+msg=audit\(([0-9]+)\.([0-9]+):([0-9]+)\):\s*(.*)$`)
-	execArgRe       = regexp.MustCompile(`^a([0-9]+)(?:\[([0-9]+)\])?$`)
+	auditRotationRe      = regexp.MustCompile(`(?i)^audit\.log\.[0-9]+$`)
+	auditLineRe          = regexp.MustCompile(`^(?:node=(\S+)\s+)?type=([A-Z0-9_]+)\s+msg=audit\(([0-9]+)\.([0-9]+):([0-9]+)\):\s*(.*)$`)
+	execArgRe            = regexp.MustCompile(`^a([0-9]+)(?:\[([0-9]+)\])?$`)
+	ttyDataHexRe         = regexp.MustCompile(`(?i)\bdata=(?:"[^"]*"|'[^']*'|[0-9a-f]+)`)
+	sudoPipeSecretRe     = regexp.MustCompile(`(?i)(\b(?:echo|printf)\s+(?:-[neE]+\s+)*)('[^']*'|"[^"]*"|\S+)(\s*\|\s*(?:/\S+/)?sudo\b[^\n]*?-S\b)`)
+	ttyPasswdCmdRe       = regexp.MustCompile(`(?i)^(?:(?:sudo|doas)\s+(?:-\S+\s+)*)?(?:/\S+/)?passwd(?:\s|$)`)
+	ttySinglePromptCmdRe = regexp.MustCompile(`(?i)^(?:(?:sudo|doas)\s+(?:-\S+\s+)*)?(?:/\S+/)?(?:su(?:\s|$)|sudo(?:\s|$)|ssh(?:\s|$)|scp(?:\s|$)|sftp(?:\s|$)|kinit(?:\s|$)|login(?:\s|$))`)
+	ttyMysqlPromptRe     = regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:sudo\s+)?(?:/\S+/)?mysql(?:admin)?\b[^\n]*?\s(?:-p(?:\s|$)|--password(?:\s|$))`)
+	ttyChpasswdCmdRe     = regexp.MustCompile(`(?i)^(?:(?:sudo|doas)\s+(?:-\S+\s+)*)?(?:/\S+/)?chpasswd(?:\s|$)`)
 )
 
 // Parser implements parsers.ArtifactParser, parsers.ContextualParser,
@@ -138,6 +145,18 @@ type fieldVal struct {
 	quoted bool
 }
 
+type kernelRecord struct {
+	recType string
+	kv      map[string]fieldVal
+	msgKV   map[string]fieldVal
+}
+
+type acctRecord struct {
+	recType string
+	kv      map[string]fieldVal
+	msgKV   map[string]fieldVal
+}
+
 type auditGroup struct {
 	auditID   string
 	serial    string
@@ -160,6 +179,10 @@ type auditGroup struct {
 
 	addUserKV  map[string]fieldVal
 	addUserMsg map[string]fieldVal
+
+	acctRecs   []acctRecord
+	ttyKV      map[string]fieldVal
+	kernelRecs []kernelRecord
 
 	rawLines []string
 	rawLen   int
@@ -210,13 +233,16 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 	}
 
 	emitGroup := func(g *auditGroup) error {
-		evs := buildEventsFromGroup(g, sourceName)
+		evs, sanitizeTTYRaw := buildEventsFromGroup(g, sourceName)
 		if len(evs) == 0 {
 			cov.RecordsRead++
 			cov.Unmapped++
 			return nil
 		}
 		rawStr := clip(strings.Join(g.rawLines, "\n"), maxRawBytes)
+		if sanitizeTTYRaw {
+			rawStr = sanitizeTTYRawEvidence(rawStr)
+		}
 		for _, ev := range evs {
 			batch.Events = append(batch.Events, ev)
 			batch.Raw = append(batch.Raw, model.RawEvidence{
@@ -385,6 +411,20 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 			if mv, ok := kv["msg"]; ok {
 				g.addUserMsg = parseKV(mv.val)
 			}
+		case "ADD_GROUP", "DEL_USER", "DEL_GROUP", "USER_ROLE_CHANGE", "USER_CHAUTHTOK":
+			ar := acctRecord{recType: recType, kv: kv}
+			if mv, ok := kv["msg"]; ok {
+				ar.msgKV = parseKV(mv.val)
+			}
+			g.acctRecs = append(g.acctRecs, ar)
+		case "TTY":
+			g.ttyKV = kv
+		case "BPF", "NETFILTER_CFG", "SERVICE_STOP", "CONFIG_CHANGE":
+			kr := kernelRecord{recType: recType, kv: kv}
+			if mv, ok := kv["msg"]; ok {
+				kr.msgKV = parseKV(mv.val)
+			}
+			g.kernelRecs = append(g.kernelRecs, kr)
 		}
 
 		if readErr == io.EOF {
@@ -405,15 +445,20 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 
 func isTargetRecordType(t string) bool {
 	switch t {
-	case "SYSCALL", "EXECVE", "PROCTITLE", "CWD", "PATH", "USER_AUTH", "USER_LOGIN", "USER_ACCT", "ADD_USER":
+	case "SYSCALL", "EXECVE", "PROCTITLE", "CWD", "PATH",
+		"USER_AUTH", "USER_LOGIN", "USER_ACCT",
+		"ADD_USER", "ADD_GROUP", "DEL_USER", "DEL_GROUP", "USER_ROLE_CHANGE", "USER_CHAUTHTOK",
+		"TTY",
+		"BPF", "NETFILTER_CFG", "SERVICE_STOP", "CONFIG_CHANGE":
 		return true
 	default:
 		return false
 	}
 }
 
-func buildEventsFromGroup(g *auditGroup, sourceName string) []model.Event {
+func buildEventsFromGroup(g *auditGroup, sourceName string) ([]model.Event, bool) {
 	var out []model.Event
+	var sanitizeTTYRaw bool
 
 	// 1. Process execution (EXECVE record, or SYSCALL for execve/execveat).
 	// Non-exec syscalls (statx, openat, read, write, fstat, etc.) also carry
@@ -434,7 +479,27 @@ func buildEventsFromGroup(g *auditGroup, sourceName string) []model.Event {
 		out = append(out, buildAddUserEvent(g, sourceName))
 	}
 
-	return out
+	// 4. Account / group / credential changes (ADD_GROUP, DEL_USER, DEL_GROUP,
+	// USER_ROLE_CHANGE, USER_CHAUTHTOK).
+	for i, ar := range g.acctRecs {
+		out = append(out, buildAcctChangeEvent(g, ar, i, sourceName))
+	}
+
+	// 5. TTY keystroke audit (pam_tty_audit, type=TTY).
+	if g.ttyKV != nil {
+		ev, redacted := buildTTYEvent(g, sourceName)
+		out = append(out, ev)
+		if redacted {
+			sanitizeTTYRaw = true
+		}
+	}
+
+	// 6. Kernel / netfilter / service / audit-config records.
+	for i, kr := range g.kernelRecs {
+		out = append(out, buildKernelEvent(g, kr, i, sourceName))
+	}
+
+	return out, sanitizeTTYRaw
 }
 
 func isExecGroup(g *auditGroup) bool {
@@ -644,8 +709,10 @@ func buildAddUserEvent(g *auditGroup, sourceName string) model.Event {
 		"audit_id":        g.auditID,
 		"audit_serial":    g.serial,
 		"audit_type":      "ADD_USER",
+		"action":          "created",
 		"object_type":     "user",
 		"object_name":     acct,
+		"res":             res,
 		"outcome":         res,
 		"op":              op,
 		"terminal":        terminal,
@@ -671,6 +738,557 @@ func buildAddUserEvent(g *auditGroup, sourceName string) model.Event {
 		ArtifactType:    model.ArtifactLinuxAuditLog,
 		Parser:          parserName,
 		SourceReference: "audit:" + g.auditID,
+		Confidence:      0.95,
+		Extra:           extra,
+	}
+}
+
+func buildAcctChangeEvent(g *auditGroup, ar acctRecord, idx int, sourceName string) model.Event {
+	var action, objType string
+	switch ar.recType {
+	case "ADD_GROUP":
+		action, objType = "created", "group"
+	case "DEL_USER":
+		action, objType = "deleted", "user"
+	case "DEL_GROUP":
+		action, objType = "deleted", "group"
+	case "USER_ROLE_CHANGE":
+		action, objType = "role_changed", "user"
+	case "USER_CHAUTHTOK":
+		action, objType = "password_changed", "user"
+	default:
+		action, objType = "modified", "user"
+	}
+
+	firstDecoded := func(keys ...string) string {
+		for _, k := range keys {
+			if ar.msgKV != nil {
+				if v := cleanUnknown(decodeAuditField(ar.msgKV[k], false)); v != "" {
+					return v
+				}
+			}
+			if ar.kv != nil {
+				if v := cleanUnknown(decodeAuditField(ar.kv[k], false)); v != "" {
+					return v
+				}
+			}
+		}
+		return ""
+	}
+	firstRaw := func(keys ...string) string {
+		for _, k := range keys {
+			if ar.msgKV != nil {
+				if v := cleanUnknown(ar.msgKV[k].val); v != "" {
+					return v
+				}
+			}
+			if ar.kv != nil {
+				if v := cleanUnknown(ar.kv[k].val); v != "" {
+					return v
+				}
+			}
+		}
+		return ""
+	}
+
+	var objName string
+	if objType == "group" {
+		objName = firstDecoded("acct", "grp", "group")
+		if objName == "" {
+			objName = firstRaw("id")
+		}
+	} else {
+		objName = firstDecoded("acct")
+		if objName == "" {
+			objName = firstRaw("id")
+		}
+	}
+
+	exe := firstDecoded("exe")
+	res := strings.ToLower(firstRaw("res"))
+	op := firstRaw("op")
+	addr := firstRaw("addr")
+	terminal := firstRaw("terminal")
+	uid := cleanUnknown(ar.kv["uid"].val)
+	auid := cleanUnknown(ar.kv["auid"].val)
+	ses := cleanUnknown(ar.kv["ses"].val)
+	pid, _ := strconv.ParseInt(ar.kv["pid"].val, 10, 64)
+
+	user := objName
+	if objType == "group" || user == "" {
+		if actor := pickAuditUser(ar.kv, uid, auid); actor != "" {
+			user = actor
+		}
+	}
+
+	procName := ""
+	if exe != "" {
+		procName = filepath.Base(exe)
+	}
+
+	srcRef := "audit:" + g.auditID
+	if idx > 0 {
+		srcRef = fmt.Sprintf("audit:%s:%d", g.auditID, idx)
+	}
+
+	extra := map[string]string{
+		"audit_id":        g.auditID,
+		"audit_serial":    g.serial,
+		"audit_type":      ar.recType,
+		"action":          action,
+		"object_type":     objType,
+		"object_name":     objName,
+		"res":             res,
+		"outcome":         res,
+		"op":              op,
+		"terminal":        terminal,
+		"actor_uid":       uid,
+		"actor_auid":      auid,
+		"ses":             ses,
+		"line_number":     strconv.Itoa(g.firstLine),
+		"timestamp_known": "true",
+		"timestamp_basis": "UTC epoch from Linux auditd msg=audit(epoch.ms:serial)",
+	}
+	cleanEmpty(extra)
+
+	return model.Event{
+		Timestamp:       g.ts,
+		Host:            g.node,
+		User:            user,
+		EventType:       model.EventAccountChange,
+		ProcessName:     procName,
+		ProcessPath:     exe,
+		PID:             pid,
+		FilePath:        sourceName,
+		NetworkSource:   addr,
+		ArtifactType:    model.ArtifactLinuxAuditLog,
+		Parser:          parserName,
+		SourceReference: srcRef,
+		Confidence:      0.95,
+		Extra:           extra,
+	}
+}
+
+func buildTTYEvent(g *auditGroup, sourceName string) (model.Event, bool) {
+	auid := cleanUnknown(g.ttyKV["auid"].val)
+	uid := cleanUnknown(g.ttyKV["uid"].val)
+	ses := cleanUnknown(g.ttyKV["ses"].val)
+	comm := cleanUnknown(decodeAuditField(g.ttyKV["comm"], false))
+	pid, _ := strconv.ParseInt(g.ttyKV["pid"].val, 10, 64)
+
+	dataFV := g.ttyKV["data"]
+	rawHex := dataFV.val
+	decoded := decodeTTYData(dataFV)
+	scrubbed, redacted := scrubTTYInput(comm, decoded)
+
+	summary := summarizeTTYInput(scrubbed)
+	user := pickAuditUser(g.ttyKV, uid, auid)
+
+	extra := map[string]string{
+		"audit_id":        g.auditID,
+		"audit_serial":    g.serial,
+		"audit_type":      "TTY",
+		"auid":            auid,
+		"uid":             uid,
+		"ses":             ses,
+		"comm":            comm,
+		"tty_input":       clip(scrubbed, maxCommandBytes),
+		"raw_hex_len":     strconv.Itoa(len(rawHex)),
+		"claim_note":      "pam_tty_audit records keystrokes received on a TTY; password-entry segments are redacted",
+		"line_number":     strconv.Itoa(g.firstLine),
+		"timestamp_known": "true",
+		"timestamp_basis": "UTC epoch from Linux auditd msg=audit(epoch.ms:serial)",
+	}
+	if redacted {
+		extra["redacted"] = "true"
+	}
+	cleanEmpty(extra)
+
+	ev := model.Event{
+		Timestamp:       g.ts,
+		Host:            g.node,
+		User:            user,
+		EventType:       model.EventLinuxAuditTTY,
+		ProcessName:     comm,
+		PID:             pid,
+		CommandLine:     clip(summary, maxCommandBytes),
+		FilePath:        sourceName,
+		ArtifactType:    model.ArtifactLinuxAuditLog,
+		Parser:          parserName,
+		SourceReference: "audit:" + g.auditID,
+		Confidence:      0.95,
+		Extra:           extra,
+	}
+	return ev, redacted
+}
+
+func decodeTTYData(fv fieldVal) string {
+	raw := fv.val
+	if raw == "" || raw == "(null)" || raw == "?" {
+		return ""
+	}
+	var data []byte
+	if !fv.quoted && len(raw) >= 2 && isAllHex(raw) {
+		even := raw
+		if len(even)%2 == 1 {
+			even = even[:len(even)-1]
+		}
+		if b, err := hex.DecodeString(even); err == nil {
+			data = b
+		}
+	}
+	if data == nil {
+		data = []byte(raw)
+	}
+	var b strings.Builder
+	b.Grow(len(data))
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		switch {
+		case c == 0x0d:
+			if i+1 < len(data) && data[i+1] == 0x0a {
+				i++
+			}
+			b.WriteByte('\n')
+		case c == 0x0a:
+			b.WriteByte('\n')
+		case c == 0x7f || c == 0x08:
+			b.WriteString("<BS>")
+		case c >= 0x20 && c <= 0x7e:
+			b.WriteByte(c)
+		default:
+			b.WriteByte('.')
+		}
+	}
+	return b.String()
+}
+
+func scrubTTYInput(comm, decoded string) (string, bool) {
+	if decoded == "" {
+		return "", false
+	}
+	lines := strings.Split(decoded, "\n")
+	out := make([]string, len(lines))
+	copy(out, lines)
+
+	lowerComm := strings.ToLower(strings.TrimSpace(comm))
+	if lowerComm == "passwd" {
+		redactedAny := false
+		for i, ln := range out {
+			if strings.TrimSpace(ln) != "" {
+				out[i] = "<redacted>"
+				redactedAny = true
+			}
+		}
+		res := cmdsem.Redact(strings.Join(out, "\n"))
+		return res, redactedAny || res != decoded
+	}
+	if lowerComm == "chpasswd" {
+		redactedAny := false
+		for i, ln := range out {
+			if strings.TrimSpace(ln) == "" {
+				continue
+			}
+			out[i] = redactChpasswdLine(ln)
+			redactedAny = true
+		}
+		res := cmdsem.Redact(strings.Join(out, "\n"))
+		return res, redactedAny || res != decoded
+	}
+
+	nextNonEmpty := func(start int) int {
+		for j := start; j < len(lines); j++ {
+			if strings.TrimSpace(lines[j]) != "" {
+				return j
+			}
+		}
+		return -1
+	}
+
+	inChpasswd := false
+	for i := 0; i < len(lines); i++ {
+		rawLine := lines[i]
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			inChpasswd = false
+			continue
+		}
+		if out[i] == "<redacted>" {
+			continue
+		}
+
+		if inChpasswd {
+			if strings.Contains(trimmed, ":") && !strings.ContainsAny(trimmed, " \t") {
+				out[i] = redactChpasswdLine(rawLine)
+				continue
+			}
+			inChpasswd = false
+		}
+
+		// Apply inline secret scrubbing first (echo pass | sudo -S, cmdsem.Redact).
+		cleaned := sudoPipeSecretRe.ReplaceAllString(out[i], `${1}<redacted>${3}`)
+		cleaned = cmdsem.Redact(cleaned)
+		out[i] = cleaned
+
+		// Match password-prompting commands against both literal trimmed line and
+		// backspace-resolved line so typed typos cannot bypass scrubbing.
+		probe := trimmed
+		resolved := strings.TrimSpace(applyBackspaces(trimmed))
+		matches := func(re *regexp.Regexp) bool {
+			return re.MatchString(probe) || (resolved != probe && re.MatchString(resolved))
+		}
+
+		switch {
+		case matches(ttyPasswdCmdRe):
+			if p1 := nextNonEmpty(i + 1); p1 >= 0 {
+				out[p1] = "<redacted>"
+				if p2 := nextNonEmpty(p1 + 1); p2 >= 0 {
+					if strings.TrimSpace(lines[p2]) == strings.TrimSpace(lines[p1]) {
+						// Root passwd: new password + confirmation match.
+						out[p2] = "<redacted>"
+					} else if p3 := nextNonEmpty(p2 + 1); p3 >= 0 && strings.TrimSpace(lines[p3]) == strings.TrimSpace(lines[p2]) {
+						// Non-root passwd: current password, then new password + confirmation.
+						out[p2] = "<redacted>"
+						out[p3] = "<redacted>"
+					}
+				}
+			}
+		case matches(ttyChpasswdCmdRe):
+			inChpasswd = true
+		case matches(ttyMysqlPromptRe):
+			if p1 := nextNonEmpty(i + 1); p1 >= 0 {
+				out[p1] = "<redacted>"
+			}
+		case matches(ttySinglePromptCmdRe):
+			if p1 := nextNonEmpty(i + 1); p1 >= 0 {
+				out[p1] = "<redacted>"
+			}
+		}
+	}
+
+	joined := cmdsem.Redact(strings.Join(out, "\n"))
+	return joined, joined != decoded
+}
+
+func redactChpasswdLine(line string) string {
+	if idx := strings.IndexByte(line, ':'); idx > 0 {
+		return line[:idx+1] + "<redacted>"
+	}
+	return "<redacted>"
+}
+
+func applyBackspaces(s string) string {
+	if !strings.Contains(s, "<BS>") {
+		return s
+	}
+	var out []rune
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], "<BS>") {
+			if len(out) > 0 {
+				out = out[:len(out)-1]
+			}
+			i += 4
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		out = append(out, r)
+		i += sz
+	}
+	return string(out)
+}
+
+func summarizeTTYInput(scrubbed string) string {
+	var parts []string
+	for _, ln := range strings.Split(scrubbed, "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func sanitizeTTYRawEvidence(raw string) string {
+	sanitized := ttyDataHexRe.ReplaceAllString(raw, "data=<redacted>")
+	return cmdsem.Redact(sanitized)
+}
+
+func buildKernelEvent(g *auditGroup, kr kernelRecord, idx int, sourceName string) model.Event {
+	pickRaw := func(keys ...string) string {
+		for _, k := range keys {
+			if kr.msgKV != nil {
+				if v := cleanUnknown(kr.msgKV[k].val); v != "" {
+					return v
+				}
+			}
+			if kr.kv != nil {
+				if v := cleanUnknown(kr.kv[k].val); v != "" {
+					return v
+				}
+			}
+		}
+		return ""
+	}
+	pickRawWithSyscall := func(keys ...string) string {
+		if v := pickRaw(keys...); v != "" {
+			return v
+		}
+		if g.syscallKV != nil {
+			for _, k := range keys {
+				if v := cleanUnknown(g.syscallKV[k].val); v != "" {
+					return v
+				}
+			}
+		}
+		return ""
+	}
+	pickDecoded := func(keys ...string) string {
+		for _, k := range keys {
+			if kr.msgKV != nil {
+				if v := cleanUnknown(decodeAuditField(kr.msgKV[k], false)); v != "" {
+					return v
+				}
+			}
+			if kr.kv != nil {
+				if v := cleanUnknown(decodeAuditField(kr.kv[k], false)); v != "" {
+					return v
+				}
+			}
+		}
+		return ""
+	}
+	pickDecodedWithSyscall := func(keys ...string) string {
+		if v := pickDecoded(keys...); v != "" {
+			return v
+		}
+		if g.syscallKV != nil {
+			for _, k := range keys {
+				if v := cleanUnknown(decodeAuditField(g.syscallKV[k], false)); v != "" {
+					return v
+				}
+			}
+		}
+		return ""
+	}
+
+	progID := pickRaw("prog-id", "prog_id")
+	op := pickRaw("op")
+	table := pickRaw("table")
+	family := pickRaw("family")
+	entries := pickRaw("entries")
+	unit := pickRaw("unit")
+	res := pickRaw("res")
+	auditEnabled := pickRaw("audit_enabled")
+	key := pickDecoded("key")
+	auid := pickRawWithSyscall("auid")
+	uid := pickRawWithSyscall("uid")
+	ses := pickRawWithSyscall("ses")
+	comm := pickDecodedWithSyscall("comm")
+	exe := pickDecodedWithSyscall("exe")
+
+	pidStr := pickRawWithSyscall("pid")
+	pid, _ := strconv.ParseInt(pidStr, 10, 64)
+
+	procName := comm
+	if procName == "" && exe != "" {
+		procName = filepath.Base(exe)
+	}
+
+	user := pickAuditUser(kr.kv, uid, auid)
+	if user == "" && g.syscallKV != nil {
+		user = pickAuditUser(g.syscallKV, uid, auid)
+	}
+
+	var claimNote string
+	var cmdParts []string
+	cmdParts = append(cmdParts, kr.recType)
+	switch kr.recType {
+	case "BPF":
+		claimNote = "Linux auditd BPF event recording eBPF program load/unload"
+		if op != "" {
+			cmdParts = append(cmdParts, "op="+op)
+		}
+		if progID != "" {
+			cmdParts = append(cmdParts, "prog-id="+progID)
+		}
+	case "NETFILTER_CFG":
+		claimNote = "Linux auditd NETFILTER_CFG event recording netfilter/firewall table configuration change"
+		if op != "" {
+			cmdParts = append(cmdParts, "op="+op)
+		}
+		if table != "" {
+			cmdParts = append(cmdParts, "table="+table)
+		}
+		if family != "" {
+			cmdParts = append(cmdParts, "family="+family)
+		}
+		if entries != "" {
+			cmdParts = append(cmdParts, "entries="+entries)
+		}
+	case "SERVICE_STOP":
+		claimNote = "Linux auditd SERVICE_STOP event recording systemd service stop"
+		if unit != "" {
+			cmdParts = append(cmdParts, "unit="+unit)
+		}
+		if res != "" {
+			cmdParts = append(cmdParts, "res="+res)
+		}
+	case "CONFIG_CHANGE":
+		claimNote = "Linux auditd CONFIG_CHANGE event recording audit subsystem or rule modification"
+		if op != "" {
+			cmdParts = append(cmdParts, "op="+op)
+		}
+		if auditEnabled != "" {
+			cmdParts = append(cmdParts, "audit_enabled="+auditEnabled)
+		}
+		if key != "" {
+			cmdParts = append(cmdParts, "key="+key)
+		}
+	default:
+		claimNote = "Linux auditd kernel/configuration event"
+	}
+
+	srcRef := "audit:" + g.auditID
+	if idx > 0 {
+		srcRef = fmt.Sprintf("audit:%s:%d", g.auditID, idx)
+	}
+
+	extra := map[string]string{
+		"audit_id":        g.auditID,
+		"audit_serial":    g.serial,
+		"audit_type":      kr.recType,
+		"prog_id":         progID,
+		"op":              op,
+		"table":           table,
+		"family":          family,
+		"entries":         entries,
+		"unit":            unit,
+		"res":             res,
+		"audit_enabled":   auditEnabled,
+		"key":             key,
+		"auid":            auid,
+		"uid":             uid,
+		"ses":             ses,
+		"comm":            comm,
+		"claim_note":      claimNote,
+		"line_number":     strconv.Itoa(g.firstLine),
+		"timestamp_known": "true",
+		"timestamp_basis": "UTC epoch from Linux auditd msg=audit(epoch.ms:serial)",
+	}
+	cleanEmpty(extra)
+
+	return model.Event{
+		Timestamp:       g.ts,
+		Host:            g.node,
+		User:            user,
+		EventType:       model.EventLinuxAuditKernel,
+		ProcessName:     procName,
+		ProcessPath:     exe,
+		PID:             pid,
+		CommandLine:     clip(strings.Join(cmdParts, " "), maxCommandBytes),
+		FilePath:        sourceName,
+		ArtifactType:    model.ArtifactLinuxAuditLog,
+		Parser:          parserName,
+		SourceReference: srcRef,
 		Confidence:      0.95,
 		Extra:           extra,
 	}

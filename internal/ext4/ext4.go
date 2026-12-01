@@ -214,16 +214,19 @@ func corrupt(format string, a ...any) error {
 // ---- inodes
 
 type inode struct {
-	num   uint64
-	mode  uint16
-	links uint16
-	flags uint32
-	size  int64
-	dtime uint32
-	atime uint32
-	ctime uint32
-	mtime uint32
-	block [iBlockSize]byte
+	num        uint64
+	mode       uint16
+	links      uint16
+	flags      uint32
+	size       int64
+	dtime      uint32
+	atime      uint32
+	ctime      uint32
+	mtime      uint32
+	crtime     uint32
+	fileACL    uint64
+	extraIsize uint16
+	block      [iBlockSize]byte
 }
 
 func (in *inode) isDir() bool     { return in.mode&modeTypeMask == modeDir }
@@ -231,24 +234,29 @@ func (in *inode) isReg() bool     { return in.mode&modeTypeMask == modeReg }
 func (in *inode) isSymlink() bool { return in.mode&modeTypeMask == modeSymlink }
 func (in *inode) inUse() bool     { return in.links > 0 && in.dtime == 0 }
 
-func (v *Volume) readInode(ino uint64) (*inode, error) {
+func (v *Volume) readInodeRaw(ino uint64) (*inode, []byte, error) {
 	if ino == 0 || ino > v.inodes {
-		return nil, corrupt("inode %d is out of range", ino)
+		return nil, nil, corrupt("inode %d is out of range", ino)
 	}
 	g := (ino - 1) / v.ipg
 	idx := (ino - 1) % v.ipg
 	off := int64(v.itable[g])*v.bs + int64(idx)*v.isize
 	if off+v.isize > v.size {
-		return nil, corrupt("inode %d is beyond the end of the volume", ino)
+		return nil, nil, corrupt("inode %d is beyond the end of the volume", ino)
 	}
 	b := make([]byte, v.isize)
 	if n, err := v.r.ReadAt(b, off); n < len(b) {
 		if err == nil {
 			err = io.ErrUnexpectedEOF
 		}
-		return nil, fmt.Errorf("reading inode %d: %w", ino, err)
+		return nil, nil, fmt.Errorf("reading inode %d: %w", ino, err)
 	}
-	return parseInode(ino, b), nil
+	return parseInode(ino, b), b, nil
+}
+
+func (v *Volume) readInode(ino uint64) (*inode, error) {
+	in, _, err := v.readInodeRaw(ino)
+	return in, err
 }
 
 // parseInode decodes one on-disk inode of ino from b, which holds at least the
@@ -262,6 +270,16 @@ func parseInode(ino uint64, b []byte) *inode {
 	in.size = int64(u32(b, 4))
 	if in.isReg() || in.mode&modeTypeMask == 0 {
 		in.size |= int64(u32(b, 108)) << 32
+	}
+	in.fileACL = uint64(u32(b, 104))
+	if len(b) >= 120 {
+		in.fileACL |= uint64(u16(b, 118)) << 32
+	}
+	if len(b) >= 130 {
+		in.extraIsize = u16(b, 128)
+		if len(b) >= 148 && in.extraIsize >= 20 {
+			in.crtime = u32(b, 144)
+		}
 	}
 	return in
 }

@@ -32,6 +32,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"tracefall/internal/cmdsem"
 	"tracefall/internal/model"
 	"tracefall/internal/parsers"
 )
@@ -56,6 +57,16 @@ var epochLine = regexp.MustCompile(`^#([0-9]{1,12})$`)
 // ": <epoch>:<elapsed>;<command>".
 var zshExtendedLine = regexp.MustCompile(`^: ([0-9]{1,12}):([0-9]+);(.*)$`)
 
+// viminfoCmdPipeRe matches Vim 8/9 command-line history metadata records:
+// "|2,0,<epoch>,[sep],<quoted-cmd>". Subtype 0 is strictly command-line history.
+var viminfoCmdPipeRe = regexp.MustCompile(`^\|2,0,([0-9]{1,12}),[^,]*,(.*)$`)
+
+var (
+	redisAuthUserPassRe = regexp.MustCompile(`(?i)^(\s*AUTH\s+\S+\s+)("[^"]*"|'[^']*'|\S+)`)
+	redisAuthPassRe     = regexp.MustCompile(`(?i)^(\s*AUTH\s+)("[^"]*"|'[^']*'|\S+)\s*$`)
+	redisConfigPassRe   = regexp.MustCompile(`(?i)^(\s*CONFIG\s+SET\s+(?:requirepass|masterauth)\s+)("[^"]*"|'[^']*'|\S+)`)
+)
+
 // Parser implements parsers.ArtifactParser, parsers.ContextualParser, and
 // parsers.ContentConfirmer.
 type Parser struct{}
@@ -72,10 +83,12 @@ func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactBashHistory }
 
 // Detect matches POSIX shell history filenames (.bash_history, .ash_history,
-// .zsh_history, .sh_history) as well as interactive database CLI histories
-// (.psql_history, .mysql_history), including dotless exported variants
-// (e.g. Ubuntu/bash_history). Triage collections flatten and rename
-// directories, so the filename is the reliable fast path.
+// .zsh_history, .sh_history), interactive database/REPL histories
+// (.psql_history, .mysql_history, .python_history, .rediscli_history,
+// .sqlite_history), and editor/pager command histories (.viminfo, .lesshst),
+// including dotless exported variants (e.g. Ubuntu/bash_history). Triage
+// collections flatten and rename directories, so the filename is the reliable
+// fast path.
 func (Parser) Detect(relPath string) bool {
 	base := strings.ToLower(filepath.Base(strings.ReplaceAll(relPath, `\`, "/")))
 	switch base {
@@ -84,7 +97,12 @@ func (Parser) Detect(relPath string) bool {
 		".zsh_history", "zsh_history",
 		".sh_history", "sh_history",
 		".psql_history", "psql_history",
-		".mysql_history", "mysql_history":
+		".mysql_history", "mysql_history",
+		".viminfo", "viminfo",
+		".lesshst", "lesshst",
+		".python_history", "python_history",
+		".rediscli_history", "rediscli_history",
+		".sqlite_history", "sqlite_history":
 		return true
 	}
 	return false
@@ -102,6 +120,16 @@ func shellNameForFile(base string) string {
 		return "psql"
 	case "mysql_history":
 		return "mysql"
+	case "viminfo":
+		return "vim"
+	case "lesshst":
+		return "less"
+	case "python_history":
+		return "python"
+	case "rediscli_history":
+		return "redis-cli"
+	case "sqlite_history":
+		return "sqlite3"
 	default:
 		return "bash"
 	}
@@ -253,14 +281,25 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	shellName := shellNameForFile(sourceName)
 	user := linuxUserFromEvidencePath(ctx.EvidencePath)
 
+	switch shellName {
+	case "vim":
+		return parseViminfoLines(text, sourceName, shellName, user), nil
+	case "less":
+		return parseLesshstLines(text, sourceName, shellName, user), nil
+	}
+
+	isPosixShell := shellName == "bash" || shellName == "ash" || shellName == "zsh" || shellName == "sh"
+
 	var out parsers.ParseResult
 	var pending time.Time // timestamp from the "#<epoch>" line above, if any
 	for i, line := range strings.Split(text, "\n") {
 		line = strings.TrimRight(line, " \t\r")
-		if m := epochLine.FindStringSubmatch(line); m != nil {
-			sec, _ := strconv.ParseInt(m[1], 10, 64)
-			pending = time.Unix(sec, 0).UTC()
-			continue
+		if isPosixShell {
+			if m := epochLine.FindStringSubmatch(line); m != nil {
+				sec, _ := strconv.ParseInt(m[1], 10, 64)
+				pending = time.Unix(sec, 0).UTC()
+				continue
+			}
 		}
 		if strings.TrimSpace(line) == "" {
 			pending = time.Time{}
@@ -278,55 +317,31 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		basis := shellName + " history records no timestamps by default; the file's modification time is not an execution time and is deliberately not used"
 		var elapsed string
 
-		if m := zshExtendedLine.FindStringSubmatch(line); m != nil {
-			sec, _ := strconv.ParseInt(m[1], 10, 64)
-			ts = time.Unix(sec, 0).UTC()
-			elapsed = m[2]
-			cmd = strings.TrimRight(m[3], " \t\r")
-			if strings.TrimSpace(cmd) == "" {
-				continue
+		if isPosixShell {
+			if m := zshExtendedLine.FindStringSubmatch(line); m != nil {
+				sec, _ := strconv.ParseInt(m[1], 10, 64)
+				ts = time.Unix(sec, 0).UTC()
+				elapsed = m[2]
+				cmd = strings.TrimRight(m[3], " \t\r")
+				if strings.TrimSpace(cmd) == "" {
+					continue
+				}
+				known = "true"
+				basis = "epoch from zsh extended_history prefix ': <epoch>:<elapsed>;' on this line"
+			} else if !ts.IsZero() {
+				known = "true"
+				basis = "epoch from the '#<epoch>' line " + shellName + " writes under HISTTIMEFORMAT, immediately before this command"
 			}
-			known = "true"
-			basis = "epoch from zsh extended_history prefix ': <epoch>:<elapsed>;' on this line"
-		} else if !ts.IsZero() {
-			known = "true"
-			basis = "epoch from the '#<epoch>' line " + shellName + " writes under HISTTIMEFORMAT, immediately before this command"
 		}
+
+		cmd = redactHistoryLine(shellName, cmd)
+		rawLine = redactHistoryLine(shellName, rawLine)
 
 		if utf8.RuneCountInString(cmd) > maxCommandRune {
 			cmd = string([]rune(cmd)[:maxCommandRune]) + "..."
 		}
 
-		ev := model.Event{
-			// Zero unless the history carried an explicit epoch timestamp. An
-			// unknown time stays zero, never the file's mtime.
-			Timestamp:    ts,
-			EventType:    model.EventBashHistoryCommand,
-			User:         user,
-			ProcessName:  shellName,
-			CommandLine:  cmd,
-			FilePath:     sourceName,
-			ArtifactType: model.ArtifactBashHistory,
-			Parser:       parserName,
-			// Not a confidence in the command text, which is kept exactly.
-			// It reflects that the artifact cannot prove execution.
-			Confidence:      0.5,
-			SourceReference: "line:" + strconv.Itoa(i+1),
-			Extra: map[string]string{
-				"timestamp_known":   known,
-				"timestamp_basis":   basis,
-				"history_file":      sourceName,
-				"history_shell":     shellName,
-				"line_number":       strconv.Itoa(i + 1),
-				"records_execution": "false: " + shellName + " writes a line when it is accepted at the prompt, which does not prove it ran or succeeded",
-			},
-		}
-		if elapsed != "" {
-			ev.Extra["elapsed_seconds"] = elapsed
-		}
-		if user != "" {
-			ev.Extra["user_from_path"] = user
-		}
+		ev := buildHistoryEvent(ts, user, shellName, cmd, sourceName, i+1, known, basis, elapsed)
 		out.Events = append(out.Events, ev)
 		out.Raw = append(out.Raw, model.RawEvidence{
 			SourceReference: ev.SourceReference,
@@ -334,6 +349,223 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		})
 	}
 	return out, nil
+}
+
+func buildHistoryEvent(ts time.Time, user, shellName, cmd, sourceName string, lineNo int, known, basis, elapsed string) model.Event {
+	ev := model.Event{
+		// Zero unless the history carried an explicit epoch timestamp. An
+		// unknown time stays zero, never the file's mtime.
+		Timestamp:    ts,
+		EventType:    model.EventBashHistoryCommand,
+		User:         user,
+		ProcessName:  shellName,
+		CommandLine:  cmd,
+		FilePath:     sourceName,
+		ArtifactType: model.ArtifactBashHistory,
+		Parser:       parserName,
+		// Not a confidence in the command text, which is kept as recorded
+		// (minus redacted secret tokens). It reflects that the artifact
+		// cannot prove execution.
+		Confidence:      0.5,
+		SourceReference: "line:" + strconv.Itoa(lineNo),
+		Extra: map[string]string{
+			"timestamp_known":   known,
+			"timestamp_basis":   basis,
+			"history_file":      sourceName,
+			"history_shell":     shellName,
+			"line_number":       strconv.Itoa(lineNo),
+			"records_execution": "false: " + shellName + " writes a line when it is accepted at the prompt, which does not prove it ran or succeeded",
+		},
+	}
+	if elapsed != "" {
+		ev.Extra["elapsed_seconds"] = elapsed
+	}
+	if user != "" {
+		ev.Extra["user_from_path"] = user
+	}
+	return ev
+}
+
+// parseViminfoLines extracts ONLY Vim command-line history entries (":" lines
+// under "# Command Line History" and "|2,0,<epoch>,..." command-line records),
+// skipping search history, registers, marks, and jumplist noise.
+func parseViminfoLines(text, sourceName, shellName, user string) parsers.ParseResult {
+	var out parsers.ParseResult
+	inCmdHistory := false
+	lastCmdIdx := -1
+	lastCmdLineNo := -1
+	lastCmdBody := ""
+
+	defaultBasis := shellName + " history records no timestamps by default; the file's modification time is not an execution time and is deliberately not used"
+
+	for i, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimRight(rawLine, " \t\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			lower := strings.ToLower(trimmed)
+			if strings.HasPrefix(lower, "# command line history") {
+				inCmdHistory = true
+			} else if strings.HasSuffix(trimmed, ":") {
+				inCmdHistory = false
+			}
+			continue
+		}
+
+		// Vim 8/9 command-line history metadata: |2,0,<epoch>,,"<cmd>"
+		if m := viminfoCmdPipeRe.FindStringSubmatch(trimmed); m != nil {
+			sec, _ := strconv.ParseInt(m[1], 10, 64)
+			var ts time.Time
+			known := "false"
+			basis := defaultBasis
+			if sec > 0 {
+				ts = time.Unix(sec, 0).UTC()
+				known = "true"
+				basis = "epoch from viminfo |2,0,<epoch> command-line history record"
+			}
+			cmdBody := unquoteVimString(strings.TrimSpace(m[2]))
+			if strings.TrimSpace(cmdBody) == "" {
+				continue
+			}
+			// If this immediately follows the matching ":" line, attach the
+			// timestamp without duplicating the event.
+			if lastCmdIdx >= 0 && lastCmdLineNo == i && lastCmdBody == cmdBody {
+				if !ts.IsZero() {
+					out.Events[lastCmdIdx].Timestamp = ts
+					out.Events[lastCmdIdx].Extra["timestamp_known"] = known
+					out.Events[lastCmdIdx].Extra["timestamp_basis"] = basis
+				}
+				continue
+			}
+			if len(out.Events) >= maxCommands {
+				break
+			}
+			cmd := redactHistoryLine(shellName, ":"+cmdBody)
+			if utf8.RuneCountInString(cmd) > maxCommandRune {
+				cmd = string([]rune(cmd)[:maxCommandRune]) + "..."
+			}
+			ev := buildHistoryEvent(ts, user, shellName, cmd, sourceName, i+1, known, basis, "")
+			out.Events = append(out.Events, ev)
+			out.Raw = append(out.Raw, model.RawEvidence{
+				SourceReference: ev.SourceReference,
+				Raw:             redactHistoryLine(shellName, trimmed),
+			})
+			lastCmdIdx = -1
+			continue
+		}
+
+		if inCmdHistory && strings.HasPrefix(line, ":") {
+			body := strings.TrimPrefix(line, ":")
+			if strings.TrimSpace(body) == "" {
+				continue
+			}
+			if len(out.Events) >= maxCommands {
+				break
+			}
+			cmd := redactHistoryLine(shellName, line)
+			if utf8.RuneCountInString(cmd) > maxCommandRune {
+				cmd = string([]rune(cmd)[:maxCommandRune]) + "..."
+			}
+			ev := buildHistoryEvent(time.Time{}, user, shellName, cmd, sourceName, i+1, "false", defaultBasis, "")
+			out.Events = append(out.Events, ev)
+			out.Raw = append(out.Raw, model.RawEvidence{
+				SourceReference: ev.SourceReference,
+				Raw:             redactHistoryLine(shellName, line),
+			})
+			lastCmdIdx = len(out.Events) - 1
+			lastCmdLineNo = i + 1
+			lastCmdBody = body
+		}
+	}
+	return out
+}
+
+// parseLesshstLines extracts ONLY shell-escape commands under the ".shell"
+// section of a .lesshst file, skipping ".search" and ".mark" sections.
+func parseLesshstLines(text, sourceName, shellName, user string) parsers.ParseResult {
+	var out parsers.ParseResult
+	inShell := false
+	basis := shellName + " history records no timestamps by default; the file's modification time is not an execution time and is deliberately not used"
+
+	for i, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimRight(rawLine, " \t\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if trimmed == ".shell" {
+			inShell = true
+			continue
+		}
+		if trimmed == ".search" || trimmed == ".mark" || trimmed == ".less-history-file:" ||
+			(strings.HasPrefix(trimmed, ".") && !strings.ContainsAny(trimmed, " \t/")) {
+			inShell = false
+			continue
+		}
+		if !inShell {
+			continue
+		}
+
+		var cmd string
+		switch {
+		case strings.HasPrefix(line, "!"):
+			cmd = strings.TrimSpace(line)
+		case strings.HasPrefix(line, "\""):
+			cmd = strings.TrimSpace(line[1:])
+		default:
+			continue
+		}
+		if cmd == "" {
+			continue
+		}
+		if len(out.Events) >= maxCommands {
+			break
+		}
+
+		cmd = redactHistoryLine(shellName, cmd)
+		if utf8.RuneCountInString(cmd) > maxCommandRune {
+			cmd = string([]rune(cmd)[:maxCommandRune]) + "..."
+		}
+		ev := buildHistoryEvent(time.Time{}, user, shellName, cmd, sourceName, i+1, "false", basis, "")
+		out.Events = append(out.Events, ev)
+		out.Raw = append(out.Raw, model.RawEvidence{
+			SourceReference: ev.SourceReference,
+			Raw:             redactHistoryLine(shellName, line),
+		})
+	}
+	return out
+}
+
+func unquoteVimString(s string) string {
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		inner := s[1 : len(s)-1]
+		var b strings.Builder
+		b.Grow(len(inner))
+		for i := 0; i < len(inner); i++ {
+			if inner[i] == '\\' && i+1 < len(inner) {
+				i++
+			}
+			b.WriteByte(inner[i])
+		}
+		return b.String()
+	}
+	return s
+}
+
+func redactHistoryLine(shellName, s string) string {
+	out := cmdsem.Redact(s)
+	if shellName == "redis-cli" {
+		if redisConfigPassRe.MatchString(out) {
+			out = redisConfigPassRe.ReplaceAllString(out, `${1}<redacted>`)
+		} else if redisAuthUserPassRe.MatchString(out) {
+			out = redisAuthUserPassRe.ReplaceAllString(out, `${1}<redacted>`)
+		} else if redisAuthPassRe.MatchString(out) {
+			out = redisAuthPassRe.ReplaceAllString(out, `${1}<redacted>`)
+		}
+	}
+	return out
 }
 
 // linuxUserFromEvidencePath attributes a history file to an account from

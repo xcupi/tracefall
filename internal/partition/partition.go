@@ -51,8 +51,8 @@ type Partition struct {
 	SizeBytes   int64
 	SectorSize  int
 	// FS is what the partition's first sectors say it holds: "ntfs",
-	// "bitlocker", "exfat", "fat32", "fat", "ext", or "unknown". It comes
-	// from the contents, not from the declared type.
+	// "bitlocker", "exfat", "fat32", "fat", "ext", "xfs", or "unknown". It
+	// comes from the contents, not from the declared type.
 	FS string
 }
 
@@ -110,6 +110,14 @@ func Read(r io.ReaderAt, size int64, sectorSize int) (Table, error) {
 		tb.Scheme = SchemeNone
 		tb.Partitions = []Partition{{Index: 1, Scheme: SchemeNone, TypeName: "bare volume", StartLBA: 0,
 			StartByte: 0, SizeBytes: size, SectorCount: uint64(size / ss), SectorSize: sectorSize, FS: "ext"}}
+		return tb, nil
+	}
+	// A bare XFS volume likewise has no MBR/GPT signature; its big-endian
+	// "XFSB" superblock sits at byte 0 and is checked after partition tables.
+	if looksLikeXFS(sector0) {
+		tb.Scheme = SchemeNone
+		tb.Partitions = []Partition{{Index: 1, Scheme: SchemeNone, TypeName: "bare volume", StartLBA: 0,
+			StartByte: 0, SizeBytes: size, SectorCount: uint64(size / ss), SectorSize: sectorSize, FS: "xfs"}}
 		return tb, nil
 	}
 	return Table{}, ErrNoTable
@@ -172,6 +180,27 @@ func fsFromBootSector(b []byte) string {
 	return ""
 }
 
+// looksLikeXFS reports whether b starts with a plausible XFS superblock.
+func looksLikeXFS(b []byte) bool {
+	if len(b) < 208 {
+		return false
+	}
+	if binary.BigEndian.Uint32(b[0:4]) != 0x58465342 {
+		return false
+	}
+	bs := binary.BigEndian.Uint32(b[4:8])
+	if bs < 512 || bs > 65536 || bs&(bs-1) != 0 {
+		return false
+	}
+	isize := binary.BigEndian.Uint16(b[104:106])
+	if isize < 256 || isize > 2048 || isize&(isize-1) != 0 {
+		return false
+	}
+	agBlocks := binary.BigEndian.Uint32(b[84:88])
+	agCount := binary.BigEndian.Uint32(b[88:92])
+	return agBlocks > 0 && agCount > 0
+}
+
 // Probe reports the file system a partition holds, from its contents.
 func Probe(r io.ReaderAt, p Partition) string {
 	n := int64(2048)
@@ -190,6 +219,9 @@ func Probe(r io.ReaderAt, p Partition) string {
 	}
 	if len(b) >= 1082 && b[1080] == 0x53 && b[1081] == 0xEF {
 		return "ext"
+	}
+	if looksLikeXFS(b) {
+		return "xfs"
 	}
 	return "unknown"
 }

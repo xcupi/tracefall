@@ -43,6 +43,7 @@ import (
 	"tracefall/internal/parsers/defenderhistory"
 	"tracefall/internal/parsers/defendermplog"
 	"tracefall/internal/parsers/dockercontainer"
+	"tracefall/internal/parsers/elftriage"
 	evtxnative "tracefall/internal/parsers/evtx"
 	"tracefall/internal/parsers/evtxcsv"
 	"tracefall/internal/parsers/eximlog"
@@ -57,6 +58,9 @@ import (
 	jumplistparser "tracefall/internal/parsers/jumplist"
 	"tracefall/internal/parsers/kdump"
 	"tracefall/internal/parsers/linuxaudit"
+	"tracefall/internal/parsers/linuxconfig"
+	"tracefall/internal/parsers/linuxlive"
+	"tracefall/internal/parsers/linuxlogins"
 	"tracefall/internal/parsers/linuxpersist"
 	lnkparser "tracefall/internal/parsers/lnk"
 	"tracefall/internal/parsers/logfile"
@@ -67,6 +71,7 @@ import (
 	"tracefall/internal/parsers/msdb"
 	"tracefall/internal/parsers/mssql"
 	"tracefall/internal/parsers/mssqlxe"
+	"tracefall/internal/parsers/mysqllog"
 	"tracefall/internal/parsers/netcapture"
 	"tracefall/internal/parsers/netfirewall"
 	"tracefall/internal/parsers/netflow"
@@ -155,13 +160,18 @@ func Registry() []parsers.ArtifactParser {
 		bashhistory.New(),
 		bodyfile.New(),
 		wtmp.New(),
+		linuxlogins.New(),
 		authlog.New(),
 		syslog.New(),
 		journal.New(),
 		linuxaudit.New(),
 		linuxpersist.New(),
+		linuxconfig.New(),
+		linuxlive.New(),
+		elftriage.New(),
 		mongodblog.New(),
 		postgreslog.New(),
+		mysqllog.New(),
 		eximlog.New(),
 		phperror.New(),
 		// Package and web server logs. dpkg.log is name-only. The access

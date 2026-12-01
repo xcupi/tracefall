@@ -108,6 +108,31 @@ var typedInputTypes = []string{
 	"azure_activity",
 	"gcp_audit",
 	"k8s_audit",
+	// Linux Deep Forensics event types read by BuildLinuxCrossArtifactChains (L14).
+	model.EventLinuxCronEntry,
+	model.EventLinuxSystemdUnit,
+	model.EventSSHAuthorizedKey,
+	model.EventBashHistoryCommand,
+	model.EventSessionStart,
+	model.EventWebRequest,
+	model.EventFilesystemCreated,
+	model.EventFilesystemModified,
+	model.EventFilesystemChanged,
+	model.EventFilesystemAccessed,
+	model.EventDatabaseQuery,
+	model.EventServiceMessage,
+	model.EventPHPError,
+	model.EventSudoCommand,
+	model.EventPrivilegeSwitch,
+	"linux_persistence_entry",
+	"linux_audit_tty",
+	"linux_audit_kernel",
+	"linux_passwd_entry",
+	"linux_sudoers_rule",
+	"linux_ext4_capability",
+	"linux_inode_anomaly",
+	"mysql_log_entry",
+	"linux_elf_triage",
 }
 
 // NeedsExtra requests identity metadata even for non-typed observations.
@@ -192,6 +217,7 @@ func RunFrom(caseID string, src model.EventSource) ([]model.Correlation, error) 
 	out = append(out, BuildHostRelations(caseID, typed, reg)...)
 	out = append(out, BuildNetworkToEndpoint(caseID, typed, reg)...)
 	out = append(out, BuildMemoryThreeWayChains(caseID, typed, reg)...)
+	out = append(out, BuildLinuxCrossArtifactChains(caseID, typed, reg)...)
 
 	// Web objects seen in a capture, and the host events that later name the
 	// same file. Both loads are narrow: only capture requests, and only host
