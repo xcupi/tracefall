@@ -631,6 +631,51 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Captures live Linux process trees, active network sockets, loaded kernel modules, mounts, and UAC collection metadata at incident triage time.",
 		note: "Strictly content-confirmed ingestion of UAC and standard Linux live-response command outputs (ps, ss/netstat, lsmod, mount, uac.log) normalized into Tracefall's shared event model.",
 	},
+	model.ArtifactAWSCloudTrail: {
+		label: "AWS CloudTrail Audit Log", family: FamilyLog, priority: PriorityCritical,
+		why:  "Records AWS control-plane and data-plane API calls, IAM privilege changes, trail tampering, SSM remote commands, and S3 or Secrets Manager access.",
+		note: "Reads CloudTrail JSON, NDJSON, and gzip-compressed .json.gz exports with automatic redaction of secret keys, session tokens, and passwords.",
+	},
+	model.ArtifactAWSVPCFlow: {
+		label: "AWS VPC Flow Log", family: FamilyNetwork, priority: PriorityHigh,
+		why:  "Captures accepted and rejected IP traffic flows across AWS ENIs, subnets, and VPCs for lateral-movement, C2, and exfiltration reconstruction.",
+		note: "Reads AWS VPC Flow Log v2-v5 text, CSV, and .log.gz exports and normalizes flows into network connection events.",
+	},
+	model.ArtifactAWSGuardDuty: {
+		label: "AWS GuardDuty Finding", family: FamilyLog, priority: PriorityCritical,
+		why:  "Captures AWS threat-detection findings covering compromised IAM credentials, IMDS abuse, cryptojacking, and C2 communication across accounts.",
+		note: "Reads GuardDuty JSON and NDJSON finding exports preserving severity scores, resource identifiers, and remote actor indicators.",
+	},
+	model.ArtifactM365UAL: {
+		label: "Microsoft 365 Unified Audit Log (UAL)", family: FamilyLog, priority: PriorityCritical,
+		why:  "Records Exchange inbox rules, mailbox delegations, OAuth application consents, and SharePoint or OneDrive file access across Microsoft 365.",
+		note: "Reads M365 Unified Audit Log CSV, JSON, NDJSON, and gzip exports including nested AuditData parameters with automatic secret redaction.",
+	},
+	model.ArtifactAzureEntra: {
+		label: "Microsoft Entra ID (Sign-In / Audit Log)", family: FamilyLog, priority: PriorityCritical,
+		why:  "Captures interactive and non-interactive sign-ins, MFA failures, privileged directory role assignments, and service principal credential changes.",
+		note: "Reads Entra ID SignInLogs, NonInteractiveUserSignInLogs, ServicePrincipalSignInLogs, and AuditLogs in JSON, NDJSON, or gzip format.",
+	},
+	model.ArtifactAzureActivity: {
+		label: "Azure Activity / NSG Flow / Key Vault Log", family: FamilyLog, priority: PriorityHigh,
+		why:  "Records Azure ARM control-plane operations, VM RunCommand executions, diagnostic log tampering, Key Vault secret access, and NSG network flows.",
+		note: "Reads Azure ARM Activity, Key Vault diagnostic, and NSG Flow Log JSON/NDJSON/gzip exports with automatic secret and SAS token redaction.",
+	},
+	model.ArtifactGCPCloudAudit: {
+		label: "Google Cloud Audit / VPC Flow Log", family: FamilyLog, priority: PriorityCritical,
+		why:  "Records GCP IAM policy bindings, service account key creation, logging sink changes, Secret Manager and GCS access, GCE metadata edits, and VPC flows.",
+		note: "Reads GCP Cloud Audit Log and VPC Flow Log JSON, NDJSON, and gzip exports with automatic redaction of private keys and tokens.",
+	},
+	model.ArtifactGoogleWorkspace: {
+		label: "Google Workspace Reports Audit Log", family: FamilyLog, priority: PriorityCritical,
+		why:  "Captures Google Workspace admin changes, user sign-ins, OAuth token authorizations, Gmail delegation, and Google Drive external sharing or mass downloads.",
+		note: "Reads Google Workspace Admin Reports API activity exports (JSON, NDJSON, and gzip) expanding nested events with automatic token redaction.",
+	},
+	model.ArtifactK8sAuditLog: {
+		label: "Kubernetes API Server Audit Log", family: FamilyLog, priority: PriorityCritical,
+		why:  "Records Kubernetes API requests including pods/exec, privileged pod creation, cluster-admin RBAC bindings, Secret access, ServiceAccount token creation, and webhook admission changes.",
+		note: "Reads Kubernetes audit.k8s.io/v1 Event and EventList exports (JSON, NDJSON, and gzip) with automatic redaction of Secret payloads, bearer tokens, and kubeconfig credentials.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

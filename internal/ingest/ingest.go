@@ -32,6 +32,11 @@ import (
 	"tracefall/internal/parsers/activitiescache"
 	"tracefall/internal/parsers/appcompatsdb"
 	"tracefall/internal/parsers/authlog"
+	"tracefall/internal/parsers/awscloudtrail"
+	"tracefall/internal/parsers/awsguardduty"
+	"tracefall/internal/parsers/awsvpcflow"
+	"tracefall/internal/parsers/azureactivity"
+	"tracefall/internal/parsers/azureentra"
 	"tracefall/internal/parsers/bashhistory"
 	"tracefall/internal/parsers/bitsqmgr"
 	"tracefall/internal/parsers/bodyfile"
@@ -49,13 +54,16 @@ import (
 	"tracefall/internal/parsers/eximlog"
 	"tracefall/internal/parsers/falconnest"
 	filezillaparser "tracefall/internal/parsers/filezilla"
+	"tracefall/internal/parsers/gcpaudit"
 	"tracefall/internal/parsers/grafanadb"
 	"tracefall/internal/parsers/grafanalogfile"
+	"tracefall/internal/parsers/gworkspace"
 	"tracefall/internal/parsers/hostsfile"
 	"tracefall/internal/parsers/iislog"
 	imageparser "tracefall/internal/parsers/image"
 	"tracefall/internal/parsers/journal"
 	jumplistparser "tracefall/internal/parsers/jumplist"
+	"tracefall/internal/parsers/k8saudit"
 	"tracefall/internal/parsers/kdump"
 	"tracefall/internal/parsers/linuxaudit"
 	"tracefall/internal/parsers/linuxconfig"
@@ -64,6 +72,7 @@ import (
 	"tracefall/internal/parsers/linuxpersist"
 	lnkparser "tracefall/internal/parsers/lnk"
 	"tracefall/internal/parsers/logfile"
+	"tracefall/internal/parsers/m365ual"
 	"tracefall/internal/parsers/memprocfs"
 	"tracefall/internal/parsers/mft"
 	"tracefall/internal/parsers/minidump"
@@ -226,6 +235,19 @@ func Registry() []parsers.ArtifactParser {
 		squidlog.New(),
 		netflow.New(),
 		netfirewall.New(),
+		// Cloud Forensics telemetry: AWS CloudTrail, VPC Flow Logs, GuardDuty
+		// findings, Microsoft 365 UAL, Entra ID, Azure Activity / NSG Flow /
+		// Key Vault, GCP Cloud Audit / VPC Flow, Google Workspace, and
+		// Kubernetes API Server Audit logs (strictly content-confirmed; gzip-aware).
+		awscloudtrail.New(),
+		awsvpcflow.New(),
+		awsguardduty.New(),
+		m365ual.New(),
+		azureentra.New(),
+		azureactivity.New(),
+		gcpaudit.New(),
+		gworkspace.New(),
+		k8saudit.New(),
 		// Roadmap item 4: the combined Volatility output for a memory
 		// image. Detected by its fixed name and confirmed by its schema
 		// marker, so nothing else can be claimed as one.
