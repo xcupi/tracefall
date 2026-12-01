@@ -468,7 +468,7 @@ var registry = map[string]Technique{
 		URL:    "https://attack.mitre.org/techniques/T1106/",
 	},
 	"T1110.002": {
-		ID: "T1110.002", Name: "Brute Force: Password Cracking",
+		ID: "T1110.002", Name: "Brute Force: Offline Credential Recovery",
 		Tactic: "Credential Access",
 		URL:    "https://attack.mitre.org/techniques/T1110/002/",
 	},
