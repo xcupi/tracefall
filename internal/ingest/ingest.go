@@ -60,7 +60,9 @@ import (
 	"tracefall/internal/parsers/linuxpersist"
 	lnkparser "tracefall/internal/parsers/lnk"
 	"tracefall/internal/parsers/logfile"
+	"tracefall/internal/parsers/memprocfs"
 	"tracefall/internal/parsers/mft"
+	"tracefall/internal/parsers/minidump"
 	"tracefall/internal/parsers/mongodblog"
 	"tracefall/internal/parsers/msdb"
 	"tracefall/internal/parsers/mssql"
@@ -71,6 +73,7 @@ import (
 	"tracefall/internal/parsers/notepadpp"
 	"tracefall/internal/parsers/ntds"
 	"tracefall/internal/parsers/packagelog"
+	"tracefall/internal/parsers/pagefile"
 	"tracefall/internal/parsers/pecmd"
 	"tracefall/internal/parsers/pfirewall"
 	"tracefall/internal/parsers/phperror"
@@ -217,8 +220,16 @@ func Registry() []parsers.ArtifactParser {
 		// image. Detected by its fixed name and confirmed by its schema
 		// marker, so nothing else can be claimed as one.
 		volatility.New(),
+		// MemProcFS -forensic 1 exports (findevil.txt/csv, process.csv,
+		// net.csv, services.csv, timeline_all.csv), strictly content-confirmed
+		// so generic CSV exports from other tools are never claimed.
+		memprocfs.New(),
 		// Linux kernel crash dumps (makedumpfile flattened or standard kdump).
 		kdump.New(),
+		// Windows process/kernel minidumps (MDMP) and bounded streaming triage
+		// for pagefile.sys / swapfile.sys / hiberfil.sys / macOS sleepimage.
+		minidump.New(),
+		pagefile.New(),
 		// Velociraptor NDJSON collection exports (strictly confirmed on
 		// Velociraptor identity + artifact schema keys).
 		velociraptor.New(),

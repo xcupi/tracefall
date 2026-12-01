@@ -108,6 +108,30 @@ func artifactEvents(rowsOf map[string][]map[string]any, pluginName map[string]st
 	mapShimcache(rowsOf["shimcachemem"], pluginName["shimcachemem"], snapshot, add, skipped)
 	mapAmcache(rowsOf["amcache"], pluginName["amcache"], snapshot, add, skipped)
 	mapHiveList(rowsOf["hivelist"], pluginName["hivelist"], snapshot, add, skipped)
+	mapEnvars(rowsOf["envars"], pluginName["envars"], snapshot, add, skipped)
+	mapHandles(rowsOf["handles"], pluginName["handles"], snapshot, add, skipped)
+	mapMutantScan(rowsOf["mutantscan"], pluginName["mutantscan"], snapshot, add, skipped)
+	mapCrashInfo(rowsOf["crashinfo"], pluginName["crashinfo"], snapshot, add, skipped)
+	mapVadYaraScan(rowsOf["vadyarascan"], pluginName["vadyarascan"], "windows.vadyarascan", snapshot, add, skipped)
+	mapVadYaraScan(rowsOf["yarascan"], pluginName["yarascan"], "windows.yarascan", snapshot, add, skipped)
+	mapCallbacks(rowsOf["callbacks"], pluginName["callbacks"], snapshot, add, skipped)
+	mapSSDT(rowsOf["ssdt"], pluginName["ssdt"], snapshot, add, skipped)
+	mapDriverIRP(rowsOf["driverirp"], pluginName["driverirp"], snapshot, add, skipped)
+	mapModules(rowsOf["modules"], pluginName["modules"], snapshot, add, skipped)
+	mapUnloadedModules(rowsOf["unloadedmodules"], pluginName["unloadedmodules"], snapshot, add, skipped)
+	mapOrphanKernelThreads(rowsOf["orphan_kernel_threads"], pluginName["orphan_kernel_threads"], snapshot, add, skipped)
+	mapTimers(rowsOf["timers"], pluginName["timers"], snapshot, add, skipped)
+	mapSyscallEvasion(rowsOf["direct_system_calls"], pluginName["direct_system_calls"], "windows.direct_system_calls", "direct_syscall", snapshot, add, skipped)
+	mapSyscallEvasion(rowsOf["indirect_system_calls"], pluginName["indirect_system_calls"], "windows.indirect_system_calls", "indirect_syscall", snapshot, add, skipped)
+	mapSyscallEvasion(rowsOf["unhooked_system_calls"], pluginName["unhooked_system_calls"], "windows.unhooked_system_calls", "unhooked_syscall", snapshot, add, skipped)
+	mapETWPatch(rowsOf["etwpatch"], pluginName["etwpatch"], snapshot, add, skipped)
+	mapSkeletonKey(rowsOf["skeleton_key_check"], pluginName["skeleton_key_check"], snapshot, add, skipped)
+	mapVadInfo(rowsOf["vadinfo"], pluginName["vadinfo"], snapshot, add, skipped)
+	mapCertificates(rowsOf["certificates"], pluginName["certificates"], snapshot, add, skipped)
+	mapMFTScan(rowsOf["mftscan"], pluginName["mftscan"], snapshot, add, skipped)
+	mapMFTScanADS(rowsOf["mftscan_ads"], pluginName["mftscan_ads"], snapshot, add, skipped)
+	mapHashdumpPosture(rowsOf["hashdump"], pluginName["hashdump"], snapshot, add, skipped)
+	mapCachedumpPosture(rowsOf["cachedump"], pluginName["cachedump"], snapshot, add, skipped)
 }
 
 // artifactRowCount is only used to report how many rows could not be mapped
@@ -118,6 +142,12 @@ func artifactRowCount(rowsOf map[string][]map[string]any) int {
 		"psxview", "hollowprocesses", "processghosting", "pebmasquerade", "ldrmodules",
 		"suspicious_threads", "svcdiff", "drivermodule", "sessions", "getsids", "privileges",
 		"dlllist", "userassist", "scheduled_tasks", "shimcachemem", "amcache", "hivelist",
+		"envars", "handles", "mutantscan", "crashinfo", "vadyarascan", "yarascan",
+		"callbacks", "ssdt", "driverirp", "modules", "unloadedmodules",
+		"orphan_kernel_threads", "timers",
+		"direct_system_calls", "indirect_system_calls", "unhooked_system_calls",
+		"etwpatch", "skeleton_key_check", "vadinfo",
+		"certificates", "mftscan", "mftscan_ads", "hashdump", "cachedump",
 	} {
 		n += len(rowsOf[logical])
 	}

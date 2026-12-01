@@ -972,6 +972,9 @@ const ARTIFACT_TYPE_LABELS = {
   perimeter_firewall_log: "Perimeter Firewall Logs (ASA / PAN-OS / FortiGate / pfSense)",
   edr_falcon_nest: "EDR Quarantine Container (FalconComplete / Falcon Nest)",
   softether_config: "SoftEther VPN Configuration (Cascade / C2 Bridge)",
+  windows_minidump: "Windows Minidump (MDMP)",
+  windows_pagefile: "Page / Swap / Hibernation File",
+  memprocfs_forensic: "MemProcFS Forensic Output",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1259,6 +1262,27 @@ const EVENT_CATEGORIES = {
   file_object_in_memory: "filesystem",
   file_content_from_memory: "filesystem",
   memory_snapshot: "other",
+  memory_process_env: "execution",
+  memory_handle: "system",
+  memory_mutant: "system",
+  memory_crash_metadata: "system",
+  memory_yara_match: "execution",
+  memory_kernel_callback: "system",
+  memory_kernel_hook: "system",
+  memory_kernel_module: "system",
+  memory_orphan_kernel_thread: "system",
+  memory_kernel_timer: "system",
+  memory_syscall_evasion: "execution",
+  memory_etw_patch: "execution",
+  memory_skeleton_key: "authentication",
+  memory_vad_region: "execution",
+  memory_certificate: "system",
+  memory_mft_entry: "filesystem",
+  memory_cred_posture: "account",
+  minidump_summary: "system",
+  minidump_module: "execution",
+  minidump_memory_region: "execution",
+  pagefile_indicator: "other",
   // Native memory events recovered by the scanner. Every one is filed
   // under "other" on purpose: a string, a command fragment, a PE header
   // or a carved record is what was present in memory at acquisition, not
@@ -1289,6 +1313,21 @@ const EVENT_CATEGORIES = {
   memory_linux_syscall_hook: "system",
   memory_linux_kmsg: "system",
   memory_linux_envvar: "execution",
+  memory_linux_ebpf: "system",
+  memory_linux_netfilter_hook: "system",
+  memory_linux_malfind: "execution",
+  memory_linux_proc_map: "execution",
+  memory_linux_capability: "system",
+  memory_linux_ptrace: "execution",
+  memory_linux_mount: "system",
+  memory_linux_idt_hook: "system",
+  memory_mac_kernel_hook: "system",
+  memory_mac_filter_hook: "system",
+  memory_mac_malfind: "execution",
+  memory_mac_kext: "system",
+  memory_mac_file_handle: "filesystem",
+  memory_mac_envvar: "execution",
+  memory_findevil_hit: "execution",
   php_error: "system",
   smb_share_access: "network",
   device_activity: "filesystem",
@@ -11448,6 +11487,11 @@ const CORR_LABELS = {
   host_relation: "Host-to-host relation",
   // Network telemetry correlated with endpoint process, DNS, or auth events.
   network_to_endpoint: "Network-to-endpoint correlation",
+  memory_injection_to_c2_chain: "Memory injection to C2 chain",
+  byovd_edr_blinding_chain: "BYOVD EDR blinding chain",
+  lsass_credential_theft_to_lateral_chain: "LSASS credential theft to lateral movement",
+  linux_fileless_implant_chain: "Linux fileless implant chain",
+  cloud_control_plane_to_memory_chain: "Cloud control plane to endpoint memory",
 };
 
 // renderCorrelationsTab splits correlations into activity chains (a
