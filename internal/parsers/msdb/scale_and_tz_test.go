@@ -28,11 +28,11 @@ func TestCleanBootDBName_TrimsUTF16PaddingAndControlRunes(t *testing.T) {
 	}
 
 	cases := map[string]string{
-		"msdb\u2020\u2020\u2020":    "msdb",
-		"msdb\x00stale\u2020":       "msdb",
-		"msdb   \t\r\n\uFFFD\x01":   "msdb",
-		"Custom_DB_01\u2020\u2020":  "Custom_DB_01",
-		"msdb":                      "msdb",
+		"msdb\u2020\u2020\u2020":   "msdb",
+		"msdb\x00stale\u2020":      "msdb",
+		"msdb   \t\r\n\uFFFD\x01":  "msdb",
+		"Custom_DB_01\u2020\u2020": "Custom_DB_01",
+		"msdb":                     "msdb",
 	}
 	for in, want := range cases {
 		if got := cleanBootDBName(in); got != want {
