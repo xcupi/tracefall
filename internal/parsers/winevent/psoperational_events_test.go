@@ -196,3 +196,39 @@ func TestPowerShell4104_RawPreservesOriginalText(t *testing.T) {
 		t.Error("raw record lost the original text")
 	}
 }
+
+func TestPowerShell4104_FalconNestKeyAnnotatedAndRedacted(t *testing.T) {
+	// Synthetic 32-byte test key (base64 of 32 'A' bytes) — never a real key.
+	synthKey := "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
+	script := "### FALCON NEST ###\n$password = \"" + synthKey + "\"\n$iv = New-Object byte[] 16"
+
+	e, ok := g02Direct(psOpInput(4104, map[string]string{
+		"ScriptBlockText": script,
+		"ScriptBlockId":   "sb-fn-1",
+		"MessageNumber":   "1",
+		"MessageTotal":    "1",
+	}))
+	if !ok {
+		t.Fatal("4104 Falcon Nest script block was not mapped")
+	}
+	if strings.Contains(e.CommandLine, synthKey) {
+		t.Errorf("displayed CommandLine leaked base64 key: %q", e.CommandLine)
+	}
+	if !strings.Contains(e.CommandLine, "$password = [REDACTED]") {
+		t.Errorf("expected '$password = [REDACTED]' in CommandLine, got: %q", e.CommandLine)
+	}
+	if e.Extra["edr_quarantine_key_present"] != "true" || e.Extra["edr_quarantine_format"] != "falcon_nest_aes256_cbc" {
+		t.Errorf("missing Falcon Nest key annotation in Extra: %+v", e.Extra)
+	}
+
+	// Ordinary 4104 without Falcon Nest marker must NOT carry the annotation.
+	ePlain, ok := g02Direct(psOpInput(4104, map[string]string{
+		"ScriptBlockText": `$password = "` + synthKey + `"`,
+	}))
+	if !ok {
+		t.Fatal("plain 4104 not mapped")
+	}
+	if ePlain.Extra["edr_quarantine_key_present"] != "" || ePlain.Extra["edr_quarantine_format"] != "" {
+		t.Errorf("plain 4104 falsely annotated: %+v", ePlain.Extra)
+	}
+}

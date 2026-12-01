@@ -4,6 +4,7 @@
 //   - AnyDesk: ad.trace, ad_svc.trace, connection_trace.txt
 //   - TeamViewer: Connections_incoming.txt, Connections.txt, TeamViewer*_Logfile.log
 //   - ScreenConnect / ConnectWise Control: ScreenConnect*.log / *.txt
+//   - NinjaOne RMM: ProgramData/NinjaRMMAgent/logs/*.log
 package rmmlogs
 
 import (
@@ -27,6 +28,7 @@ const (
 	parserName   = "rmmlogs@1"
 	maxFileBytes = 64 << 20 // 64 MiB
 	maxEvents    = 25_000
+	maxLines     = 250_000
 )
 
 // ErrNotRMMLog indicates the file does not contain recognized RMM log records.
@@ -54,6 +56,10 @@ var (
 	// ScreenConnect / ConnectWise Control log line:
 	// "2026-04-15T10:22:33Z ..." or "2026-04-15 10:22:33 ..."
 	reSCLine = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+(.+)$`)
+
+	// NinjaOne RMM agent log line:
+	// "2026-04-15 10:22:33.123 [INFO] ..." or "[2026-04-15T10:22:33Z] INFO ..."
+	reNinjaLine = regexp.MustCompile(`^\[?(\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\]?\s*(?:\[?(?i)(info|warn|warning|error|debug|trace|fatal)\]?[:\s]+)?(.+)$`)
 
 	reIPv4  = regexp.MustCompile(`\b(\d{1,3}(?:\.\d{1,3}){3})\b`)
 	reNumID = regexp.MustCompile(`\b(\d{8,12})\b`)
@@ -104,6 +110,11 @@ func (Parser) Detect(relPath string) bool {
 		return true
 	}
 
+	// NinjaOne RMM (ProgramData/NinjaRMMAgent/logs/*.log)
+	if strings.Contains(norm, "ninjarmmagent/logs/") && strings.HasSuffix(base, ".log") {
+		return true
+	}
+
 	return false
 }
 
@@ -127,6 +138,11 @@ func (Parser) ConfirmContent(header []byte) bool {
 		low := strings.ToLower(line)
 		if reSCLine.MatchString(line) && (strings.Contains(low, "screenconnect") || strings.Contains(low, "session") || strings.Contains(low, "connected") || strings.Contains(low, "host") || strings.Contains(low, "guest")) {
 			return true
+		}
+		if m := reNinjaLine.FindStringSubmatch(line); m != nil {
+			if m[2] != "" || strings.Contains(low, "ninja") || strings.Contains(low, "action") || strings.Contains(low, "script") || strings.Contains(low, "remote") || strings.Contains(low, "shell") || strings.Contains(low, "agent") || strings.Contains(low, "connect") {
+				return true
+			}
 		}
 	}
 	return false
@@ -172,7 +188,7 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 
 	lineNo := 0
-	for sc.Scan() && len(res.Events) < maxEvents {
+	for sc.Scan() && len(res.Events) < maxEvents && lineNo < maxLines {
 		lineNo++
 		line := strings.TrimSpace(strings.TrimRight(sc.Text(), "\r"))
 		if line == "" {
@@ -195,12 +211,16 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 			ev, raw, ok = parseTVLogLine(line, lineNo, evPath, ctx.TimeBasis)
 		case "screenconnect":
 			ev, raw, ok = parseScreenConnectLine(line, lineNo, evPath, ctx.TimeBasis)
+		case "ninjaone":
+			ev, raw, ok = parseNinjaOneLine(line, lineNo, evPath, ctx.TimeBasis)
 		default:
 			// Auto-detect line format when path is generic.
 			if ev, raw, ok = parseAnyDeskTraceLine(line, lineNo, evPath, ctx.TimeBasis); !ok {
 				if ev, raw, ok = parseTVConnectionsLine(line, lineNo, evPath); !ok {
 					if ev, raw, ok = parseTVLogLine(line, lineNo, evPath, ctx.TimeBasis); !ok {
-						ev, raw, ok = parseScreenConnectLine(line, lineNo, evPath, ctx.TimeBasis)
+						if ev, raw, ok = parseScreenConnectLine(line, lineNo, evPath, ctx.TimeBasis); !ok {
+							ev, raw, ok = parseNinjaOneLine(line, lineNo, evPath, ctx.TimeBasis)
+						}
 					}
 				}
 			}
@@ -232,6 +252,8 @@ func classifyLogKind(p string) string {
 		return "teamviewer_log"
 	case strings.Contains(norm, "screenconnect") || strings.Contains(norm, "connectwise"):
 		return "screenconnect"
+	case strings.Contains(norm, "ninjarmmagent"):
+		return "ninjaone"
 	default:
 		return "auto"
 	}
@@ -500,6 +522,70 @@ func parseScreenConnectLine(line string, lineNo int, evPath string, tb *parsers.
 		SourceIP:   srcIP,
 		User:       extractUserFromPath(evPath),
 		Detail:     truncate(msg, 512),
+		Elevated:   elevated,
+		Timestamp:  ts,
+		LocalTS:    localTS,
+	})
+}
+
+func parseNinjaOneLine(line string, lineNo int, evPath string, tb *parsers.TimeBasis) (model.Event, model.RawEvidence, bool) {
+	m := reNinjaLine.FindStringSubmatch(line)
+	if m == nil {
+		return model.Event{}, model.RawEvidence{}, false
+	}
+	tsStr := m[1]
+	level := strings.ToLower(strings.TrimSpace(m[2]))
+	msg := strings.TrimSpace(m[3])
+	low := strings.ToLower(msg)
+
+	action := ""
+	elevated := false
+	switch {
+	case strings.Contains(low, "remote shell") || strings.Contains(low, "remoteshell") || strings.Contains(low, "interactive shell") || strings.Contains(low, "terminal session") || strings.Contains(low, "pty"):
+		action = "remote_shell"
+		elevated = true
+	case strings.Contains(low, "script") && (strings.Contains(low, "exec") || strings.Contains(low, "run") || strings.Contains(low, "start") || strings.Contains(low, "launch") || strings.Contains(low, "complet") || strings.Contains(low, "powershell") || strings.Contains(low, "batch") || strings.Contains(low, "cmd")):
+		action = "script_execution"
+		elevated = true
+	case strings.Contains(low, "file transfer") || strings.Contains(low, "uploading") || strings.Contains(low, "downloading"):
+		action = "file_transfer"
+	case strings.Contains(low, "action") && (strings.Contains(low, "exec") || strings.Contains(low, "run") || strings.Contains(low, "start") || strings.Contains(low, "dispatch") || strings.Contains(low, "trigger") || strings.Contains(low, "complet")):
+		action = "remote_action"
+		elevated = true
+	case strings.Contains(low, "session started") || strings.Contains(low, "remote session") || strings.Contains(low, "remote control") || strings.Contains(low, "ncstreamer") || strings.Contains(low, "connected to") || strings.Contains(low, "connection established") || strings.Contains(low, "incoming connection"):
+		action = "session_connection"
+	case strings.Contains(low, "session ended") || strings.Contains(low, "disconnected"):
+		action = "session_end"
+	default:
+		return model.Event{}, model.RawEvidence{}, false
+	}
+
+	srcIP := ""
+	if ipm := reIPv4.FindStringSubmatch(msg); ipm != nil {
+		srcIP = cleanIP(ipm[1])
+	}
+
+	var ts time.Time
+	var localTS string
+	if parsed, err := time.Parse(time.RFC3339Nano, tsStr); err == nil {
+		ts = parsed.UTC()
+	} else {
+		normTS := strings.ReplaceAll(strings.ReplaceAll(tsStr, "/", "-"), "T", " ")
+		ts, localTS = parseLocalTimestamp(normTS, []string{"2006-01-02 15:04:05.000", "2006-01-02 15:04:05"}, tb)
+	}
+
+	return buildRMMEvent(rmmRecord{
+		LineNo:     lineNo,
+		RawLine:    line,
+		SourcePath: evPath,
+		Tool:       "ninjaone",
+		LogKind:    "ninjaone_agent_log",
+		Direction:  "incoming",
+		Action:     action,
+		SourceIP:   srcIP,
+		User:       extractUserFromPath(evPath),
+		Detail:     truncate(msg, 512),
+		Level:      level,
 		Elevated:   elevated,
 		Timestamp:  ts,
 		LocalTS:    localTS,

@@ -2,6 +2,7 @@ package detect
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -597,7 +598,7 @@ func (r systemChangeCommand) Evaluate(events []model.Event) []model.Finding {
 		default:
 			continue
 		}
-		sems := cmdsem.Analyze(e.CommandLine)
+		sems := filterUnevaluatedPSTemplateSemantics(cmdsem.Analyze(e.CommandLine), e.CommandLine)
 		if len(sems) == 0 {
 			continue
 		}
@@ -691,6 +692,36 @@ func (r systemChangeCommand) Evaluate(events []model.Event) []model.Finding {
 			orDash(k.user), orDash(k.host), strings.ToLower(strings.Join(details, "; ")), len(g.events), times,
 			clipText(cmdsem.Redact(first.CommandLine), 240), basis)
 		out = append(out, newFinding(first.CaseID, r.ID(), title, sev, conf, desc, tech, capEvents(g.events)))
+	}
+	return out
+}
+
+var (
+	// Matches unevaluated PowerShell variables ($member, $group, $user, ${name})
+	// while never matching Windows computer accounts that end with a trailing '$'
+	// such as SRV-DB-01$.
+	psTemplateVarInDetailRe = regexp.MustCompile(`(?:^|[\s"'(:])\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)`)
+	psLocalUserTemplateRe   = regexp.MustCompile(`(?i)\b(?:New|Set)-LocalUser\b[^\r\n;|&]*-Name\s+["']?\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)`)
+)
+
+// filterUnevaluatedPSTemplateSemantics drops semantics whose extracted targets
+// are unevaluated PowerShell script template variables (e.g. "Added $member to
+// group $group" or "Local account added: $user") rather than concrete account
+// or system changes.
+func filterUnevaluatedPSTemplateSemantics(sems []cmdsem.Semantic, cmdline string) []cmdsem.Semantic {
+	if len(sems) == 0 {
+		return nil
+	}
+	out := make([]cmdsem.Semantic, 0, len(sems))
+	for _, s := range sems {
+		if psTemplateVarInDetailRe.MatchString(s.Detail) {
+			continue
+		}
+		if s.Category == cmdsem.Account && s.Action == "user_added" &&
+			strings.Contains(s.Detail, "(PowerShell)") && psLocalUserTemplateRe.MatchString(cmdline) {
+			continue
+		}
+		out = append(out, s)
 	}
 	return out
 }

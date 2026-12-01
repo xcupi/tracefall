@@ -79,6 +79,12 @@ func withBusyTimeout(path string) string {
 	return path + sep + "_busy_timeout=" + strconv.Itoa(busyTimeoutMS)
 }
 
+// isMemoryDB reports whether path/DSN targets an in-memory SQLite database.
+func isMemoryDB(path string) bool {
+	low := strings.ToLower(path)
+	return low == ":memory:" || strings.Contains(low, ":memory:") || strings.Contains(low, "mode=memory")
+}
+
 // Open opens (creating if necessary) the SQLite database at path and
 // ensures the schema exists.
 func Open(path string) (*Store, error) {
@@ -93,6 +99,29 @@ func openStore(path string) (*Store, error) {
 	// SQLite handles one writer at a time; a single connection avoids
 	// SQLITE_BUSY errors under Tracefall's modest concurrency needs.
 	db.SetMaxOpenConns(1)
+
+	if !isMemoryDB(path) {
+		if !strings.Contains(path, "_journal_mode=") {
+			if _, err := db.Exec(`PRAGMA journal_mode = WAL`); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("store: enabling WAL journal mode: %w", err)
+			}
+		}
+		if !strings.Contains(path, "_synchronous=") {
+			if _, err := db.Exec(`PRAGMA synchronous = NORMAL`); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("store: setting synchronous mode: %w", err)
+			}
+		}
+		if _, err := db.Exec(`PRAGMA cache_size = -65536`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("store: setting cache size: %w", err)
+		}
+		if _, err := db.Exec(`PRAGMA temp_store = MEMORY`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("store: setting temp store: %w", err)
+		}
+	}
 
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()

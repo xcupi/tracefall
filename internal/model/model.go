@@ -792,6 +792,16 @@ const (
 	// Cisco ASA syslog, Palo Alto PAN-OS TRAFFIC/THREAT CSV, Fortinet
 	// FortiGate key=value logs, and pfSense/OPNsense filterlog.
 	ArtifactPerimeterFirewall = "perimeter_firewall_log"
+
+	// ArtifactSoftEtherConfig covers SoftEther VPN configuration files
+	// (vpn_server.config, vpn_bridge.config, vpn_client.config, or confirmed
+	// "# Software Configuration File" .cfg files) declaring cascade relays.
+	ArtifactSoftEtherConfig = "softether_config"
+
+	// ArtifactEDRFalconNest covers CrowdStrike Falcon Complete / Falcon Nest
+	// encrypted quarantine archives (*.zip.aes) and quarantine manifests
+	// (fcnest.json).
+	ArtifactEDRFalconNest = "edr_falcon_nest"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1376,6 +1386,42 @@ const (
 	// exchange observed on the wire (Zeek kerberos.log, Suricata krb5, or
 	// PCAP port 88 dissector).
 	EventNetworkKerberos = "network_kerberos"
+
+	// EventAntimalwareLowfiCmdline records a Defender engine lowfi command-line
+	// telemetry report from an MPLog support log.
+	EventAntimalwareLowfiCmdline = "antimalware_lowfi_cmdline"
+
+	// EventAntimalwareLuaFileTouch records a Defender Lua SetAttribute filter
+	// caching disabled event referencing a device file path.
+	EventAntimalwareLuaFileTouch = "antimalware_lua_file_touch"
+
+	// EventAntimalwareUnsuccessfulScan records a Defender RTP mini-filter
+	// unsuccessful scan referencing a file path and accessing process.
+	EventAntimalwareUnsuccessfulScan = "antimalware_unsuccessful_scan"
+
+	// EventAntimalwarePerfFileAccess records a Defender MpPerformance report
+	// naming a process, PID, and max-time file path.
+	EventAntimalwarePerfFileAccess = "antimalware_perf_file_access"
+
+	// EventSoftEtherCascadeConfig records a SoftEther VPN CascadeList relay
+	// configuration entry (static configuration snapshot).
+	EventSoftEtherCascadeConfig = "softether_cascade_config"
+
+	// EventEDRQuarantineEncrypted records an encrypted EDR quarantine archive
+	// whose payload could not be decrypted with the available keys.
+	EventEDRQuarantineEncrypted = "edr_quarantine_encrypted"
+
+	// EventEDRQuarantineManifest records a quarantined file entry listed in an
+	// EDR quarantine manifest (e.g., CrowdStrike Falcon Nest fcnest.json).
+	EventEDRQuarantineManifest = "edr_quarantine_manifest"
+
+	// EventEDRQuarantineBinary records a binary executable or SoftEther
+	// HamCore archive discovered inside a decrypted EDR quarantine container.
+	EventEDRQuarantineBinary = "edr_quarantine_binary"
+
+	// EventEDRQuarantineScriptIOC records a script or text file inside a
+	// decrypted EDR quarantine container carrying high-signal IOC indicators.
+	EventEDRQuarantineScriptIOC = "edr_quarantine_script_ioc"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

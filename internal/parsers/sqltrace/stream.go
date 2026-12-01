@@ -85,6 +85,8 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 
 	var batch parsers.ParseResult
 	pending := 0
+	emittedCount := 0
+	cov.EmittedEvents = &emittedCount
 	flush := func() error {
 		if len(batch.Events) == 0 {
 			return nil
@@ -100,6 +102,29 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 	}
 
 	recNum := 0
+	tempdbCreated, tempdbDeleted := 0, 0
+	var tempdbFirstLocal, tempdbLastLocal string
+	appendTempDBSummary := func() {
+		total := tempdbCreated + tempdbDeleted
+		if total == 0 {
+			return
+		}
+		e, raw := buildTempDBSummaryEvent(tempdbCreated, tempdbDeleted, tempdbFirstLocal, tempdbLastLocal, rd.header(), pc.EvidencePath, pc.TimeBasis)
+		batch.Events = append(batch.Events, e)
+		batch.Raw = append(batch.Raw, raw)
+		emittedCount++
+		cov.Mapped++
+		if cov.Unmapped > 0 {
+			cov.Unmapped--
+		}
+		if e.Timestamp.IsZero() {
+			cov.Undated++
+		}
+		pending += len(raw.Raw)
+		cov.Notes = append(cov.Notes, fmt.Sprintf("collapsed %d routine tempdb Object:Created (%d) and Object:Deleted (%d) rows into 1 summary event",
+			total, tempdbCreated, tempdbDeleted))
+		tempdbCreated, tempdbDeleted = 0, 0
+	}
 	for {
 		if recNum%64 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -114,6 +139,7 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 			// Deliver the complete records already read: a truncated tail is
 			// partial coverage, not silence.
 			if ctx.Err() == nil {
+				appendTempDBSummary()
 				_ = flush()
 			}
 			// A short read at the end of the data is the one failure this
@@ -129,14 +155,42 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 			return finish(nextErr)
 		}
 		recNum++
+		if isTempDB, startLocal, hasStart := isTempDBObjectLifecycle(r); isTempDB {
+			if r.Event == 46 {
+				tempdbCreated++
+			} else {
+				tempdbDeleted++
+			}
+			if hasStart {
+				if tempdbFirstLocal == "" || startLocal < tempdbFirstLocal {
+					tempdbFirstLocal = startLocal
+				}
+				if tempdbLastLocal == "" || startLocal > tempdbLastLocal {
+					tempdbLastLocal = startLocal
+				}
+			} else {
+				missingStart++
+			}
+			c := counts[r.Event]
+			if c == nil {
+				c = &[2]int{}
+				counts[r.Event] = c
+			}
+			c[0]++
+			cov.RecordsRead++
+			cov.Unmapped++
+			continue
+		}
 		e, raw, hasStart, notes := buildEvent(r, rd.header(), recNum, pc.EvidencePath)
+		applyTimeBasis(&e, pc.TimeBasis)
 		batch.Events = append(batch.Events, e)
 		batch.Raw = append(batch.Raw, raw)
+		emittedCount++
 		pending += len(raw.Raw) + len(e.Extra["text"])
 		if !hasStart {
 			missingStart++
 		}
-		countRow(cov, counts, r.Event, e.Extra["sql_trace_mapped"] == "true")
+		countRow(cov, counts, r.Event, e.Extra["sql_trace_mapped"] == "true", !e.Timestamp.IsZero())
 		for _, n := range notes {
 			if len(cov.Notes) < maxNotes {
 				cov.Notes = append(cov.Notes, n)
@@ -150,6 +204,7 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 			}
 		}
 	}
+	appendTempDBSummary()
 	if err := flush(); err != nil {
 		return finish(err)
 	}
@@ -176,10 +231,9 @@ func truncatedTail(rd *reader, err error, records int, size int64, sizeOK bool) 
 	return &model.TruncatedTail{Records: records, StartOffset: off, BytesUnread: size - off}
 }
 
-// countRow maintains the census. Every row counts as undated in the model's
-// sense -- these events carry a local reading, never an instant -- while a row
-// whose start-time value was implausible is additionally noted by buildEvent.
-func countRow(cov *model.ParseCoverage, counts map[uint16]*[2]int, ev uint16, mapped bool) {
+// countRow maintains the census. Undated counts rows without a resolved UTC
+// timestamp (when no host TimeBasis was provided or StartTime was implausible).
+func countRow(cov *model.ParseCoverage, counts map[uint16]*[2]int, ev uint16, mapped, dated bool) {
 	c := counts[ev]
 	if c == nil {
 		c = &[2]int{}
@@ -192,7 +246,9 @@ func countRow(cov *model.ParseCoverage, counts map[uint16]*[2]int, ev uint16, ma
 	} else {
 		cov.Unmapped++
 	}
-	cov.Undated++
+	if !dated {
+		cov.Undated++
+	}
 	cov.RecordsRead++
 }
 

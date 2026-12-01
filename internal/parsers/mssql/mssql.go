@@ -260,12 +260,29 @@ func (p Parser) ParseWithContext(path string, ctx parsers.ParseContext) (parsers
 	}
 	// Builders avoid quadratic concatenation on many continuation lines.
 	var recordText, messageText strings.Builder
-	finish := func() {
-		if len(out.Events) > 0 {
-			i := len(out.Events) - 1
-			out.Raw[i].Raw = recordText.String()
-			out.Events[i].Extra["message"] = messageText.String()
+	var curEvent *model.Event
+	var curRaw model.RawEvidence
+	limiter := newLoginFloodLimiter()
+	emitSummaries := func(summaries []floodSummary) {
+		for _, s := range summaries {
+			out.Events = append(out.Events, s.Event)
+			out.Raw = append(out.Raw, s.Raw)
 		}
+	}
+	finish := func() {
+		if curEvent == nil {
+			return
+		}
+		curRaw.Raw = recordText.String()
+		curEvent.Extra["message"] = messageText.String()
+		ApplyMessage(curEvent, messageText.String())
+		emit, summaries := limiter.Observe(curEvent)
+		emitSummaries(summaries)
+		if emit {
+			out.Events = append(out.Events, *curEvent)
+			out.Raw = append(out.Raw, curRaw)
+		}
+		curEvent = nil
 	}
 	for n, line := range lines {
 		m := engineLine.FindStringSubmatch(strings.TrimRight(line, "\r\n"))
@@ -279,7 +296,7 @@ func (p Parser) ParseWithContext(path string, ctx parsers.ParseContext) (parsers
 			}
 		}
 		if m == nil {
-			if len(out.Events) > 0 {
+			if curEvent != nil {
 				recordText.WriteString(line)
 				messageText.WriteString(strings.TrimRight(line, "\r\n") + "\n")
 			}
@@ -313,12 +330,10 @@ func (p Parser) ParseWithContext(path string, ctx parsers.ParseContext) (parsers
 		} else {
 			ApplyHostTimeZone(&e, ctx.TimeBasis)
 		}
-		out.Events = append(out.Events, e)
-		out.Raw = append(out.Raw, model.RawEvidence{SourceReference: ref, Raw: line})
+		curEvent = &e
+		curRaw = model.RawEvidence{SourceReference: ref, Raw: line}
 	}
 	finish()
-	for i := range out.Events {
-		ApplyMessage(&out.Events[i], out.Events[i].Extra["message"])
-	}
+	emitSummaries(limiter.Flush())
 	return out, nil
 }

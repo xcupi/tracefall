@@ -3,6 +3,7 @@
 package main
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"tracefall/internal/config"
@@ -42,6 +43,16 @@ func TestStatusIsolationStartupSelection(t *testing.T) {
 		t.Fatal(e)
 	}
 	s.Close()
+	// Force rollback journal mode to simulate a legacy pre-WAL database.
+	rawDB, e := sql.Open("sqlite", path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = rawDB.Exec("PRAGMA journal_mode=DELETE"); e != nil {
+		rawDB.Close()
+		t.Fatal(e)
+	}
+	rawDB.Close()
 	if s, e = openConfiguredStore(config.Config{DBPath: path, StatusReadIsolation: true}); e == nil {
 		s.Close()
 		t.Fatal("startup converted existing rollback DB")

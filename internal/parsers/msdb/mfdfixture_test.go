@@ -169,22 +169,47 @@ func buildFixtureMDF(t *testing.T, tables []fkTable) string {
 	}
 	pages[fxSysColparsPage] = buildPage(t, fxSysColparsPage, 1, 0, 256, 41, 45, colpars, 0)
 
-	for i, tb := range tables {
-		page := fxFirstDataPage + i
+	nextFreePage := fxFirstDataPage
+	for _, tb := range tables {
 		rowsets = append(rowsets, buildSysRowsetRecord(tb.id, 1, int64(len(tb.records))))
 		auid := int64(1)<<56 | int64(tb.id)<<16
-		pgfirst := uint32(page)
-		if tb.empty {
-			pgfirst = 0
-		} else {
-			pages[page] = buildPage(t, page, 1, 0, 1, uint32(tb.id), uint16(4+fixedTotalFor(t, tb.cols)), tb.records, 0)
+		var pgfirst uint32
+		if !tb.empty {
+			pminlen := uint16(4 + fixedTotalFor(t, tb.cols))
+			// Split records across 8 KiB data pages if needed.
+			var chunks [][][]byte
+			var cur [][]byte
+			used := 96
+			for _, rec := range tb.records {
+				need := len(rec) + 2
+				if len(cur) > 0 && used+need > pageSize {
+					chunks = append(chunks, cur)
+					cur = nil
+					used = 96
+				}
+				cur = append(cur, rec)
+				used += need
+			}
+			if len(cur) > 0 || len(chunks) == 0 {
+				chunks = append(chunks, cur)
+			}
+			pgfirst = uint32(nextFreePage)
+			for ci, chunk := range chunks {
+				pg := nextFreePage
+				nextFreePage++
+				var next uint32
+				if ci+1 < len(chunks) {
+					next = uint32(nextFreePage)
+				}
+				pages[pg] = buildPage(t, pg, 1, 0, 1, uint32(tb.id), pminlen, chunk, next)
+			}
 		}
 		allocs = append(allocs, buildSysAllocRecord(auid, int64(1)<<56|int64(tb.id)<<16, pgfirst))
 	}
 	pages[fxSysRowsetsPage] = buildPage(t, fxSysRowsetsPage, 1, 0, 256, 5, 57, rowsets, 0)
 	pages[fxSysAllocUnitsPage] = buildPage(t, fxSysAllocUnitsPage, 1, 0, 256, 7, 73, allocs, 0)
 
-	maxPage := fxFirstDataPage + len(tables)
+	maxPage := nextFreePage
 	for n := 2; n <= maxPage; n++ {
 		if _, ok := pages[n]; !ok {
 			pages[n] = empty(n)

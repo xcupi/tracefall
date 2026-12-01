@@ -105,10 +105,12 @@ func checkNarrativeCompletion(t *testing.T, outcome string) {
 	run := svc.narr.runs[id]
 	svc.narr.mu.Unlock()
 	st := run.snapshot()
-	// The journal is an actual late filesystem writer in the database's
-	// TempDir, not the integration or case-file directories.
-	if _, err := os.Stat(dbPath + "-journal"); err != nil {
-		t.Fatalf("expected open audit rollback journal: %v", err)
+	// The journal (WAL or rollback) is an actual late filesystem writer in the
+	// database's TempDir, not the integration or case-file directories.
+	if _, errWal := os.Stat(dbPath + "-wal"); errWal != nil {
+		if _, errJournal := os.Stat(dbPath + "-journal"); errJournal != nil {
+			t.Fatalf("expected open audit journal (-wal or -journal): wal=%v journal=%v", errWal, errJournal)
+		}
 	}
 	if st.State != "running" || st.FinishedAt != "" {
 		t.Errorf("terminal state published before final audit commit: %+v", st)

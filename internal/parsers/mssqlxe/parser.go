@@ -212,12 +212,30 @@ func (p Parser) append(r *parsers.ParseResult, c parsers.ParseContext, f map[str
 			e.Extra["sql_fragment_note"] = "sequence row retained separately; completeness unknown; not reconstructed"
 		}
 	}
+	var blockedProcs []blockedProcessInfo
+	if !p.Audit {
+		blockedProcs = extractBlockedProcessesFromFields(f)
+		if len(blockedProcs) > 0 {
+			applyBlockedProcess(&e, blockedProcs[0])
+		}
+	}
 	r.Events = append(r.Events, e)
 	r.Raw = append(r.Raw, model.RawEvidence{Raw: raw, SourceReference: ref})
 	r.Coverage.RecordsRead++
 	r.Coverage.Mapped++
 	if e.Timestamp.IsZero() {
 		r.Coverage.Undated++
+	}
+	for i := 1; i < len(blockedProcs); i++ {
+		sub := cloneEvent(e)
+		sub.SourceReference = ref + ":proc:" + strconv.Itoa(i)
+		applyBlockedProcess(&sub, blockedProcs[i])
+		r.Events = append(r.Events, sub)
+		r.Raw = append(r.Raw, model.RawEvidence{Raw: raw, SourceReference: sub.SourceReference})
+		r.Coverage.Mapped++
+		if sub.Timestamp.IsZero() {
+			r.Coverage.Undated++
+		}
 	}
 }
 

@@ -156,7 +156,15 @@ func TestNoDecisionCodeNamesSRUMOrItsCounters(t *testing.T) {
 			if err != nil || de.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 				return nil
 			}
+			rel, _ := filepath.Rel(root, p)
+			rel = filepath.ToSlash(rel)
 			b, _ := os.ReadFile(p)
+			if _, ok := reviewedSRUMNameOnly[rel]; ok {
+				for _, v := range reviewedSRUMViolations(string(b)) {
+					t.Errorf("%s breaks its name-only SRUM review: %s", rel, v)
+				}
+				return nil
+			}
 			for i, line := range strings.Split(string(b), "\n") {
 				if forbiddenInConsumers.MatchString(line) {
 					t.Errorf("%s:%d names SRUM or a SRUM counter: %s", p, i+1, strings.TrimSpace(line))
@@ -193,6 +201,11 @@ var reviewedSRUMNameOnly = map[string]string{
 		"fields also go through the generic indicator text scan: a memory indicator string may be found there, " +
 		"and the result then says only that the string appears in a disk record. A SRUM row can confirm that a " +
 		"program is recorded on disk; it can never show that data moved.",
+	"detect/rules_enterprise_sql_edr.go": "srumSQLServiceLOLBinRule reads EventSRUMAppUsage rows strictly for " +
+		"application image names (ProcessName/ProcessPath/app) and user SID (user_sid/User) to identify command shells " +
+		"and utility binaries executed under the same SID that runs sqlservr.exe. No byte counter, direction, " +
+		"interface, connected duration, or SDP network total is read as a value, and no finding wording claims a " +
+		"network transfer or exfiltration.",
 }
 
 // reviewedSRUMValues are the SRUM value keys a name-only reviewer may never read

@@ -38,6 +38,12 @@ func TestRegistrySnapshotOriginMetadataDoesNotConvertWriteEvents(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := caseSemanticsEvent(t, "registry_snapshot_case_redacted.json")
+			// Use a non-Defender ProgramData service (stock WinDefend/MDCoreSvc
+			// under Defender\Platform\ are allowlisted by G7 enterprise tuning).
+			e.RegistryPath = `HKLM\SYSTEM\ControlSet002\Services\ContosoAgent\ImagePath`
+			e.FilePath = `"C:\ProgramData\Contoso\Agent\agent.exe"`
+			e.Extra["registry_key"] = `HKLM\SYSTEM\ControlSet002\Services\ContosoAgent`
+			e.Extra["registry_value_data"] = e.FilePath
 			e.ArtifactType, e.EventID = tc.artifact, tc.eventID
 			e.Extra["registry_hive"], e.Extra["registry_last_write"] = tc.hive, tc.lastWrite
 			got := (registryPersistenceExtended{}).Evaluate([]model.Event{e})
@@ -79,6 +85,10 @@ func TestRegistrySnapshotSuspiciousPathStaysALead(t *testing.T) {
 
 func TestRegistrySnapshotActualCaseIsConfigurationNotModification(t *testing.T) {
 	e := caseSemanticsEvent(t, "registry_snapshot_case_redacted.json")
+	e.RegistryPath = `HKLM\SYSTEM\ControlSet002\Services\ContosoAgent\ImagePath`
+	e.FilePath = `"C:\ProgramData\Contoso\Agent\agent.exe"`
+	e.Extra["registry_key"] = `HKLM\SYSTEM\ControlSet002\Services\ContosoAgent`
+	e.Extra["registry_value_data"] = e.FilePath
 	got := (registryPersistenceExtended{}).Evaluate([]model.Event{e})
 	if len(got) != 1 {
 		t.Fatalf("want one retained configuration candidate, got %+v", got)

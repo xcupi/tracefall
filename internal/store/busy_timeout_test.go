@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"path/filepath"
 	"strings"
@@ -10,9 +11,9 @@ import (
 	"tracefall/internal/model"
 )
 
-// heldReader opens a second connection to the same file (as another process
-// would) and keeps a read transaction open, which holds a SHARED lock under
-// SQLite's default rollback journal. The returned func releases it.
+// heldLock opens a second connection to the same file (as another process
+// would) and holds an IMMEDIATE write transaction open, blocking concurrent
+// writers in both WAL and rollback-journal modes. The returned func releases it.
 func heldReader(t *testing.T, path string) func() {
 	t.Helper()
 	ext, err := sql.Open("sqlite", path)
@@ -20,15 +21,19 @@ func heldReader(t *testing.T, path string) func() {
 		t.Fatal(err)
 	}
 	ext.SetMaxOpenConns(1)
-	tx, err := ext.Begin()
+	ctx := context.Background()
+	conn, err := ext.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM cases`).Scan(&n); err != nil {
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		t.Fatal(err)
 	}
-	return func() { _ = tx.Rollback(); _ = ext.Close() }
+	return func() {
+		_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+		_ = conn.Close()
+		_ = ext.Close()
+	}
 }
 
 func newCaseRow(id string) model.Case {

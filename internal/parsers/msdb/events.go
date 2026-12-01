@@ -11,8 +11,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"tracefall/internal/model"
+	"tracefall/internal/parsers"
 )
 
 const (
@@ -454,6 +456,49 @@ func (b eventBuilder) localDate(extra map[string]string, key string, r row, colu
 		extra[key] = v
 		extra["timestamp_basis"] = localBasis
 	}
+}
+
+var msdbLocalDateKeys = []string{
+	"timestamp_local",
+	"backup_start_local",
+	"last_run_local",
+	"date_modified_local",
+	"date_created_local",
+	"next_run_local",
+	"credential_date_created_local",
+}
+
+var msdbLocalLayouts = []string{
+	"2006-01-02 15:04:05.999999999",
+	"2006-01-02 15:04:05",
+}
+
+// applyTimeBasis converts an undated MSDB event's primary local reading to UTC
+// when the collection's host TimeZoneInformation bias is available.
+func applyTimeBasis(ev *model.Event, basis *parsers.TimeBasis) bool {
+	if ev == nil || basis == nil || !ev.Timestamp.IsZero() {
+		return false
+	}
+	for _, key := range msdbLocalDateKeys {
+		raw := strings.TrimSpace(ev.Extra[key])
+		if raw == "" {
+			continue
+		}
+		for _, layout := range msdbLocalLayouts {
+			if local, err := time.ParseInLocation(layout, raw, time.UTC); err == nil {
+				ev.Timestamp = local.Add(time.Duration(basis.ActiveBiasMinutes) * time.Minute).UTC()
+				if ev.Extra == nil {
+					ev.Extra = map[string]string{}
+				}
+				ev.Extra["timestamp_basis"] = "local_converted_via_system_tz"
+				if basis.Source != "" {
+					ev.Extra["timestamp_zone_source"] = basis.Source
+				}
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func runStatusText(v int64) string {

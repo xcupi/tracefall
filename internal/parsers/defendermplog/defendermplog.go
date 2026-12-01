@@ -56,9 +56,16 @@ const (
 var nameRe = regexp.MustCompile(`(?i)^mp(?:log|detection)-[0-9][0-9a-z-]*\.log$`)
 
 var (
-	prefixRe  = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?)\s+(.*)$`)
-	blockedRe = regexp.MustCompile(`^(?:\[[A-Za-z]+\]\s+)?Process creation blocked:\s*ProcessName:\s*(.*?),\s*ProcessId:\s*(\d+),\s*ProcessCreationTime:\s*(\d+),\s*Parent Pid:\s*(\d+),\s*ParentProcessCreationTime:\s*(\d+),\s*Reason:\s*(\d+)\s*$`)
-	detectRe  = regexp.MustCompile(`^DETECTIONEVENT\s+(\S+)\s+(\S+)\s+(.+)$`)
+	prefixRe       = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?)\s+(.*)$`)
+	blockedRe      = regexp.MustCompile(`^(?:\[[A-Za-z]+\]\s+)?Process creation blocked:\s*ProcessName:\s*(.*?),\s*ProcessId:\s*(\d+),\s*ProcessCreationTime:\s*(\d+),\s*Parent Pid:\s*(\d+),\s*ParentProcessCreationTime:\s*(\d+),\s*Reason:\s*(\d+)\s*$`)
+	detectRe       = regexp.MustCompile(`^DETECTIONEVENT\s+(\S+)\s+(\S+)\s+(.+)$`)
+	lowfiExtRe     = regexp.MustCompile(`(?i)^Engine:command line reported as lowfi:\s*(.+?\.(?:exe|dll|bat|cmd|com|ps1|scr|msi|vbs|js|wsf|hta))\((.*)\)\s*$`)
+	lowfiGenRe     = regexp.MustCompile(`^Engine:command line reported as lowfi:\s*([^(]+?)\((.*)\)\s*$`)
+	luaTouchParen  = regexp.MustCompile(`^Lua SetAttribute:Filter caching disabled for\s+(.+)\s+\([^()]*\)\s*$`)
+	luaTouchBare   = regexp.MustCompile(`^Lua SetAttribute:Filter caching disabled for\s+(.+?)\s*$`)
+	unsuccScanRe   = regexp.MustCompile(`^\[RTP\]\s+\[Mini-filter\]\s+Unsuccessful scan status\s*\(([^)]*)\):\s*(.+?)\.\s+Process:\s*(.+?)\s*$`)
+	mpPerfRe       = regexp.MustCompile(`ProcessImageName:\s*([^,]+?),\s*Pid:\s*(\d+),.*?MaxTimeFile:\s*([^,\r\n]+)`)
+	deviceVolumeRe = regexp.MustCompile(`(?i)^\\Device\\HarddiskVolume\d+\\`)
 )
 
 // Parser reads Defender support logs. The zero value uses the default caps.
@@ -128,6 +135,8 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 	}
 	truncatedLines, firstTruncated := 0, 0
 	skippedByCap := 0
+	seenLuaMinute := make(map[string]struct{})
+	seenPerfAccess := make(map[string]struct{})
 
 	lineNo := 0
 	for {
@@ -168,6 +177,42 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 				note(fmt.Sprintf("line %d is a detection event record that did not match the expected fields; not emitted", lineNo))
 			} else {
 				ev, emit = detectionEvent(d, stamp, lineNo, ln.offset), true
+			}
+		case strings.HasPrefix(rest, "Engine:command line reported as lowfi:"):
+			if lm := lowfiExtRe.FindStringSubmatch(rest); lm != nil {
+				ev, emit = lowfiCmdlineEvent(lm[1], lm[2], stamp, lineNo, ln.offset), true
+			} else if lm := lowfiGenRe.FindStringSubmatch(rest); lm != nil {
+				ev, emit = lowfiCmdlineEvent(lm[1], lm[2], stamp, lineNo, ln.offset), true
+			}
+		case strings.HasPrefix(rest, "Lua SetAttribute:Filter caching disabled for"):
+			rawPath := extractLuaFilePath(rest)
+			if rawPath != "" {
+				normPath := normalizeDevicePath(rawPath)
+				ts, _ := parseMPLogPrefixUTC(stamp)
+				minuteKey := ts.Truncate(time.Minute).Format(time.RFC3339) + "\x00" + strings.ToLower(normPath)
+				if _, dup := seenLuaMinute[minuteKey]; !dup {
+					seenLuaMinute[minuteKey] = struct{}{}
+					ev, emit = luaFileTouchEvent(rawPath, normPath, stamp, ts, lineNo, ln.offset), true
+				}
+			}
+		case strings.Contains(rest, "Unsuccessful scan status") && strings.HasPrefix(rest, "[RTP]"):
+			if um := unsuccScanRe.FindStringSubmatch(rest); um != nil {
+				ev, emit = unsuccessfulScanEvent(um[1], um[2], um[3], stamp, lineNo, ln.offset), true
+			}
+		case strings.Contains(rest, "ProcessImageName:") && strings.Contains(rest, "MaxTimeFile:"):
+			if pm := mpPerfRe.FindStringSubmatch(rest); pm != nil {
+				procRaw := strings.TrimSpace(pm[1])
+				pid, err := strconv.ParseInt(pm[2], 10, 64)
+				rawFile := strings.TrimSpace(pm[3])
+				if err == nil && rawFile != "" {
+					procName := basenameWin(procRaw)
+					normFile := normalizeDevicePath(rawFile)
+					perfKey := strings.ToLower(procName) + "\x00" + pm[2] + "\x00" + strings.ToLower(normFile)
+					if _, dup := seenPerfAccess[perfKey]; !dup {
+						seenPerfAccess[perfKey] = struct{}{}
+						ev, emit = perfFileAccessEvent(procRaw, procName, pid, rawFile, normFile, stamp, lineNo, ln.offset), true
+					}
+				}
 			}
 		}
 		if emit {
@@ -310,9 +355,145 @@ func detectionEvent(d []string, stamp string, lineNo int, offset int64) model.Ev
 		note = "The resource is a command-line string, not a file. " + note
 	}
 	x["limitations"] = note + " A detection does not show that the resource ran or that any command completed; the line carries no detection id, severity or action, which the Operational event log may record for the same detection."
-	return model.Event{
+	ev := model.Event{
 		EventType: model.EventAntimalwareDetection, ArtifactType: model.ArtifactDefenderMPLog, Parser: parserName,
 		SourceReference: "line:" + strconv.Itoa(lineNo), Confidence: 0.9, Extra: x,
+	}
+	if strings.HasPrefix(strings.ToLower(res), "cmdline:") {
+		ev.CommandLine = strings.TrimSpace(res[len("CmdLine:"):])
+	}
+	if ev.Timestamp.IsZero() {
+		if ts, ok := parseMPLogPrefixUTC(stamp); ok {
+			ev.Timestamp = ts
+			x["timestamp_basis"] = "mplog_utc_prefix"
+		}
+	}
+	return ev
+}
+
+func parseMPLogPrefixUTC(stamp string) (time.Time, bool) {
+	t, err := time.Parse("2006-01-02T15:04:05.999999999", stamp)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
+}
+
+func normalizeDevicePath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if deviceVolumeRe.MatchString(p) {
+		p = deviceVolumeRe.ReplaceAllString(p, `\`)
+	}
+	return p
+}
+
+func basenameWin(p string) string {
+	p = strings.TrimSpace(p)
+	if i := strings.LastIndexAny(p, `\/`); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}
+
+func extractLuaFilePath(rest string) string {
+	if m := luaTouchParen.FindStringSubmatch(rest); m != nil {
+		return strings.TrimSpace(m[1])
+	}
+	if m := luaTouchBare.FindStringSubmatch(rest); m != nil {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
+
+func lowfiCmdlineEvent(procRaw, cmdRaw, stamp string, lineNo int, offset int64) model.Event {
+	x := commonExtra(stamp, lineNo, offset)
+	x["timestamp_basis"] = "mplog_utc_prefix"
+	x["lowfi_telemetry"] = "true"
+	procPath := strings.TrimSpace(procRaw)
+	cmdline := cmdsem.Redact(strings.TrimSpace(cmdRaw))
+	if len(cmdline) > maxResourceBytes {
+		cmdline = cmdline[:maxResourceBytes]
+		x["cmdline_truncated"] = "true"
+	}
+	ts, _ := parseMPLogPrefixUTC(stamp)
+	return model.Event{
+		EventType:       model.EventAntimalwareLowfiCmdline,
+		ArtifactType:    model.ArtifactDefenderMPLog,
+		Parser:          parserName,
+		Timestamp:       ts,
+		ProcessName:     basenameWin(procPath),
+		ProcessPath:     procPath,
+		CommandLine:     cmdline,
+		SourceReference: "line:" + strconv.Itoa(lineNo),
+		Confidence:      0.85,
+		Extra:           x,
+	}
+}
+
+func luaFileTouchEvent(rawPath, normPath, stamp string, ts time.Time, lineNo int, offset int64) model.Event {
+	x := commonExtra(stamp, lineNo, offset)
+	x["timestamp_basis"] = "mplog_utc_prefix"
+	x["raw_device_path"] = rawPath
+	return model.Event{
+		EventType:       model.EventAntimalwareLuaFileTouch,
+		ArtifactType:    model.ArtifactDefenderMPLog,
+		Parser:          parserName,
+		Timestamp:       ts,
+		FilePath:        normPath,
+		SourceReference: "line:" + strconv.Itoa(lineNo),
+		Confidence:      0.85,
+		Extra:           x,
+	}
+}
+
+func unsuccessfulScanEvent(status, rawFile, rawProc, stamp string, lineNo int, offset int64) model.Event {
+	x := commonExtra(stamp, lineNo, offset)
+	x["timestamp_basis"] = "mplog_utc_prefix"
+	x["raw_device_path"] = strings.TrimSpace(rawFile)
+	if st := strings.TrimSpace(status); st != "" {
+		x["scan_status"] = st
+	}
+	normFile := normalizeDevicePath(rawFile)
+	normProc := normalizeDevicePath(rawProc)
+	if strings.TrimSpace(rawProc) != normProc {
+		x["raw_process_path"] = strings.TrimSpace(rawProc)
+	}
+	ts, _ := parseMPLogPrefixUTC(stamp)
+	return model.Event{
+		EventType:       model.EventAntimalwareUnsuccessfulScan,
+		ArtifactType:    model.ArtifactDefenderMPLog,
+		Parser:          parserName,
+		Timestamp:       ts,
+		FilePath:        normFile,
+		ProcessPath:     normProc,
+		ProcessName:     basenameWin(normProc),
+		SourceReference: "line:" + strconv.Itoa(lineNo),
+		Confidence:      0.85,
+		Extra:           x,
+	}
+}
+
+func perfFileAccessEvent(procRaw, procName string, pid int64, rawFile, normFile, stamp string, lineNo int, offset int64) model.Event {
+	x := commonExtra(stamp, lineNo, offset)
+	x["timestamp_basis"] = "mplog_utc_prefix"
+	x["raw_device_path"] = rawFile
+	var procPath string
+	if strings.ContainsAny(procRaw, `\/`) {
+		procPath = normalizeDevicePath(procRaw)
+	}
+	ts, _ := parseMPLogPrefixUTC(stamp)
+	return model.Event{
+		EventType:       model.EventAntimalwarePerfFileAccess,
+		ArtifactType:    model.ArtifactDefenderMPLog,
+		Parser:          parserName,
+		Timestamp:       ts,
+		ProcessName:     procName,
+		ProcessPath:     procPath,
+		PID:             pid,
+		FilePath:        normFile,
+		SourceReference: "line:" + strconv.Itoa(lineNo),
+		Confidence:      0.8,
+		Extra:           x,
 	}
 }
 

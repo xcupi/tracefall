@@ -110,6 +110,8 @@ func TestParserNoAdjacentFallbackAndContainedNoSymlinks(t *testing.T) {
 	}
 	if _, err := New().Parse("OBJECTS.DATA"); !errors.Is(err, wmirepo.ErrMissingBundle) {
 		t.Fatalf("standalone parser falsely supports adjacency: %v", err)
+	} else if !strings.Contains(err.Error(), "missing companion WMI repository files (INDEX.BTR / MAPPING*.MAP required alongside OBJECTS.DATA)") {
+		t.Fatalf("missing clear companion error message: %v", err)
 	}
 	p := New()
 	if !p.Detect(`folder\objects.data`) || p.Detect("INDEX.BTR") || p.Detect("MAPPING1.MAP") {

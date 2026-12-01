@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"tracefall/internal/model"
+	"tracefall/internal/parsers"
 )
 
 const (
@@ -249,4 +250,103 @@ func rawRendering(r *row, name, text string) string {
 		fmt.Fprintf(&b, " null=%v", r.Nulls)
 	}
 	return b.String()
+}
+
+var traceLocalLayouts = []string{
+	"2006-01-02 15:04:05.999999999",
+	"2006-01-02 15:04:05",
+}
+
+// applyTimeBasis converts an undated trace event's local StartTime reading to
+// UTC when the collection's host TimeZoneInformation bias is available.
+func applyTimeBasis(e *model.Event, basis *parsers.TimeBasis) bool {
+	if e == nil || basis == nil || !e.Timestamp.IsZero() {
+		return false
+	}
+	raw := strings.TrimSpace(e.Extra["timestamp_local"])
+	if raw == "" {
+		return false
+	}
+	for _, layout := range traceLocalLayouts {
+		if local, err := time.ParseInLocation(layout, raw, time.UTC); err == nil {
+			e.Timestamp = local.Add(time.Duration(basis.ActiveBiasMinutes) * time.Minute).UTC()
+			if e.Extra == nil {
+				e.Extra = map[string]string{}
+			}
+			e.Extra["timestamp_basis"] = "local_converted_via_system_tz"
+			if basis.Source != "" {
+				e.Extra["timestamp_zone_source"] = basis.Source
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// isTempDBObjectLifecycle reports whether r is a routine tempdb Object:Created
+// (46) or Object:Deleted (47) noise row, along with its parsed local StartTime
+// if present. Non-tempdb DDL and all security/audit/login/error events return
+// false and are always emitted individually.
+func isTempDBObjectLifecycle(r *row) (isTempDB bool, startLocal string, hasStart bool) {
+	if r.Event != 46 && r.Event != 47 {
+		return false, "", false
+	}
+	var dbName, dbID string
+	for _, f := range r.Fields {
+		switch f.ID {
+		case 35:
+			dbName = utf16leString(f.Value)
+		case 3:
+			dbID = renderColumn(3, f.Value)
+		case 14:
+			startLocal, hasStart = systemTimeString(f.Value)
+		}
+	}
+	if strings.EqualFold(dbName, "tempdb") || (dbName == "" && dbID == "2") {
+		return true, startLocal, hasStart
+	}
+	return false, "", false
+}
+
+// buildTempDBSummaryEvent emits a single observation summarizing collapsed
+// tempdb Object:Created / Object:Deleted trace rows.
+func buildTempDBSummaryEvent(created, deleted int, firstLocal, lastLocal string, hdr traceHeader, evidencePath string, basis *parsers.TimeBasis) (model.Event, model.RawEvidence) {
+	total := created + deleted
+	text := fmt.Sprintf("Collapsed %d routine tempdb object lifecycle trace rows (%d Object:Created, %d Object:Deleted)",
+		total, created, deleted)
+	if firstLocal != "" {
+		text = fmt.Sprintf("Collapsed %d routine tempdb object lifecycle trace rows (%d Object:Created, %d Object:Deleted; range %s to %s)",
+			total, created, deleted, firstLocal, lastLocal)
+	}
+	extra := map[string]string{
+		"event_name":           "tempdb Object:Created/Deleted summary",
+		"summary":              "true",
+		"database_name":        "tempdb",
+		"object_created_count": strconv.Itoa(created),
+		"object_deleted_count": strconv.Itoa(deleted),
+		"suppressed_count":     strconv.Itoa(total),
+		"sql_trace_mapped":     "true",
+		"record_offset":        "summary:tempdb_object_lifecycle",
+		"text":                 text,
+	}
+	if hdr.Instance != "" {
+		extra["server_instance"] = hdr.Instance
+	}
+	if firstLocal != "" {
+		extra["timestamp_local"] = firstLocal
+		extra["first_seen_local"] = firstLocal
+		extra["last_seen_local"] = lastLocal
+		extra["timestamp_basis"] = "local time; offset not recorded"
+	}
+	e := model.Event{
+		FilePath:        evidencePath,
+		EventType:       model.EventSQLTraceEvent,
+		ArtifactType:    model.ArtifactSQLTrace,
+		Parser:          "sqltrace@1",
+		SourceReference: "summary:tempdb_object_lifecycle",
+		Confidence:      eventConfidence,
+		Extra:           extra,
+	}
+	applyTimeBasis(&e, basis)
+	return e, model.RawEvidence{SourceReference: e.SourceReference, Raw: text}
 }
