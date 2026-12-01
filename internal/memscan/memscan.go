@@ -75,6 +75,8 @@ const (
 	EventEVTXRecord = "memory_evtx_record"
 	// EventPEHeader is one PE image header found in memory.
 	EventPEHeader = "memory_pe_header"
+	// EventYaraMatch is one deduplicated YARA-lite byte-signature match found in memory.
+	EventYaraMatch = "memory_yara_match"
 )
 
 const (
@@ -130,6 +132,15 @@ type Options struct {
 	MaxCommandFragments  int // distinct command lines; 0 uses 50,000
 	MaxEVTXRecords       int // carved records; 0 uses 50,000
 	MaxPEHeaders         int // PE headers; 0 uses 20,000
+	MaxYaraMatches       int // distinct YARA-lite rules; 0 uses 1,024
+
+	// YaraLiteRules overrides the built-in YARA-lite rule set when non-nil.
+	// Nil uses DefaultYaraLiteRules().
+	YaraLiteRules []YaraLiteRule
+	// ExtraYaraLiteRules appends additional custom rules to the active rule set.
+	ExtraYaraLiteRules []YaraLiteRule
+	// DisableYaraLite disables the YARA-lite signature pass completely.
+	DisableYaraLite bool
 }
 
 func (o Options) withDefaults() Options {
@@ -154,15 +165,37 @@ func (o Options) withDefaults() Options {
 	if o.MaxPEHeaders <= 0 {
 		o.MaxPEHeaders = defaultMaxPE
 	}
+	if o.MaxYaraMatches <= 0 {
+		o.MaxYaraMatches = defaultMaxYaraMatches
+	}
 	return o
 }
 
 // Scanner is the native memory scanner.
-type Scanner struct{ opts Options }
+type Scanner struct {
+	opts      Options
+	yaraRules []compiledYaraRule
+}
 
 // New returns a scanner with the given options; the zero Options is the
 // production default.
-func New(opts Options) *Scanner { return &Scanner{opts: opts.withDefaults()} }
+func New(opts Options) *Scanner {
+	o := opts.withDefaults()
+	var compiled []compiledYaraRule
+	if !o.DisableYaraLite {
+		var rules []YaraLiteRule
+		if o.YaraLiteRules != nil {
+			rules = append(rules, o.YaraLiteRules...)
+		} else {
+			rules = append(rules, DefaultYaraLiteRules()...)
+		}
+		if len(o.ExtraYaraLiteRules) > 0 {
+			rules = append(rules, o.ExtraYaraLiteRules...)
+		}
+		compiled = compileYaraLiteRules(rules)
+	}
+	return &Scanner{opts: o, yaraRules: compiled}
+}
 
 // Name implements the native scanner contract.
 func (s *Scanner) Name() string { return Name }
@@ -180,6 +213,10 @@ type scanState struct {
 	indCapped map[string]bool
 	cmds      map[string]*command
 	cmdOrder  []*command
+
+	yaraRules   []compiledYaraRule
+	yaraMatches map[string]*yaraMatch
+	yaraOrder   []*yaraMatch
 
 	evtxCRCok      int
 	evtxCRCFailed  int
@@ -215,16 +252,18 @@ func (s *Scanner) ScanImage(ctx context.Context, img io.ReaderAt, size int64, sp
 		size = 0
 	}
 	st := &scanState{
-		ctx:       ctx,
-		emit:      emit,
-		rep:       &rep,
-		opts:      s.opts,
-		snapshot:  s.opts.Snapshot,
-		inds:      map[string]*indicator{},
-		indByKind: map[string][]*indicator{},
-		indCapped: map[string]bool{},
-		cmds:      map[string]*command{},
-		notes:     map[string]bool{},
+		ctx:         ctx,
+		emit:        emit,
+		rep:         &rep,
+		opts:        s.opts,
+		snapshot:    s.opts.Snapshot,
+		inds:        map[string]*indicator{},
+		indByKind:   map[string][]*indicator{},
+		indCapped:   map[string]bool{},
+		cmds:        map[string]*command{},
+		yaraRules:   s.yaraRules,
+		yaraMatches: map[string]*yaraMatch{},
+		notes:       map[string]bool{},
 	}
 	chunk, overlap := s.opts.ChunkSize, s.opts.Overlap
 	extents, notes := normalizeSpans(spans, size)
@@ -334,6 +373,9 @@ func (s *Scanner) ScanImage(ctx context.Context, img io.ReaderAt, size int64, sp
 	if err := st.emitCommands(); err != nil {
 		return rep, err
 	}
+	if err := st.emitYaraMatches(); err != nil {
+		return rep, err
+	}
 	st.addScanNotes(elapsed)
 	if err := st.emitCoverage(size, len(extents), len(spans), elapsed); err != nil {
 		return rep, err
@@ -350,6 +392,7 @@ func (st *scanState) scanWindow(b []byte, lo, hi int, base int64) {
 	st.scanWideTokens(b, lo, hi, base)
 	st.scanEVTXChunks(b, lo, hi, base)
 	st.scanPEHeaders(b, lo, hi, base)
+	st.scanYaraLite(b, lo, hi, base)
 }
 
 // ---------------------------------------------------------------------------
@@ -460,6 +503,9 @@ func (st *scanState) addScanNotes(elapsed time.Duration) {
 	}
 	if st.rep.Capped[EventPEHeader] {
 		st.note(fmt.Sprintf("PE header cap reached: at most %d header events are reported; further MZ/PE headers in memory are not reported", st.opts.MaxPEHeaders))
+	}
+	if st.rep.Capped[EventYaraMatch] {
+		st.note(fmt.Sprintf("YARA-lite match cap reached: at most %d distinct YARA-lite rules are reported; further matched rules are not reported", st.opts.MaxYaraMatches))
 	}
 }
 
@@ -573,6 +619,7 @@ func (st *scanState) emitCoverage(size int64, usedExtents, suppliedExtents int, 
 	extra["indicator_events"] = strconv.Itoa(st.rep.Counts[EventStringIndicator])
 	extra["command_fragments"] = strconv.Itoa(st.rep.Counts[EventCommandFragment])
 	extra["evtx_records"] = strconv.Itoa(st.rep.Counts[EventEVTXRecord])
+	extra["yara_matches"] = strconv.Itoa(st.rep.Counts[EventYaraMatch])
 	extra["scan_note"] = "the scan covers the supplied extents only; partial means bytes were never read, not that they are empty"
 	if len(st.rep.Notes) > 0 {
 		extra["coverage_notes"] = clip(strings.Join(st.rep.Notes, " | "), 2000)
