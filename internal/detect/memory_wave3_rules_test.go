@@ -686,7 +686,7 @@ func TestMemoryWave3Rules_ZeroTimestampsInputsAndCatalogBands(t *testing.T) {
 		},
 		{
 			ID: "w3u3", CaseID: "case-zero", CollectionID: "col-z", SourceFileID: "sf-z3",
-			Host: "H1.example.com",
+			Host:      "H1.example.com",
 			EventType: eventMemoryCertificate,
 			Extra: map[string]string{
 				"store":       "Root",
@@ -697,7 +697,7 @@ func TestMemoryWave3Rules_ZeroTimestampsInputsAndCatalogBands(t *testing.T) {
 		},
 		{
 			ID: "w3u4", CaseID: "case-zero", CollectionID: "col-z", SourceFileID: "sf-z4",
-			Host: "H1.example.com",
+			Host:      "H1.example.com",
 			EventType: eventMemoryMFTEntry,
 			Extra: map[string]string{
 				"record_number": "1001",
@@ -708,7 +708,7 @@ func TestMemoryWave3Rules_ZeroTimestampsInputsAndCatalogBands(t *testing.T) {
 		},
 		{
 			ID: "w3u5a", CaseID: "case-zero", CollectionID: "col-z", SourceFileID: "sf-z5",
-			Host: "H1.example.com",
+			Host:      "H1.example.com",
 			EventType: eventPagefileIndicator,
 			Extra: map[string]string{
 				"source_kind":    "windows_pagefile",
@@ -720,7 +720,7 @@ func TestMemoryWave3Rules_ZeroTimestampsInputsAndCatalogBands(t *testing.T) {
 		},
 		{
 			ID: "w3u5b", CaseID: "case-zero", CollectionID: "col-z", SourceFileID: "sf-z5",
-			Host: "H1.example.com",
+			Host:      "H1.example.com",
 			EventType: eventPagefileIndicator,
 			Extra: map[string]string{
 				"source_kind":    "windows_pagefile",
@@ -731,7 +731,7 @@ func TestMemoryWave3Rules_ZeroTimestampsInputsAndCatalogBands(t *testing.T) {
 		},
 		{
 			ID: "w3u6a", CaseID: "case-zero", CollectionID: "col-z", SourceFileID: "sf-z6",
-			Host: "H1.example.com",
+			Host:      "H1.example.com",
 			EventType: eventMemoryCredPosture,
 			Extra: map[string]string{
 				"audit_source":             "hashdump",
@@ -743,7 +743,7 @@ func TestMemoryWave3Rules_ZeroTimestampsInputsAndCatalogBands(t *testing.T) {
 		},
 		{
 			ID: "w3u6b", CaseID: "case-zero", CollectionID: "col-z", SourceFileID: "sf-z7",
-			Host: "H2.example.com",
+			Host:      "H2.example.com",
 			EventType: eventMemoryCredPosture,
 			Extra: map[string]string{
 				"audit_source":             "hashdump",

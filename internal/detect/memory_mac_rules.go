@@ -292,19 +292,19 @@ func (macMemoryRWXInjection) Inputs() model.EventFilter {
 }
 
 var macRWXProcessAllowlist = map[string]bool{
-	"safari":                       true,
-	"com.apple.webkit.webcontent":  true,
-	"google chrome":                true,
-	"google chrome helper":         true,
-	"firefox":                      true,
-	"electron":                     true,
-	"code helper":                  true,
-	"java":                         true,
-	"node":                         true,
-	"python":                       true,
-	"python3":                      true,
-	"dotnet":                       true,
-	"lldb":                         true,
+	"safari":                      true,
+	"com.apple.webkit.webcontent": true,
+	"google chrome":               true,
+	"google chrome helper":        true,
+	"firefox":                     true,
+	"electron":                    true,
+	"code helper":                 true,
+	"java":                        true,
+	"node":                        true,
+	"python":                      true,
+	"python3":                     true,
+	"dotnet":                      true,
+	"lldb":                        true,
 }
 
 func isMacRWXAllowlistedProcess(procBase string) bool {

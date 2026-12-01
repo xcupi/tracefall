@@ -20,17 +20,17 @@ const (
 	filetimeEpochDiff uint64 = 116444736000000000
 
 	// Mach-O 64-bit constants (FOR518 §5.6).
-	machoMagic64LE   uint32 = 0xCFFAEDFE // bytes: CF FA ED FE (little-endian MH_MAGIC_64)
-	machoMagic64BE   uint32 = 0xFEEDFACF // bytes: FE ED FA CF (big-endian MH_MAGIC_64)
+	machoMagic64LE    uint32 = 0xCFFAEDFE // bytes: CF FA ED FE (little-endian MH_MAGIC_64)
+	machoMagic64BE    uint32 = 0xFEEDFACF // bytes: FE ED FA CF (big-endian MH_MAGIC_64)
 	machoFileTypeCore uint32 = 4          // MH_CORE
-	machoCPUTypeX64  uint32 = 0x01000007 // CPU_TYPE_X86_64
+	machoCPUTypeX64   uint32 = 0x01000007 // CPU_TYPE_X86_64
 	machoCPUTypeARM64 uint32 = 0x0100000C // CPU_TYPE_ARM64
 )
 
 // ImageFormat describes the detected memory image container/header format.
 type ImageFormat struct {
-	Kind        string            `json:"kind"`                  // e.g. "hiberfil_win7", "hiberfil_win8plus", "hiberfil_zeroed_header", "avml", "lime", "macho_ram", "windows_crashdump", "windows_minidump", "encrypted_dmg", "raw"
-	OSHint      string            `json:"os_hint"`               // "windows", "linux", "macos", "unknown"
+	Kind        string            `json:"kind"`    // e.g. "hiberfil_win7", "hiberfil_win8plus", "hiberfil_zeroed_header", "avml", "lime", "macho_ram", "windows_crashdump", "windows_minidump", "encrypted_dmg", "raw"
+	OSHint      string            `json:"os_hint"` // "windows", "linux", "macos", "unknown"
 	Compressed  bool              `json:"compressed"`
 	Compression string            `json:"compression,omitempty"` // e.g. "xpress", "xpress_huffman_or_lznt1", "snappy", "none"
 	Details     map[string]string `json:"details,omitempty"`

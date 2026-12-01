@@ -216,10 +216,10 @@ func fakeWave1Image(t *testing.T) (*Runner, string) {
 			map[string]any{"Variable": "Is64Bit", "Value": "True"},
 			map[string]any{"Variable": "SystemTime", "Value": "2026-03-10 12:00:00+00:00"},
 		),
-		"windows.pslist.PsList":       rows(map[string]any{"PID": 4, "PPID": 0, "ImageFileName": "System"}),
-		"windows.crashinfo.Crashinfo": rows(map[string]any{"Majorversion": 15, "Minorversion": 20348}),
-		"windows.envars.Envars":       rows(map[string]any{"PID": 4242, "Process": "demo.exe", "Variable": "COMPUTERNAME", "Value": "SYNTH-HOST-01"}),
-		"windows.handles.Handles":     rows(map[string]any{"PID": 4242, "Type": "Mutant", "Name": `\BaseNamedObjects\SynthMutex01`}),
+		"windows.pslist.PsList":         rows(map[string]any{"PID": 4, "PPID": 0, "ImageFileName": "System"}),
+		"windows.crashinfo.Crashinfo":   rows(map[string]any{"Majorversion": 15, "Minorversion": 20348}),
+		"windows.envars.Envars":         rows(map[string]any{"PID": 4242, "Process": "demo.exe", "Variable": "COMPUTERNAME", "Value": "SYNTH-HOST-01"}),
+		"windows.handles.Handles":       rows(map[string]any{"PID": 4242, "Type": "Mutant", "Name": `\BaseNamedObjects\SynthMutex01`}),
 		"windows.mutantscan.MutantScan": rows(map[string]any{"Offset": 4096, "Name": `\BaseNamedObjects\SynthMutex01`}),
 	}
 	img := filepath.Join(t.TempDir(), "synthetic.raw")

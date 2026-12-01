@@ -31,7 +31,7 @@ func TestMemoryFindEvilHighSignal_CriticalAndHighTypes(t *testing.T) {
 			Extra: map[string]string{
 				"pid": "2048", "process": "chrome.exe", "findevil_type": "YARA_HIT",
 				"address": "0x000002b00000", "rule_name": "synthetic_c2_implant_v1",
-				"description": "YARA hit inside browser process must never be suppressed",
+				"description":   "YARA hit inside browser process must never be suppressed",
 				"memory_source": "memprocfs.findevil",
 			},
 		},

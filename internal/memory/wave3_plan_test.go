@@ -216,33 +216,33 @@ func wave3CanonicalPlugins() []string {
 func wave3SyntheticDoc() map[string]any {
 	doc := wave2SyntheticDoc()
 	doc["windows.registry.certificates.Certificates"] = rows(map[string]any{
-		"Certificate path": `\Software\Microsoft\SystemCertificates\Root\Certificates\0011223344`,
+		"Certificate path":    `\Software\Microsoft\SystemCertificates\Root\Certificates\0011223344`,
 		"Certificate section": "Root",
-		"Certificate ID": "SYNTH-ROOT-CA-01",
-		"Certificate name": "Synthetic Lab Root CA",
+		"Certificate ID":      "SYNTH-ROOT-CA-01",
+		"Certificate name":    "Synthetic Lab Root CA",
 	})
 	doc["windows.mftscan.MFTScan"] = rows(map[string]any{
-		"Offset": uint64(0x100000),
+		"Offset":        uint64(0x100000),
 		"Record Number": 42,
-		"Record Type": "FILE",
-		"Filename": `C:\Temp\synth_artifact.txt`,
+		"Record Type":   "FILE",
+		"Filename":      `C:\Temp\synth_artifact.txt`,
 	})
 	doc["windows.mftscan.ADS"] = rows(map[string]any{
-		"Offset": uint64(0x100400),
+		"Offset":        uint64(0x100400),
 		"Record Number": 42,
-		"Filename": `C:\Temp\synth_artifact.txt`,
-		"Stream Name": "Zone.Identifier",
+		"Filename":      `C:\Temp\synth_artifact.txt`,
+		"Stream Name":   "Zone.Identifier",
 	})
 	doc["windows.registry.hashdump.Hashdump"] = rows(map[string]any{
-		"User": "synth_user",
-		"rid": 1001,
+		"User":   "synth_user",
+		"rid":    1001,
 		"lmhash": "aad3b435b51404eeaad3b435b51404ee",
 		"nthash": "31d6cfe0d16ae931b73c59d7e0c089c0",
 	})
 	doc["windows.registry.cachedump.Cachedump"] = rows(map[string]any{
 		"Username": "synth_domain_user",
-		"Domain": "SYNTH.EXAMPLE",
-		"Hash": "00112233445566778899aabbccddeeff",
+		"Domain":   "SYNTH.EXAMPLE",
+		"Hash":     "00112233445566778899aabbccddeeff",
 	})
 	return doc
 }

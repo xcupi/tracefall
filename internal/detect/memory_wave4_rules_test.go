@@ -134,22 +134,22 @@ func TestLinuxMemoryNetfilterHook(t *testing.T) {
 		{
 			ID: "nf-neg1", CaseID: "case-w4", Host: "lin-02.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxNetfilterHook,
-			Extra: map[string]string{"protocol": "IPV4", "hook_name": "PRE_ROUTING", "module": "nf_conntrack", "hooked": "false"},
+			Extra:     map[string]string{"protocol": "IPV4", "hook_name": "PRE_ROUTING", "module": "nf_conntrack", "hooked": "false"},
 		},
 		{
 			ID: "nf-neg2", CaseID: "case-w4", Host: "lin-02.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxNetfilterHook,
-			Extra: map[string]string{"protocol": "IPV4", "hook_name": "LOCAL_IN", "module": "ip_tables", "hooked": "false"},
+			Extra:     map[string]string{"protocol": "IPV4", "hook_name": "LOCAL_IN", "module": "ip_tables", "hooked": "false"},
 		},
 		{
 			ID: "nf-neg3", CaseID: "case-w4", Host: "lin-02.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxNetfilterHook,
-			Extra: map[string]string{"protocol": "BRIDGE", "hook_name": "FORWARD", "module": "br_netfilter", "hooked": ""},
+			Extra:     map[string]string{"protocol": "BRIDGE", "hook_name": "FORWARD", "module": "br_netfilter", "hooked": ""},
 		},
 		{
 			ID: "nf-neg4", CaseID: "case-w4", Host: "lin-02.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxNetfilterHook,
-			Extra: map[string]string{"protocol": "IPV6", "hook_name": "POST_ROUTING", "module": "nft_chain_nat", "hooked": "false"},
+			Extra:     map[string]string{"protocol": "IPV6", "hook_name": "POST_ROUTING", "module": "nft_chain_nat", "hooked": "false"},
 		},
 	}
 
@@ -206,22 +206,22 @@ func TestLinuxMemoryFilelessMemfd(t *testing.T) {
 		{
 			ID: "pm-neg1", CaseID: "case-w4", Host: "lin-03.example.com", Timestamp: base, PID: 1200, ProcessName: "pulseaudio",
 			EventType: eventMemoryLinuxProcMap,
-			Extra: map[string]string{"path": "/memfd:pulseaudio (deleted)", "anomaly": "memfd_fileless"},
+			Extra:     map[string]string{"path": "/memfd:pulseaudio (deleted)", "anomaly": "memfd_fileless"},
 		},
 		{
 			ID: "pm-neg2", CaseID: "case-w4", Host: "lin-03.example.com", Timestamp: base, PID: 1201, ProcessName: "firefox",
 			EventType: eventMemoryLinuxProcMap,
-			Extra: map[string]string{"path": "/memfd:mozilla-ipc (deleted)", "anomaly": "memfd_fileless"},
+			Extra:     map[string]string{"path": "/memfd:mozilla-ipc (deleted)", "anomaly": "memfd_fileless"},
 		},
 		{
 			ID: "pm-neg3", CaseID: "case-w4", Host: "lin-03.example.com", Timestamp: base, PID: 1202, ProcessName: "gnome-shell",
 			EventType: eventMemoryLinuxProcMap,
-			Extra: map[string]string{"path": "/memfd:wayland-cursor", "anomaly": "memfd_fileless"},
+			Extra:     map[string]string{"path": "/memfd:wayland-cursor", "anomaly": "memfd_fileless"},
 		},
 		{
 			ID: "pm-neg4", CaseID: "case-w4", Host: "lin-03.example.com", Timestamp: base, PID: 1203, ProcessName: "sshd",
 			EventType: eventMemoryLinuxProcMap,
-			Extra: map[string]string{"path": "/usr/lib/x86_64-linux-gnu/libc.so.6", "anomaly": ""},
+			Extra:     map[string]string{"path": "/usr/lib/x86_64-linux-gnu/libc.so.6", "anomaly": ""},
 		},
 	}
 
@@ -257,17 +257,17 @@ func TestLinuxMemoryRWXInjection(t *testing.T) {
 		{
 			ID: "mf-neg1", CaseID: "case-w4", Host: "lin-04.example.com", Timestamp: base, PID: 5001, ProcessName: "java",
 			EventType: eventMemoryLinuxMalfind,
-			Extra: map[string]string{"protection": "rwxp", "start_vpn": "0x7f2000000000"},
+			Extra:     map[string]string{"protection": "rwxp", "start_vpn": "0x7f2000000000"},
 		},
 		{
 			ID: "mf-neg2", CaseID: "case-w4", Host: "lin-04.example.com", Timestamp: base, PID: 5002, ProcessName: "python3.11",
 			EventType: eventMemoryLinuxMalfind,
-			Extra: map[string]string{"protection": "rwxp", "start_vpn": "0x7f3000000000"},
+			Extra:     map[string]string{"protection": "rwxp", "start_vpn": "0x7f3000000000"},
 		},
 		{
 			ID: "mf-neg3", CaseID: "case-w4", Host: "lin-04.example.com", Timestamp: base, PID: 5003, ProcessName: "nginx",
 			EventType: eventMemoryLinuxMalfind,
-			Extra: map[string]string{"protection": "r-xp", "start_vpn": "0x7f4000000000"},
+			Extra:     map[string]string{"protection": "r-xp", "start_vpn": "0x7f4000000000"},
 		},
 	}
 
@@ -319,12 +319,12 @@ func TestLinuxMemoryProcBindMountHiding(t *testing.T) {
 		{
 			ID: "mnt-neg1", CaseID: "case-w4", Host: "lin-05.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxMount,
-			Extra: map[string]string{"mount_point": "/proc", "fs_type": "proc", "mount_source": "proc"},
+			Extra:     map[string]string{"mount_point": "/proc", "fs_type": "proc", "mount_source": "proc"},
 		},
 		{
 			ID: "mnt-neg2", CaseID: "case-w4", Host: "lin-05.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxMount,
-			Extra: map[string]string{"mount_point": "/", "fs_type": "ext4", "mount_source": "/dev/sda1"},
+			Extra:     map[string]string{"mount_point": "/", "fs_type": "ext4", "mount_source": "/dev/sda1"},
 		},
 	}
 
@@ -356,22 +356,22 @@ func TestLinuxMemoryPtraceInjection(t *testing.T) {
 		{
 			ID: "pt-neg1", CaseID: "case-w4", Host: "lin-06.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxPtrace,
-			Extra: map[string]string{"tracer_pid": "7001", "tracer_comm": "gdb", "tracee_pid": "7002", "tracee_comm": "app"},
+			Extra:     map[string]string{"tracer_pid": "7001", "tracer_comm": "gdb", "tracee_pid": "7002", "tracee_comm": "app"},
 		},
 		{
 			ID: "pt-neg2", CaseID: "case-w4", Host: "lin-06.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxPtrace,
-			Extra: map[string]string{"tracer_pid": "7003", "tracer_comm": "strace", "tracee_pid": "7004", "tracee_comm": "curl"},
+			Extra:     map[string]string{"tracer_pid": "7003", "tracer_comm": "strace", "tracee_pid": "7004", "tracee_comm": "curl"},
 		},
 		{
 			ID: "pt-neg3", CaseID: "case-w4", Host: "lin-06.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxPtrace,
-			Extra: map[string]string{"tracer_pid": "7005", "tracer_comm": "systemd-coredump", "tracee_pid": "7006", "tracee_comm": "worker"},
+			Extra:     map[string]string{"tracer_pid": "7005", "tracer_comm": "systemd-coredump", "tracee_pid": "7006", "tracee_comm": "worker"},
 		},
 		{
 			ID: "pt-neg4", CaseID: "case-w4", Host: "lin-06.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxPtrace,
-			Extra: map[string]string{"tracer_pid": "0", "tracer_comm": "", "tracee_pid": "912", "tracee_comm": "sshd"},
+			Extra:     map[string]string{"tracer_pid": "0", "tracer_comm": "", "tracee_pid": "912", "tracee_comm": "sshd"},
 		},
 	}
 
@@ -420,22 +420,22 @@ func TestLinuxMemoryDangerousCapabilities(t *testing.T) {
 		{
 			ID: "cap-neg1", CaseID: "case-w4", Host: "lin-07.example.com", Timestamp: base, PID: 1, ProcessName: "systemd",
 			EventType: eventMemoryLinuxCapability,
-			Extra: map[string]string{"pid": "1", "process": "systemd", "uid": "0", "effective_caps": "CAP_SYS_ADMIN,CAP_SYS_MODULE"},
+			Extra:     map[string]string{"pid": "1", "process": "systemd", "uid": "0", "effective_caps": "CAP_SYS_ADMIN,CAP_SYS_MODULE"},
 		},
 		{
 			ID: "cap-neg2", CaseID: "case-w4", Host: "lin-07.example.com", Timestamp: base, PID: 420, ProcessName: "dockerd",
 			EventType: eventMemoryLinuxCapability,
-			Extra: map[string]string{"pid": "420", "process": "dockerd", "uid": "0", "effective_caps": "CAP_SYS_ADMIN,CAP_SYS_PTRACE"},
+			Extra:     map[string]string{"pid": "420", "process": "dockerd", "uid": "0", "effective_caps": "CAP_SYS_ADMIN,CAP_SYS_PTRACE"},
 		},
 		{
 			ID: "cap-neg3", CaseID: "case-w4", Host: "lin-07.example.com", Timestamp: base, PID: 550, ProcessName: "NetworkManager",
 			EventType: eventMemoryLinuxCapability,
-			Extra: map[string]string{"pid": "550", "process": "NetworkManager", "uid": "0", "effective_caps": "CAP_SYS_ADMIN"},
+			Extra:     map[string]string{"pid": "550", "process": "NetworkManager", "uid": "0", "effective_caps": "CAP_SYS_ADMIN"},
 		},
 		{
 			ID: "cap-neg4", CaseID: "case-w4", Host: "lin-07.example.com", Timestamp: base, PID: 9001, ProcessName: "ping",
 			EventType: eventMemoryLinuxCapability,
-			Extra: map[string]string{"pid": "9001", "process": "ping", "uid": "1000", "effective_caps": "CAP_NET_RAW"},
+			Extra:     map[string]string{"pid": "9001", "process": "ping", "uid": "1000", "effective_caps": "CAP_NET_RAW"},
 		},
 	}
 
@@ -454,24 +454,24 @@ func TestLinuxMemoryIDTHook(t *testing.T) {
 		{
 			ID: "idt1", CaseID: "case-w4", Host: "lin-08.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxIDTHook,
-			Extra: map[string]string{"index": "0x80", "address": "0xffffffffc0dd0100", "module": "UNKNOWN", "symbol": "UNKNOWN"},
+			Extra:     map[string]string{"index": "0x80", "address": "0xffffffffc0dd0100", "module": "UNKNOWN", "symbol": "UNKNOWN"},
 		},
 		// Positive 2: third-party module
 		{
 			ID: "idt2", CaseID: "case-w4", Host: "lin-08.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxIDTHook,
-			Extra: map[string]string{"index": "0x03", "address": "0xffffffffc0ee0200", "module": "shadow_idt", "symbol": "hook_int3"},
+			Extra:     map[string]string{"index": "0x03", "address": "0xffffffffc0ee0200", "module": "shadow_idt", "symbol": "hook_int3"},
 		},
 		// Negatives: standard kernel/vmlinux
 		{
 			ID: "idt-neg1", CaseID: "case-w4", Host: "lin-08.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxIDTHook,
-			Extra: map[string]string{"index": "0x0e", "address": "0xffffffff81c01234", "module": "vmlinux", "symbol": "asm_exc_page_fault"},
+			Extra:     map[string]string{"index": "0x0e", "address": "0xffffffff81c01234", "module": "vmlinux", "symbol": "asm_exc_page_fault"},
 		},
 		{
 			ID: "idt-neg2", CaseID: "case-w4", Host: "lin-08.example.com", Timestamp: base,
 			EventType: eventMemoryLinuxIDTHook,
-			Extra: map[string]string{"index": "0x00", "address": "0xffffffff81c00010", "module": "kernel", "symbol": "asm_exc_divide_error"},
+			Extra:     map[string]string{"index": "0x00", "address": "0xffffffff81c00010", "module": "kernel", "symbol": "asm_exc_divide_error"},
 		},
 	}
 
@@ -635,27 +635,27 @@ func TestMacMemoryRWXInjection(t *testing.T) {
 		{
 			ID: "mmf-neg1", CaseID: "case-w4", Host: "mac-03.example.com", Timestamp: base, PID: 801, ProcessName: "Safari",
 			EventType: eventMemoryMacMalfind,
-			Extra: map[string]string{"protection": "rwx"},
+			Extra:     map[string]string{"protection": "rwx"},
 		},
 		{
 			ID: "mmf-neg2", CaseID: "case-w4", Host: "mac-03.example.com", Timestamp: base, PID: 802, ProcessName: "com.apple.WebKit.WebContent",
 			EventType: eventMemoryMacMalfind,
-			Extra: map[string]string{"protection": "rwx"},
+			Extra:     map[string]string{"protection": "rwx"},
 		},
 		{
 			ID: "mmf-neg3", CaseID: "case-w4", Host: "mac-03.example.com", Timestamp: base, PID: 803, ProcessName: "Google Chrome Helper (Renderer)",
 			EventType: eventMemoryMacMalfind,
-			Extra: map[string]string{"protection": "rwx"},
+			Extra:     map[string]string{"protection": "rwx"},
 		},
 		{
 			ID: "mmf-neg4", CaseID: "case-w4", Host: "mac-03.example.com", Timestamp: base, PID: 804, ProcessName: "Code Helper (Renderer)",
 			EventType: eventMemoryMacMalfind,
-			Extra: map[string]string{"protection": "rwx"},
+			Extra:     map[string]string{"protection": "rwx"},
 		},
 		{
 			ID: "mmf-neg5", CaseID: "case-w4", Host: "mac-03.example.com", Timestamp: base, PID: 805, ProcessName: "lldb",
 			EventType: eventMemoryMacMalfind,
-			Extra: map[string]string{"protection": "rwx"},
+			Extra:     map[string]string{"protection": "rwx"},
 		},
 	}
 
