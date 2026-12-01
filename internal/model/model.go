@@ -842,6 +842,45 @@ const (
 	// ArtifactLinuxLiveResponse covers UAC and standard Linux live-response
 	// triage command outputs (uac.log, ps, ss/netstat, lsmod, mount).
 	ArtifactLinuxLiveResponse = "linux_live_response"
+
+	// ArtifactAWSCloudTrail covers AWS CloudTrail audit log JSON, NDJSON, and
+	// gzip-compressed (.json.gz) exports recording control-plane and data-plane
+	// API calls across AWS accounts.
+	ArtifactAWSCloudTrail = "aws_cloudtrail"
+
+	// ArtifactAWSVPCFlow covers AWS VPC Flow Log v2-v5 text, CSV, and .log.gz
+	// exports capturing accepted and rejected IP traffic flows across ENIs.
+	ArtifactAWSVPCFlow = "aws_vpc_flow"
+
+	// ArtifactAWSGuardDuty covers AWS GuardDuty threat-detection finding JSON,
+	// NDJSON, and .json.gz exports.
+	ArtifactAWSGuardDuty = "aws_guardduty"
+
+	// ArtifactM365UAL covers Microsoft 365 Unified Audit Log (UAL) CSV, JSON,
+	// NDJSON, and gzip exports recording Exchange, SharePoint, OneDrive, and
+	// Entra/OAuth audit activity across Microsoft 365.
+	ArtifactM365UAL = "m365_unified_audit_log"
+
+	// ArtifactAzureEntra covers Microsoft Entra ID Sign-In and Directory Audit
+	// log exports in JSON, NDJSON, and gzip formats.
+	ArtifactAzureEntra = "azure_entra_log"
+
+	// ArtifactAzureActivity covers Azure ARM Activity, Key Vault diagnostic,
+	// and Network Security Group (NSG) Flow Log exports in JSON, NDJSON, and
+	// gzip formats.
+	ArtifactAzureActivity = "azure_activity_log"
+
+	// ArtifactGCPCloudAudit covers Google Cloud Platform Cloud Audit Logs and
+	// VPC Flow Log exports in JSON, NDJSON, and gzip formats.
+	ArtifactGCPCloudAudit = "gcp_cloud_audit"
+
+	// ArtifactGoogleWorkspace covers Google Workspace Admin Reports API
+	// activity audit log exports in JSON, NDJSON, and gzip formats.
+	ArtifactGoogleWorkspace = "google_workspace_log"
+
+	// ArtifactK8sAuditLog covers Kubernetes API Server Audit Log exports
+	// (audit.k8s.io/v1 Event / EventList) in JSON, NDJSON, and gzip formats.
+	ArtifactK8sAuditLog = "k8s_audit_log"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1377,6 +1416,38 @@ const (
 	// record (such as UAC collection metadata or loaded kernel module entries).
 	EventLinuxLiveMetadata = "linux_live_metadata"
 
+	// EventAWSCloudTrail is a normalized AWS CloudTrail control-plane or
+	// data-plane API audit event with secrets redacted at read time.
+	EventAWSCloudTrail = "aws_cloudtrail_event"
+
+	// EventAWSGuardDutyFinding is a normalized AWS GuardDuty threat-detection
+	// finding record preserving severity, resource identity, and actor details.
+	EventAWSGuardDutyFinding = "aws_guardduty_finding"
+
+	// EventM365UALEntry is a normalized Microsoft 365 Unified Audit Log entry
+	// preserving nested AuditData parameters with secrets redacted at read time.
+	EventM365UALEntry = "m365_ual_entry"
+
+	// EventAzureEntraEntry is a normalized Microsoft Entra ID sign-in or
+	// directory audit log event.
+	EventAzureEntraEntry = "azure_entra_event"
+
+	// EventAzureActivityEntry is a normalized Azure ARM Activity or Key Vault
+	// diagnostic audit event.
+	EventAzureActivityEntry = "azure_activity_event"
+
+	// EventGCPAuditEntry is a normalized Google Cloud Platform Cloud Audit Log
+	// event with secrets and private keys redacted at read time.
+	EventGCPAuditEntry = "gcp_audit_event"
+
+	// EventGWorkspaceEntry is a normalized Google Workspace Admin Reports API
+	// audit event expanded from activity records with token redaction.
+	EventGWorkspaceEntry = "gworkspace_audit_event"
+
+	// EventK8sAuditEntry is a normalized Kubernetes API Server Audit Log event
+	// with bearer tokens, secrets, and kubeconfig credentials redacted.
+	EventK8sAuditEntry = "k8s_audit_event"
+
 	// EventImageGPSRecorded is a coordinate an image's EXIF GPS block
 	// recorded. The position is OBSERVED in the file; any country derived
 	// from it is DERIVED, and the event keeps the two apart.
@@ -1859,6 +1930,22 @@ const (
 	// CorrelationLinuxTimestompOrLogWipe links Linux anti-forensics indicators
 	// such as timestamp manipulation or log wiping to surrounding host activity.
 	CorrelationLinuxTimestompOrLogWipe = "linux_timestomp_or_logwipe_chain"
+	// CorrelationM365BECToAzure links Microsoft 365 / Entra ID account
+	// compromise (sign-in / inbox rule / OAuth consent) to Azure ARM
+	// control-plane or Key Vault activity.
+	CorrelationM365BECToAzure = "m365_bec_to_azure_controlplane_chain"
+	// CorrelationCloudRemoteExecToHost links cloud remote execution control
+	// plane actions (AWS SSM, Azure VM RunCommand, GCP metadata SSH keys) to
+	// endpoint process or SSH activity.
+	CorrelationCloudRemoteExecToHost = "cloud_remote_exec_to_host_chain"
+	// CorrelationK8sExecToLinuxImplant links Kubernetes pod exec or privileged
+	// pod deployment to subsequent Linux persistence, auditd, or memory
+	// implant activity.
+	CorrelationK8sExecToLinuxImplant = "k8s_pod_exec_to_linux_implant_chain"
+	// CorrelationCloudKeyPersistToExfil links cloud IAM/service-account key or
+	// federated credential creation to subsequent object-storage or data
+	// exfiltration activity.
+	CorrelationCloudKeyPersistToExfil = "cloud_key_persistence_to_exfil_chain"
 )
 
 // Correlation is a deterministic relationship between two or more events,

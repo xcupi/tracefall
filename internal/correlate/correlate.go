@@ -133,6 +133,20 @@ var typedInputTypes = []string{
 	"linux_inode_anomaly",
 	"mysql_log_entry",
 	"linux_elf_triage",
+	// Multi-cloud, Kubernetes, and hybrid endpoint event types read by BuildCloudCorrelationChains (C12).
+	"aws_cloudtrail_event",
+	"aws_guardduty_finding",
+	"m365_ual_entry",
+	"azure_entra_event",
+	"azure_activity_event",
+	"gcp_audit_event",
+	"gworkspace_audit_event",
+	"k8s_audit_event",
+	model.EventPowerShellScript,
+	"dockercontainer",
+	model.EventContainerLog,
+	model.EventContainerConfig,
+	model.EventContainerHostConfig,
 }
 
 // NeedsExtra requests identity metadata even for non-typed observations.
@@ -218,6 +232,7 @@ func RunFrom(caseID string, src model.EventSource) ([]model.Correlation, error) 
 	out = append(out, BuildNetworkToEndpoint(caseID, typed, reg)...)
 	out = append(out, BuildMemoryThreeWayChains(caseID, typed, reg)...)
 	out = append(out, BuildLinuxCrossArtifactChains(caseID, typed, reg)...)
+	out = append(out, BuildCloudCorrelationChains(caseID, typed, reg)...)
 
 	// Web objects seen in a capture, and the host events that later name the
 	// same file. Both loads are narrow: only capture requests, and only host

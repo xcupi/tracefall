@@ -980,6 +980,15 @@ const ARTIFACT_TYPE_LABELS = {
   mysql_log: "MySQL / MariaDB Server Log",
   linux_elf_binary: "Linux ELF Binary (Static Triage)",
   linux_live_response: "Linux Live Response / UAC Triage",
+  aws_cloudtrail: "AWS CloudTrail Audit Log",
+  aws_vpc_flow: "AWS VPC Flow Log",
+  aws_guardduty: "AWS GuardDuty Finding",
+  m365_unified_audit_log: "Microsoft 365 Unified Audit Log (UAL)",
+  azure_entra_log: "Microsoft Entra ID (Sign-In / Audit Log)",
+  azure_activity_log: "Azure Activity / NSG Flow / Key Vault Log",
+  gcp_cloud_audit: "Google Cloud Audit / VPC Flow Log",
+  google_workspace_log: "Google Workspace Reports Audit Log",
+  k8s_audit_log: "Kubernetes API Server Audit Log",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1377,6 +1386,14 @@ const EVENT_CATEGORIES = {
   mysql_log_entry: "system",
   linux_elf_triage: "execution",
   linux_live_metadata: "system",
+  aws_cloudtrail_event: "system",
+  aws_guardduty_finding: "network",
+  m365_ual_entry: "system",
+  azure_entra_event: "authentication",
+  azure_activity_event: "system",
+  gcp_audit_event: "system",
+  gworkspace_audit_event: "system",
+  k8s_audit_event: "system",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
@@ -11515,6 +11532,10 @@ const CORR_LABELS = {
   linux_ssh_to_persistence_chain: "Linux SSH to persistence chain",
   linux_web_or_db_to_root_escalation_chain: "Linux web/DB exploit to root escalation",
   linux_timestomp_or_logwipe_chain: "Linux anti-forensics (timestomp / log wipe)",
+  m365_bec_to_azure_controlplane_chain: "M365 BEC to Azure control-plane chain",
+  cloud_remote_exec_to_host_chain: "Cloud remote execution to host chain",
+  k8s_pod_exec_to_linux_implant_chain: "Kubernetes pod exec to Linux implant chain",
+  cloud_key_persistence_to_exfil_chain: "Cloud key persistence to exfiltration chain",
 };
 
 // renderCorrelationsTab splits correlations into activity chains (a
