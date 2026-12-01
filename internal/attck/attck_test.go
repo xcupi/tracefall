@@ -1,6 +1,12 @@
 package attck
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"testing"
+)
 
 func TestLookup(t *testing.T) {
 	tech, ok := Lookup("T1059.001")
@@ -89,5 +95,41 @@ func TestLinuxPostExploitAndDBTechniques_Resolve(t *testing.T) {
 		if tech.Name == "" || tech.Tactic == "" || tech.URL == "" {
 			t.Errorf("technique %q missing fields: %+v", tech.ID, tech)
 		}
+	}
+}
+
+// TestCatalogTechniques_AllRegistered ensures every MITRE ATT&CK technique ID
+// documented in internal/detect/catalog.go is present in registry so
+// /api/cases/{id}/attack never silently drops mapped findings.
+func TestCatalogTechniques_AllRegistered(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "detect", "catalog.go"))
+	if err != nil {
+		t.Fatalf("read catalog.go: %v", err)
+	}
+	re := regexp.MustCompile(`"(T\d{4}(?:\.\d{3})?)"`)
+	matches := re.FindAllStringSubmatch(string(raw), -1)
+	if len(matches) == 0 {
+		t.Fatal("expected at least one technique ID in catalog.go")
+	}
+	seen := map[string]bool{}
+	var missing []string
+	for _, m := range matches {
+		id := m[1]
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		tech, ok := Lookup(id)
+		if !ok {
+			missing = append(missing, id)
+			continue
+		}
+		if tech.ID != id || tech.Name == "" || tech.Tactic == "" || tech.URL == "" {
+			t.Errorf("registered technique %q has incomplete metadata: %+v", id, tech)
+		}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		t.Fatalf("%d technique(s) referenced in internal/detect/catalog.go are missing from internal/attck/attck.go: %v", len(missing), missing)
 	}
 }

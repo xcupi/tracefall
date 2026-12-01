@@ -37,6 +37,12 @@ type ParserRunner interface {
 	Run(p parsers.ArtifactParser, root, absPath string, ctx parsers.ParseContext) (parsers.ParseResult, error)
 }
 
+// ContextParserRunner is an optional extension of ParserRunner that honours
+// caller cancellation (killing any in-flight child process group promptly).
+type ContextParserRunner interface {
+	RunContext(parent context.Context, p parsers.ArtifactParser, root, absPath string, ctx parsers.ParseContext) (parsers.ParseResult, error)
+}
+
 type inProcess struct{}
 
 func (inProcess) Run(p parsers.ArtifactParser, _, abs string, ctx parsers.ParseContext) (parsers.ParseResult, error) {
@@ -44,6 +50,15 @@ func (inProcess) Run(p parsers.ArtifactParser, _, abs string, ctx parsers.ParseC
 		return cp.ParseWithContext(abs, ctx)
 	}
 	return p.Parse(abs)
+}
+
+func (i inProcess) RunContext(parent context.Context, p parsers.ArtifactParser, root, abs string, ctx parsers.ParseContext) (parsers.ParseResult, error) {
+	if parent != nil {
+		if err := parent.Err(); err != nil {
+			return parsers.ParseResult{}, err
+		}
+	}
+	return i.Run(p, root, abs, ctx)
 }
 
 var runner ParserRunner = inProcess{}
@@ -161,6 +176,18 @@ func (s Subprocess) maxOutput() int64 {
 
 // Run implements ParserRunner.
 func (s Subprocess) Run(p parsers.ArtifactParser, root, abs string, pctx parsers.ParseContext) (parsers.ParseResult, error) {
+	return s.RunContext(context.Background(), p, root, abs, pctx)
+}
+
+// RunContext implements ContextParserRunner, terminating the worker process
+// group immediately if parent is cancelled or exceeds its deadline.
+func (s Subprocess) RunContext(parent context.Context, p parsers.ArtifactParser, root, abs string, pctx parsers.ParseContext) (parsers.ParseResult, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if err := parent.Err(); err != nil {
+		return parsers.ParseResult{}, err
+	}
 	// The sandbox binds absolute paths, and the worker's working directory is
 	// not the server's, so neither may be relative.
 	if a, err := filepath.Abs(abs); err == nil {
@@ -176,8 +203,11 @@ func (s Subprocess) Run(p parsers.ArtifactParser, root, abs string, pctx parsers
 		return parsers.ParseResult{}, err
 	}
 	if s.Limit != nil {
-		release, err := s.Limit.Acquire(context.Background())
+		release, err := s.Limit.Acquire(parent)
 		if err != nil {
+			if parent.Err() != nil {
+				return parsers.ParseResult{}, parent.Err()
+			}
 			return parsers.ParseResult{}, &ProcessFailure{Reason: "waiting for a worker slot failed: " + err.Error()}
 		}
 		defer release()
@@ -185,9 +215,9 @@ func (s Subprocess) Run(p parsers.ArtifactParser, root, abs string, pctx parsers
 	// Trusted registered adapters may own a mandatory external-runtime sandbox.
 	// Do not pass CoreCLR through the Go worker inherited RLIMIT_AS/seccomp.
 	if own, ok := p.(interface{ OwnSandbox(string) bool }); ok && own.OwnSandbox(abs) {
-		return inProcess{}.Run(p, root, abs, pctx)
+		return inProcess{}.RunContext(parent, p, root, abs, pctx)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), s.timeout())
+	ctx, cancel := context.WithTimeout(parent, s.timeout())
 	defer cancel()
 
 	name, args := s.Exe, []string{"parse-worker"}
@@ -226,6 +256,8 @@ func (s Subprocess) Run(p parsers.ArtifactParser, root, abs string, pctx parsers
 	waitErr := cmd.Wait()
 
 	switch {
+	case parent.Err() != nil:
+		return parsers.ParseResult{}, parent.Err()
 	case overflow:
 		return parsers.ParseResult{}, &ProcessFailure{Reason: fmt.Sprintf("the result is larger than %d bytes", max), ResultBound: true}
 	case ctx.Err() == context.DeadlineExceeded:

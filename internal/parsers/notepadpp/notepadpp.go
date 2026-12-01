@@ -311,27 +311,48 @@ func (p Parser) parseSessionXML(absPath, user string) (parsers.ParseResult, erro
 func decodeSessionTimestamp(lowStr, highStr string) (time.Time, string) {
 	lowStr = strings.TrimSpace(lowStr)
 	highStr = strings.TrimSpace(highStr)
-	if lowStr == "" || lowStr == "0" {
-		return time.Time{}, "not_recorded"
-	}
-	low, err := strconv.ParseUint(lowStr, 10, 64)
-	if err != nil || low == 0 {
-		return time.Time{}, "not_recorded"
-	}
 	if highStr != "" && highStr != "0" {
-		high, herr := strconv.ParseUint(highStr, 10, 64)
+		high, herr := strconv.ParseUint(highStr, 10, 32)
 		if herr == nil && high > 0 {
-			ft := (high << 32) | (low & 0xffffffff)
-			if t := filetimeToUTC(ft); !t.IsZero() {
-				return t, "Windows FILETIME (UTC) originalFileLastModifTimestamp"
+			if low32, ok := parseFiletimeLow32(lowStr); ok {
+				ft := (high << 32) | uint64(low32)
+				if t := filetimeToUTC(ft); !t.IsZero() {
+					return t, "Windows FILETIME (UTC) originalFileLastModifTimestamp"
+				}
 			}
 		}
 	}
+	if lowStr == "" || lowStr == "0" {
+		return time.Time{}, "not_recorded"
+	}
 	// Legacy Notepad++ builds store Unix epoch seconds directly in originalFileLastModifTimestamp.
-	if low >= 946684800 && low <= 4102444800 {
+	if low, err := strconv.ParseUint(lowStr, 10, 64); err == nil && low >= 946684800 && low <= 4102444800 {
 		return time.Unix(int64(low), 0).UTC(), "Unix epoch seconds (UTC) originalFileLastModifTimestamp"
 	}
 	return time.Time{}, "not_recorded"
+}
+
+// parseFiletimeLow32 parses the low 32-bit FILETIME word from Notepad++
+// session.xml. Notepad++ serializes dwLowDateTime as a signed 32-bit decimal
+// integer (so bit-31 values appear negative, e.g. -1354503710), while other
+// exports emit unsigned 32-bit decimals. Both are validated against 32-bit
+// bounds and converted to their exact uint32 bit pattern.
+func parseFiletimeLow32(s string) (uint32, bool) {
+	if s == "" {
+		return 0, false
+	}
+	if strings.HasPrefix(s, "-") {
+		v, err := strconv.ParseInt(s, 10, 32)
+		if err != nil {
+			return 0, false
+		}
+		return uint32(int32(v)), true
+	}
+	v, err := strconv.ParseUint(s, 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	return uint32(v), true
 }
 
 func filetimeToUTC(ft uint64) time.Time {

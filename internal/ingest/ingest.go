@@ -13,6 +13,7 @@
 package ingest
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -686,6 +687,13 @@ func ParseFile(caseID, collectionID, sourceFileID, root, relPath string, p parse
 // parsers.ContextualParser is called exactly as ParseFile calls it, so
 // passing context is free for every parser that has no use for it.
 func ParseFileWithContext(caseID, collectionID, sourceFileID, root, relPath string, p parsers.ArtifactParser, ctx parsers.ParseContext) (ParsedFile, error) {
+	return ParseFileWithContextCancel(context.Background(), caseID, collectionID, sourceFileID, root, relPath, p, ctx)
+}
+
+// ParseFileWithContextCancel behaves like ParseFileWithContext while honoring
+// runCtx cancellation so an aborted or timed-out import promptly kills any
+// in-flight worker process group.
+func ParseFileWithContextCancel(runCtx context.Context, caseID, collectionID, sourceFileID, root, relPath string, p parsers.ArtifactParser, ctx parsers.ParseContext) (ParsedFile, error) {
 	abs := filepath.Join(root, filepath.FromSlash(relPath))
 	// Keep evidence-relative identity separate from the absolute server
 	// path used to open the artifact.
@@ -693,7 +701,15 @@ func ParseFileWithContext(caseID, collectionID, sourceFileID, root, relPath stri
 	ctx.EvidenceRoot, _ = filepath.Abs(root)
 
 	// In-process by default; the server runs each parse in a child process.
-	parsed, err := runner.Run(p, root, abs, ctx)
+	var (
+		parsed parsers.ParseResult
+		err    error
+	)
+	if cr, ok := runner.(ContextParserRunner); ok {
+		parsed, err = cr.RunContext(runCtx, p, root, abs, ctx)
+	} else {
+		parsed, err = runner.Run(p, root, abs, ctx)
+	}
 	if err != nil {
 		return ParsedFile{}, err
 	}

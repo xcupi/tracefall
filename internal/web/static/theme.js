@@ -19,7 +19,16 @@
     function paint() { b.textContent = LABEL[choice()]; }
     paint();
     b.addEventListener("click", function () {
-      var next = { auto: "light", light: "dark", dark: "auto" }[choice()];
+      var cur = choice();
+      var autoResolved = resolved("auto");
+      var next;
+      if (cur === "auto") {
+        next = autoResolved === "light" ? "dark" : "light";
+      } else if (cur === "light") {
+        next = autoResolved === "light" ? "auto" : "dark";
+      } else {
+        next = autoResolved === "dark" ? "auto" : "light";
+      }
       try { if (next === "auto") localStorage.removeItem(KEY); else localStorage.setItem(KEY, next); } catch (e) {}
       apply(); paint();
       // The Photo Map basemap is painted on a canvas that reads the theme colours when it draws.

@@ -532,10 +532,15 @@ func isMacOSDeliveryMidLink(e model.Event) (label string, allowUndated bool, ok 
 	switch e.EventType {
 	case corrEventMacOSFSEventsEntry:
 		p := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(firstNonEmptyStr(e.Extra["path"], e.FilePath)), `\`, "/"))
+		base := corrBaseName(p)
+		switch base {
+		case "", ".ds_store", ".localized", ".fseventsd", ".spotlight-v100", "fseventsd-uuid":
+			return "", false, false
+		}
 		if strings.Contains(p, "/tmp/") || strings.Contains(p, "/private/tmp/") ||
 			strings.Contains(p, "/var/tmp/") || strings.Contains(p, "/users/shared/") ||
 			strings.Contains(p, "/library/launchagents") || strings.Contains(p, "/library/launchdaemons") {
-			return "FSEvents:" + corrBaseName(p), true, true
+			return "FSEvents:" + base, true, true
 		}
 	case corrEventMacOSUnifiedLogEntry:
 		dom := strings.ToLower(strings.TrimSpace(e.Extra["security_domain"]))
@@ -667,9 +672,27 @@ func buildMacOSDeliveryToPersistenceChains(caseID string, events []model.Event, 
 		}
 
 		hostKey := appleHostKey(firstNonEmptyStr(anc.ev.Host, matchedTargets[0].ev.Host), reg)
-		gKey := hostKey + "\x00" + anc.ev.ID
+		primaryTgt := matchedTargets[0]
+		// Deduplicate Safari Downloads.plist and QuarantineEventsV2 records
+		// describing the same downloaded filename on the same host within ±5m.
+		fnKey := strings.ToLower(strings.TrimSpace(anc.filename))
+		dedupKey := hostKey + "\x00" + fnKey + "\x00" + strings.ToLower(strings.TrimSpace(primaryTgt.label))
+		if fnKey != "" {
+			if existing, ok := groups[dedupKey]; ok &&
+				(anc.ev.Timestamp.IsZero() || existing.firstSeen.IsZero() || absDur(anc.ev.Timestamp.Sub(existing.firstSeen)) <= 5*time.Minute) {
+				existing.add(true, anc.ev)
+				for _, tgt := range matchedTargets {
+					existing.add(false, tgt.ev)
+				}
+				continue
+			}
+		}
+		gKey := dedupKey
+		if fnKey == "" {
+			gKey = hostKey + "\x00" + anc.ev.ID
+		}
 		g := newAppleCorrGroup(gKey)
-		g.add(true, anc.ev, matchedTargets[0].ev)
+		g.add(true, anc.ev, primaryTgt.ev)
 		for _, tgt := range matchedTargets[1:] {
 			g.add(false, tgt.ev)
 		}
@@ -697,7 +720,6 @@ func buildMacOSDeliveryToPersistenceChains(caseID string, events []model.Event, 
 			}
 		}
 
-		primaryTgt := matchedTargets[0]
 		fnDisp := redactAppleCorrSnippet(anc.filename, 64)
 		tgtDisp := redactAppleCorrSnippet(primaryTgt.label, 64)
 		midNote := ""

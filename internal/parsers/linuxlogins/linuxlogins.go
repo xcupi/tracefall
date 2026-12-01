@@ -19,6 +19,7 @@
 package linuxlogins
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -66,12 +67,14 @@ const (
 	kindLastlog
 )
 
-// Parser implements parsers.ArtifactParser and parsers.ContextualParser.
+// Parser implements parsers.ArtifactParser, parsers.ContextualParser, and
+// parsers.ContentConfirmer.
 type Parser struct{}
 
 var (
 	_ parsers.ArtifactParser   = Parser{}
 	_ parsers.ContextualParser = Parser{}
+	_ parsers.ContentConfirmer = Parser{}
 )
 
 // New returns a new linuxlogins@1 parser instance.
@@ -81,14 +84,61 @@ func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactLinuxLoginHistory }
 
 // Detect matches btmp, plain numbered btmp.<N> rotations, and lastlog.
-// It deliberately never claims wtmp or compressed archives.
+// It deliberately never claims wtmp, compressed archives, or files under
+// /logrotate.d/ (e.g. etc/logrotate.d/btmp).
 func (Parser) Detect(relPath string) bool {
 	return classifyPath(relPath) != kindUnknown
 }
 
+// ConfirmContent rejects plain ASCII text config files (such as logrotate
+// configs containing monthly/weekly/rotate/create directives) and files too
+// small to contain even a single binary lastlog/btmp record.
+func (Parser) ConfirmContent(header []byte) bool {
+	if len(header) < lastlogRecordSize {
+		return false
+	}
+	if looksLikePlainASCIIText(header) {
+		return false
+	}
+	// Binary btmp (384B utmp) and lastlog (292B lastlog) structs always contain
+	// NUL padding bytes within the first record window.
+	if bytes.IndexByte(header[:lastlogRecordSize], 0) < 0 {
+		return false
+	}
+	// Reject well-known non-login binary/script signatures defensively.
+	for _, magic := range [][]byte{
+		[]byte("\x7fELF"),
+		[]byte("PK\x03\x04"),
+		[]byte{0x1f, 0x8b},
+		[]byte("%PDF"),
+		[]byte("#!"),
+	} {
+		if bytes.HasPrefix(header, magic) {
+			return false
+		}
+	}
+	return true
+}
+
+func looksLikePlainASCIIText(b []byte) bool {
+	if len(b) == 0 || bytes.IndexByte(b, 0) >= 0 {
+		return false
+	}
+	for _, c := range b {
+		if c == '\n' || c == '\r' || c == '\t' || (c >= 0x20 && c <= 0x7e) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func classifyPath(relPath string) loginKind {
-	norm := strings.ReplaceAll(relPath, `\`, "/")
-	base := strings.ToLower(path.Base(norm))
+	norm := strings.ToLower(strings.ReplaceAll(relPath, `\`, "/"))
+	if strings.Contains("/"+strings.TrimLeft(norm, "/")+"/", "/logrotate.d/") {
+		return kindUnknown
+	}
+	base := path.Base(norm)
 	if base == "" || base == "." || base == "/" {
 		return kindUnknown
 	}

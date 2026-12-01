@@ -21,10 +21,12 @@
 package wtmp
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -54,8 +56,13 @@ var ErrNotUtmp = errors.New("wtmp: size is not a multiple of the 384-byte utmp r
 // ErrTooLarge means the file exceeds the size ceiling.
 var ErrTooLarge = errors.New("wtmp: file exceeds the maximum size")
 
-// Parser implements parsers.ArtifactParser.
+// Parser implements parsers.ArtifactParser and parsers.ContentConfirmer.
 type Parser struct{}
+
+var (
+	_ parsers.ArtifactParser   = Parser{}
+	_ parsers.ContentConfirmer = Parser{}
+)
 
 func New() *Parser { return &Parser{} }
 
@@ -63,9 +70,47 @@ func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactWtmp }
 
 // Detect matches the file name. Only "wtmp" is claimed; "btmp" is out of
-// scope (see the package comment).
+// scope (see the package comment). Files under /logrotate.d/ are rejected so
+// Linux logrotate text configs (e.g. etc/logrotate.d/wtmp) are never
+// misclassified as binary utmp records.
 func (Parser) Detect(relPath string) bool {
-	return filepath.Base(strings.ReplaceAll(relPath, `\`, "/")) == "wtmp"
+	norm := strings.ToLower(strings.ReplaceAll(relPath, `\`, "/"))
+	if strings.Contains("/"+strings.TrimLeft(norm, "/")+"/", "/logrotate.d/") {
+		return false
+	}
+	return path.Base(norm) == "wtmp"
+}
+
+// ConfirmContent verifies that a name-matched wtmp file holds binary utmp
+// record bytes rather than plain ASCII configuration text (such as a relocated
+// logrotate config containing monthly/weekly/rotate/create directives).
+func (Parser) ConfirmContent(header []byte) bool {
+	if len(header) < recordSize {
+		return false
+	}
+	if looksLikePlainASCIIText(header) {
+		return false
+	}
+	// First record must carry a valid glibc ut_type (0..9) and contain NUL
+	// padding inside its 384-byte fixed struct layout.
+	utType := int16(binary.LittleEndian.Uint16(header[0:2]))
+	if utType < 0 || utType > 9 {
+		return false
+	}
+	return bytes.IndexByte(header[:recordSize], 0) >= 0
+}
+
+func looksLikePlainASCIIText(b []byte) bool {
+	if len(b) == 0 || bytes.IndexByte(b, 0) >= 0 {
+		return false
+	}
+	for _, c := range b {
+		if c == '\n' || c == '\r' || c == '\t' || (c >= 0x20 && c <= 0x7e) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // DetectContent returns false. utmp has no magic number, so any file whose

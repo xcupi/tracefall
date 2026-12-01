@@ -280,6 +280,14 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 		}
 		return a.category < b.category
 	})
+	type builtEntry struct {
+		k     key
+		reqs  []model.Event
+		start time.Time
+		end   time.Time
+		idx   int
+	}
+	var built []builtEntry
 	var out []model.Finding
 	for _, k := range keys {
 		reqs := groups[k]
@@ -340,8 +348,89 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 				"prove it failed. Counts are for this one log; another log may also record the same request, and the two counts are not added.",
 			orDash(k.src), len(reqs), orDash(k.host), fmtTime(reqs[0].Timestamp), fmtTime(reqs[len(reqs)-1].Timestamp),
 			whatWasRead(k.category), webattack.Label(k.category), statusSummary(status), clipText(reqs[0].Extra["uri"], 160))
-		out = append(out, newFinding(reqs[0].CaseID, r.ID(), title, sev, conf, desc,
-			webattack.Techniques(k.category), capEvents(reqs)))
+		f := newFinding(reqs[0].CaseID, r.ID(), title, sev, conf, desc,
+			webattack.Techniques(k.category), capEvents(reqs))
+		built = append(built, builtEntry{
+			k:     k,
+			reqs:  reqs,
+			start: reqs[0].Timestamp,
+			end:   reqs[len(reqs)-1].Timestamp,
+			idx:   len(out),
+		})
+		out = append(out, f)
+	}
+
+	// Deduplicate overlapping web_access_log + network_capture findings for the exact
+	// same (caseID, source IP, attack category) within ±15m so wire captures of the
+	// same web attack corroborate the host access-log finding instead of emitting a
+	// duplicate card. Distinct server logs (e.g. container_log + grafana_log) remain separate.
+	sevRank := func(s string) int {
+		switch s {
+		case model.SeverityCritical:
+			return 4
+		case model.SeverityHigh:
+			return 3
+		case model.SeverityMedium:
+			return 2
+		default:
+			return 1
+		}
+	}
+	const pcapOverlapSlack = 15 * time.Minute
+	suppressed := map[int]bool{}
+	for _, netEntry := range built {
+		if netEntry.k.artifact != model.ArtifactNetworkCapture {
+			continue
+		}
+		netCase := netEntry.reqs[0].CaseID
+		for _, logEntry := range built {
+			if logEntry.k.artifact != model.ArtifactWebAccessLog {
+				continue
+			}
+			if logEntry.reqs[0].CaseID != netCase || logEntry.k.src != netEntry.k.src || logEntry.k.category != netEntry.k.category {
+				continue
+			}
+			overlaps := netEntry.start.IsZero() || logEntry.start.IsZero() ||
+				(!netEntry.end.Add(pcapOverlapSlack).Before(logEntry.start) && !logEntry.end.Add(pcapOverlapSlack).Before(netEntry.start))
+			if !overlaps {
+				continue
+			}
+			suppressed[netEntry.idx] = true
+			target := &out[logEntry.idx]
+			netF := out[netEntry.idx]
+			if sevRank(netF.Severity) > sevRank(target.Severity) {
+				target.Severity = netF.Severity
+			}
+			if target.Confidence == model.ConfidenceLow {
+				target.Confidence = model.ConfidenceMedium
+			}
+			if !strings.Contains(target.Description, "Corroborated by network packet capture") {
+				target.Description += fmt.Sprintf(" Corroborated by network packet capture telemetry (%d wire request(s) from %s).", len(netEntry.reqs), orDash(netEntry.k.src))
+			}
+			seenIDs := map[string]bool{}
+			for _, id := range target.SupportingEvents {
+				seenIDs[id] = true
+			}
+			added := 0
+			for _, id := range netF.SupportingEvents {
+				if seenIDs[id] || added >= 5 {
+					continue
+				}
+				seenIDs[id] = true
+				target.SupportingEvents = append(target.SupportingEvents, id)
+				added++
+			}
+			break
+		}
+	}
+	if len(suppressed) > 0 {
+		filtered := make([]model.Finding, 0, len(out)-len(suppressed))
+		for i, f := range out {
+			if !suppressed[i] {
+				filtered = append(filtered, f)
+			}
+		}
+		out = filtered
 	}
 	return out
 }

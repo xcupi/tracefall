@@ -808,8 +808,12 @@ func (s *Service) DiscoverEvidenceFromPath(caseID, path string) (DiscoverResult,
 	if info, statErr := os.Stat(path); statErr != nil {
 		return DiscoverResult{}, fmt.Errorf("%w: %s", ErrEvidencePathNotFound, path)
 	} else if !info.IsDir() {
-		// A regular file that reached here already failed the AD1 sniff
-		// above, so it is a format Tracefall has no reader for.
+		// Regular file that wasn't a container (AD1/disk/ZIP/memory): allow
+		// standalone supported artifact files (e.g., Linux .kdump, .evtx,
+		// .pcap, .json/.gz, .ips, .dmg) when a registered parser claims them.
+		if res, ok, derr := s.discoverSingleEvidenceFile(caseID, path, info); ok {
+			return res, derr
+		}
 		return DiscoverResult{}, fmt.Errorf("%w: %s is a file, not an evidence directory", ErrUnsupportedEvidence, path)
 	}
 
@@ -856,6 +860,77 @@ func (s *Service) DiscoverEvidenceFromPath(caseID, path string) (DiscoverResult,
 	}
 	res.RelatedCollections = related
 	return res, nil
+}
+
+// discoverSingleEvidenceFile discovers a standalone supported artifact file
+// (such as a Linux .kdump, standalone .evtx, .pcap, .ips, or .dmg) passed
+// directly to local-path discovery or `tracefall analyze --evidence`. Returns
+// ok=false if no registered parser claims the file so the caller keeps
+// returning ErrUnsupportedEvidence for unrecognized regular files.
+func (s *Service) discoverSingleEvidenceFile(caseID, path string, info os.FileInfo) (DiscoverResult, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return DiscoverResult{}, false, nil
+	}
+	header := make([]byte, 8192)
+	n, _ := f.Read(header)
+	_ = f.Close()
+	header = header[:n]
+
+	base := filepath.Base(path)
+	matched := ingest.MatchParser(base, header, ingest.Registry())
+	if matched == nil {
+		return DiscoverResult{}, false, nil
+	}
+
+	h256, h512 := sha256.New(), sha512.New()
+	rf, err := os.Open(path)
+	if err != nil {
+		if classified := classifyPathError(err, path); classified != nil {
+			return DiscoverResult{}, true, classified
+		}
+		return DiscoverResult{}, true, fmt.Errorf("hashing single evidence file: %w", err)
+	}
+	_, copyErr := io.Copy(io.MultiWriter(h256, h512), rf)
+	_ = rf.Close()
+	if copyErr != nil {
+		return DiscoverResult{}, true, fmt.Errorf("hashing single evidence file: %w", copyErr)
+	}
+	fileSHA256 := hex.EncodeToString(h256.Sum(nil))
+	fileSHA512 := hex.EncodeToString(h512.Sum(nil))
+
+	if err := s.checkDuplicateEvidence(caseID, fileSHA256); err != nil {
+		return DiscoverResult{}, true, err
+	}
+
+	now := time.Now().UTC()
+	collection := model.Collection{
+		ID: uuid.NewString(), CaseID: caseID, CreatedAt: now,
+		SourceType: model.SourceTypeLocalPath, OriginalFilename: base,
+		EvidenceDirectory: filepath.Dir(path),
+		ArchiveHash:       fileSHA256, IntegritySHA512: fileSHA512,
+		IngestionStatus: model.CollectionStatusPending,
+		FileCount:       1, SupportedFileCount: 1,
+	}
+	sf := model.SourceFile{
+		ID: uuid.NewString(), CaseID: caseID, CollectionID: collection.ID,
+		OriginalFilename: base, Path: base,
+		ArtifactType: matched.ArtifactType(), Parser: matched.Name(),
+		Supported: true, SizeBytes: info.Size(), SHA256: fileSHA256,
+		ImportStatus: model.SourceFileDiscovered, DiscoveredAt: now,
+	}
+	full, err := s.commitDiscovery(collection, []model.SourceFile{sf})
+	if err != nil {
+		return DiscoverResult{}, true, err
+	}
+	s.audit(caseID, model.AuditEvidenceDiscovered, model.TargetCollection, full.ID,
+		fmt.Sprintf("Evidence discovered from single file %q: 1 file, 1 supported (%s)", path, matched.Name()))
+	triaged := triageAll([]model.SourceFile{sf})
+	return DiscoverResult{
+		Collection: full, SourceFiles: triaged, Coverage: computeCoverage(triaged),
+		SourceFilesTotal: 1, SourceFilesPageSize: defaultEvidencePageSize,
+		DiscoveredCount: 1, SupportedCount: 1,
+	}, true, nil
 }
 
 // sniffZIPFile reports whether path is a ZIP archive, either by ZIP magic
@@ -1316,6 +1391,18 @@ func (s *Service) ImportEvidence(caseID, collectionID string, sourceFileIDs []st
 	return s.importEvidence(caseID, collectionID, sourceFileIDs, nil)
 }
 
+// ImportEvidenceContext runs ImportEvidence bound to ctx so cancellation or
+// deadlines stop in-flight parser workers cleanly while keeping already
+// committed files intact.
+func (s *Service) ImportEvidenceContext(ctx context.Context, caseID, collectionID string, sourceFileIDs []string) (ImportResult, error) {
+	if ctx == nil {
+		return s.importEvidence(caseID, collectionID, sourceFileIDs, nil)
+	}
+	sc := *s
+	sc.reqCtx = ctx
+	return sc.importEvidence(caseID, collectionID, sourceFileIDs, nil)
+}
+
 // caseHasAnalyzableHistory reports whether a case has ever held evidence
 // or produced analysis output.
 //
@@ -1535,6 +1622,89 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 	// reported; neither is inferred.
 	var cancelled bool
 	var unprocessed int
+	var pendingEvents int
+
+	// flushPending enriches and persists the accumulated pending slice so
+	// large multi-hundred-file / multi-hundred-thousand-event imports stay
+	// bounded in memory and commit durable progress incrementally.
+	flushPending := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		prog.phase(PhaseEnriching)
+		if err := s.enrichBatchHosts(caseID, collectionID, pending); err != nil {
+			return fmt.Errorf("enriching event hosts: %w", err)
+		}
+		prog.phase(PhasePersisting)
+		for j, pf := range pending {
+			if prog.cancelled() || ctx.Err() != nil {
+				cancelled = true
+				unprocessed += len(pending) - j
+				for _, rem := range pending[j:] {
+					rem.spool.close()
+				}
+				pending = pending[:0]
+				pendingEvents = 0
+				return nil
+			}
+			sf := pf.sourceFile
+			id := sf.ID
+			prog.startFile(sf.Path)
+
+			newCount, applied, err := s.persistSource(context.Background(), pf, caseID, collectionID, func() bool {
+				return prog.cancelled() || ctx.Err() != nil
+			})
+			pf.spool.close()
+			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && (prog.cancelled() || ctx.Err() != nil) {
+				cancelled = true
+				unprocessed += len(pending) - j
+				for _, rem := range pending[j+1:] {
+					rem.spool.close()
+				}
+				pending = pending[:0]
+				pendingEvents = 0
+				return nil
+			}
+			if errors.Is(err, errSourceAlreadyImported) {
+				skipped = append(skipped, ImportSkip{SourceFileID: id, Reason: "already imported"})
+				prog.filePersisted(0, pf.eventCount())
+				continue
+			}
+			if errors.Is(err, store.ErrDuplicateSourceFile) {
+				_ = s.store.MarkSourceFileDuplicate(id)
+				skipped = append(skipped, ImportSkip{SourceFileID: id, Reason: "duplicate content already imported in this collection"})
+				prog.filePersisted(0, pf.eventCount())
+				continue
+			}
+			if err != nil {
+				_ = s.store.MarkSourceFileFailed(id)
+				return fmt.Errorf("persisting source rolled back: %w", err)
+			}
+			if !applied {
+				skipped = append(skipped, ImportSkip{SourceFileID: id, Reason: "already imported"})
+				prog.filePersisted(0, pf.eventCount())
+				continue
+			}
+
+			refreshed, err := s.store.GetSourceFile(id)
+			if err != nil {
+				return fmt.Errorf("reloading imported file: %w", err)
+			}
+			imported = append(imported, refreshed)
+			totalNew += newCount
+			totalDup += pf.eventCount() - newCount
+			prog.filePersisted(newCount, pf.eventCount()-newCount)
+		}
+		pending = pending[:0]
+		pendingEvents = 0
+		prog.phase(PhaseParsing)
+		return nil
+	}
+
+	const (
+		incrementalFlushFiles  = 120
+		incrementalFlushEvents = 30000
+	)
 	for i, id := range sourceFileIDs {
 		// SAFE POINT 1: between files, before this one is opened.
 		//
@@ -1542,7 +1712,7 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 		// here leaves them exactly as they were -- still "discovered",
 		// still importable. Checking at the TOP of the iteration (rather
 		// than part way through a file) is what makes that true.
-		if prog.cancelled() {
+		if prog.cancelled() || ctx.Err() != nil {
 			cancelled = true
 			unprocessed = len(sourceFileIDs) - i
 			break
@@ -1679,9 +1849,9 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			// is closed after persistence, so no byte of one source is ever
 			// charged to the next one.
 			budget := &stagingBudget{limit: stagingLimit}
-			pf, err := s.stageStream(caseID, collectionID, sf, collection.EvidenceDirectory, p, fileCtx, prog, budget)
+			pf, err := s.stageStreamContext(ctx, caseID, collectionID, sf, collection.EvidenceDirectory, p, fileCtx, prog, budget)
 			if err != nil {
-				if prog.cancelled() {
+				if prog.cancelled() || ctx.Err() != nil {
 					cancelled = true
 					unprocessed = len(sourceFileIDs) - i
 					break
@@ -1703,11 +1873,26 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 				continue
 			}
 			pending = append(pending, pf)
+			pendingEvents += pf.eventCount()
 			prog.fileParsed(pf.eventCount(), false)
+			if len(pending) >= incrementalFlushFiles || pendingEvents >= incrementalFlushEvents {
+				if err := flushPending(); err != nil {
+					return ImportResult{}, err
+				}
+				if cancelled {
+					unprocessed += len(sourceFileIDs) - (i + 1)
+					break
+				}
+			}
 			continue
 		}
-		parsed, err := ingest.ParseFileWithContext(caseID, collectionID, id, collection.EvidenceDirectory, sf.Path, p, fileCtx)
+		parsed, err := ingest.ParseFileWithContextCancel(ctx, caseID, collectionID, id, collection.EvidenceDirectory, sf.Path, p, fileCtx)
 		if err != nil {
+			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && (prog.cancelled() || ctx.Err() != nil) {
+				cancelled = true
+				unprocessed = len(sourceFileIDs) - i
+				break
+			}
 			_ = s.store.MarkSourceFileFailed(id)
 			errs = append(errs, fmt.Sprintf("%s: %v", sf.Path, err))
 			failures = append(failures, parseFailure(sf, ParseStageParse, err))
@@ -1723,100 +1908,32 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			extractor.mergeHiveReplay(&sf, parsed.Events)
 		}
 		pending = append(pending, pendingImport{sourceFile: sf, events: parsed.Events, raw: parsed.Raw, nativeEvents: nativeForSource})
+		pendingEvents += len(parsed.Events)
 		prog.fileParsed(len(parsed.Events), false)
+		if len(pending) >= incrementalFlushFiles || pendingEvents >= incrementalFlushEvents {
+			if err := flushPending(); err != nil {
+				return ImportResult{}, err
+			}
+			if cancelled {
+				unprocessed += len(sourceFileIDs) - (i + 1)
+				break
+			}
+		}
 	}
 
-	// Phase 2: resolve every blank host against the complete batch plus
-	// the case's existing evidence, once, before anything is written.
-	prog.phase(PhaseEnriching)
-	if err := s.enrichBatchHosts(caseID, collectionID, pending); err != nil {
-		return ImportResult{}, fmt.Errorf("enriching event hosts: %w", err)
-	}
-
-	// Phase 3: persist. Still strictly one file at a time, in the order
-	// requested, so deduplicate() keeps seeing each file's events against
-	// everything already saved -- including earlier files from this same
-	// batch -- exactly as it always has.
-	prog.phase(PhasePersisting)
-	for i, pf := range pending {
-		// SAFE POINT 2: between files, before this one is written.
-		//
-		// Every file already persisted is complete and valid evidence --
-		// its raw evidence, events, observations and imported status were
-		// all written before the loop came back here. A file not yet
-		// reached was parsed into memory only: nothing about it was
-		// written, so it stays "discovered" rather than half-imported.
-		//
-		// Each source is admitted in one transaction, with bounded row batches.
-		// No raw/event/observation prefix is committed if a later batch fails.
-		if prog.cancelled() {
-			cancelled = true
-			unprocessed += len(pending) - i
-			break
+	// Phase 2 & 3: enrich and persist any remaining pending files.
+	if !cancelled && len(pending) > 0 {
+		if err := flushPending(); err != nil {
+			return ImportResult{}, err
 		}
-		sf := pf.sourceFile
-		id := sf.ID
-		prog.startFile(sf.Path)
-
-		newCount, applied, err := s.persistSource(context.Background(), pf, caseID, collectionID, prog.cancelled)
-		// The staged copy is no longer needed once this source's rows are
-		// durable (or its outcome is decided): release it now, so a job does
-		// not hold every earlier source's staging until the loop ends. The
-		// deferred cleanup above closes anything still pending.
-		pf.spool.close()
-		if errors.Is(err, context.Canceled) && prog.cancelled() {
-			cancelled = true
-			unprocessed += len(pending) - i
-			break
+	} else if len(pending) > 0 {
+		// Cancelled while files were still parsed in memory; account for them
+		// cleanly without leaving staged spools open.
+		unprocessed += len(pending)
+		for _, pf := range pending {
+			pf.spool.close()
 		}
-		if errors.Is(err, errSourceAlreadyImported) {
-			skipped = append(skipped, ImportSkip{SourceFileID: id, Reason: "already imported"})
-			prog.filePersisted(0, pf.eventCount())
-			continue
-		}
-		if errors.Is(err, store.ErrDuplicateSourceFile) {
-			// This file's content is byte-identical to another file
-			// already imported into this same collection -- the events
-			// saved above are harmlessly redundant (deduplicate already
-			// collapsed them against whatever the earlier file
-			// contributed), so this is a normal per-file outcome, not a
-			// failure: skip just this one and continue with the rest of
-			// the batch. ZIP/local-path collections normally never reach
-			// here at all (their discovery-time SHA-256 already flags
-			// same-content files as SourceFileDuplicate before either is
-			// selectable -- see catalogEvidenceDirectory); an AD1 or
-			// disk-image collection can, since its own discovery-time
-			// dedup only catches this when a container hash was recorded
-			// (see catalogAD1's doc comment). Persist the duplicate
-			// status so triage/UI honestly show "duplicate" instead of
-			// leaving it selectable as "discovered".
-			_ = s.store.MarkSourceFileDuplicate(id)
-			skipped = append(skipped, ImportSkip{SourceFileID: id, Reason: "duplicate content already imported in this collection"})
-			prog.filePersisted(0, pf.eventCount())
-			continue
-		}
-		if err != nil {
-			_ = s.store.MarkSourceFileFailed(id)
-			return ImportResult{}, fmt.Errorf("persisting source rolled back: %w", err)
-		}
-		if !applied {
-			// Lost a race with a concurrent import of the same file ID --
-			// the events/observations above are harmlessly redundant
-			// (deduplicate already collapses them against whatever the
-			// winner just saved) and this file is already evidence.
-			skipped = append(skipped, ImportSkip{SourceFileID: id, Reason: "already imported"})
-			prog.filePersisted(0, pf.eventCount())
-			continue
-		}
-
-		refreshed, err := s.store.GetSourceFile(id)
-		if err != nil {
-			return ImportResult{}, fmt.Errorf("reloading imported file: %w", err)
-		}
-		imported = append(imported, refreshed)
-		totalNew += newCount
-		totalDup += pf.eventCount() - newCount
-		prog.filePersisted(newCount, pf.eventCount()-newCount)
+		pending = pending[:0]
 	}
 
 	// Phase 3b: sources admitted in bounded segments, one at a time, after the

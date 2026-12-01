@@ -103,6 +103,51 @@ func TestParseSessionXML(t *testing.T) {
 	}
 }
 
+func TestParseSessionXML_NegativeSigned32BitFiletimeLowWord(t *testing.T) {
+	dir := t.TempDir()
+	nppDir := filepath.Join(dir, "Users", "alice", "AppData", "Roaming", "Notepad++")
+	if err := os.MkdirAll(nppDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	xmlBody := `<?xml version="1.0" encoding="UTF-8" ?>
+<NotepadPlus>
+    <Session activeView="0">
+        <mainView activeIndex="0">
+            <File firstVisibleLine="0" lang="Normal Text" encoding="-1" filename="C:\Users\alice\Desktop\notes.txt" originalFileLastModifTimestamp="-1354503710" originalFileLastModifTimestampHigh="31047188" />
+            <File firstVisibleLine="0" lang="Normal Text" encoding="-1" filename="C:\Users\alice\Desktop\overflow.txt" originalFileLastModifTimestamp="-9999999999999" originalFileLastModifTimestampHigh="31047188" />
+        </mainView>
+    </Session>
+</NotepadPlus>`
+
+	sessPath := filepath.Join(nppDir, "session.xml")
+	if err := os.WriteFile(sessPath, []byte(xmlBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := New().ParseWithContext(sessPath, parsers.ParseContext{
+		EvidencePath: "Users/alice/AppData/Roaming/Notepad++/session.xml",
+	})
+	if err != nil {
+		t.Fatalf("ParseWithContext session.xml failed: %v", err)
+	}
+	if len(res.Events) != 2 {
+		t.Fatalf("got %d events, want 2", len(res.Events))
+	}
+
+	got := res.Events[0].Timestamp.UTC().Truncate(time.Second)
+	want := time.Date(2023, 7, 24, 9, 53, 23, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Errorf("decoded negative FILETIME low word = %v (exact %v), want %v", got, res.Events[0].Timestamp.UTC(), want)
+	}
+	if res.Events[0].Extra["timestamp_basis"] != "Windows FILETIME (UTC) originalFileLastModifTimestamp" {
+		t.Errorf("timestamp_basis = %q", res.Events[0].Extra["timestamp_basis"])
+	}
+	if !res.Events[1].Timestamp.IsZero() {
+		t.Errorf("out-of-range int32 low word unexpectedly decoded to %v", res.Events[1].Timestamp)
+	}
+}
+
 func TestParseConfigXML(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.xml")

@@ -51,6 +51,20 @@ func subjectFor(reg *hostid.Registry, ip string, httpDate bool) string {
 	return "ip:" + ip
 }
 
+// isPlausibleClockObservation rejects implausible clock readings (such as
+// RFC 5905 randomized NTP client transmit nonces or bogus epoch-1970 / far-future
+// HTTP Date headers) that would otherwise produce multi-decade clock-skew spans.
+func isPlausibleClockObservation(observed, capture time.Time) bool {
+	if observed.Year() < 1995 || observed.Year() > 2099 {
+		return false
+	}
+	delta := observed.Sub(capture)
+	if delta < 0 {
+		delta = -delta
+	}
+	return delta <= 365*24*time.Hour
+}
+
 // clockObservations turns the clock readings in a capture into intervals.
 func clockObservations(events []model.Event, reg *hostid.Registry) []clockskew.Observation {
 	var out []clockskew.Observation
@@ -71,6 +85,9 @@ func clockObservations(events []model.Event, reg *hostid.Registry) []clockskew.O
 			// reached the capture. observed is in [truth, truth+1s) and the
 			// capture is up to captureDelayMax after the send.
 			s := observed.Truncate(oneSecond)
+			if !isPlausibleClockObservation(s, capture) {
+				continue
+			}
 			out = append(out, clockskew.Observation{
 				Subject: subjectFor(reg, ip, false), Reference: ref, Method: "ntp client clock",
 				Lo: s.Sub(capture), Hi: s.Add(oneSecond).Sub(capture) + captureDelayMax, EventIDs: []string{e.ID},
@@ -88,12 +105,18 @@ func clockObservations(events []model.Event, reg *hostid.Registry) []clockskew.O
 				if hold < 0 || hold > capture.Sub(req) {
 					continue
 				}
+				if !isPlausibleClockObservation(rcv, capture) {
+					continue
+				}
 				out = append(out, clockskew.Observation{
 					Subject: subjectFor(reg, ip, false), Reference: ref, Method: "ntp exchange",
 					Lo: rcv.Sub(capture.Add(-hold)), Hi: rcv.Sub(req), EventIDs: []string{e.ID},
 				})
 			} else {
 				s := observed.Truncate(oneSecond)
+				if !isPlausibleClockObservation(s, capture) {
+					continue
+				}
 				out = append(out, clockskew.Observation{
 					Subject: subjectFor(reg, ip, false), Reference: ref, Method: "ntp server clock",
 					Lo: s.Sub(capture), Hi: s.Add(oneSecond).Sub(capture) + captureDelayMax, EventIDs: []string{e.ID},
@@ -101,6 +124,9 @@ func clockObservations(events []model.Event, reg *hostid.Registry) []clockskew.O
 			}
 		case e.Extra["source"] == "http_date":
 			s := observed.Truncate(oneSecond)
+			if !isPlausibleClockObservation(s, capture) {
+				continue
+			}
 			out = append(out, clockskew.Observation{
 				Subject: subjectFor(reg, ip, true), Reference: ref, Method: "http date header",
 				Lo: s.Sub(capture), Hi: s.Add(oneSecond).Sub(capture) + captureDelayMax, EventIDs: []string{e.ID},

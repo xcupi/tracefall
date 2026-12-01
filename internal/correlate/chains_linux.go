@@ -1321,6 +1321,8 @@ func buildLinuxTimestompOrLogWipeChains(caseID string, events []model.Event, reg
 		var matchedActs []actRec
 		actSeen := map[string]bool{}
 		basisSet := map[string]bool{}
+		hasDatedPair := false
+		var minDatedDelta time.Duration
 
 		for _, tr := range b.tamper {
 			for _, ar := range b.acts {
@@ -1334,7 +1336,10 @@ func buildLinuxTimestompOrLogWipeChains(caseID string, events []model.Event, reg
 					diff := absDur(ar.ev.Timestamp.Sub(tr.ev.Timestamp))
 					if diff <= linuxAntiForensicWindow {
 						matched = true
-						basis = fmt.Sprintf("dated anti-forensic and activity events within ±2h (delta %s)", diff.Round(time.Second))
+						if !hasDatedPair || diff < minDatedDelta {
+							hasDatedPair = true
+							minDatedDelta = diff
+						}
 					}
 				case tr.ev.Timestamp.IsZero() && !ar.ev.Timestamp.IsZero():
 					matched = true
@@ -1360,6 +1365,9 @@ func buildLinuxTimestompOrLogWipeChains(caseID string, events []model.Event, reg
 					}
 				}
 			}
+		}
+		if hasDatedPair {
+			basisSet[fmt.Sprintf("dated anti-forensic and activity events within ±2h (min delta %s)", minDatedDelta.Round(time.Second))] = true
 		}
 
 		if len(matchedTamper) == 0 || len(matchedActs) == 0 {

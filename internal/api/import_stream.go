@@ -251,13 +251,20 @@ func (p *parsedSpool) each(visit func(ingest.ParsedFile) error) error {
 }
 
 func (s *Service) stageStream(caseID, collectionID string, sf model.SourceFile, root string, p parsers.ArtifactParser, pc parsers.ParseContext, prog *progressSink, budget *stagingBudget) (pendingImport, error) {
+	return s.stageStreamContext(context.Background(), caseID, collectionID, sf, root, p, pc, prog, budget)
+}
+
+func (s *Service) stageStreamContext(parentCtx context.Context, caseID, collectionID string, sf model.SourceFile, root string, p parsers.ArtifactParser, pc parsers.ParseContext, prog *progressSink, budget *stagingBudget) (pendingImport, error) {
 	spool, err := newParsedSpoolIn(s.parserStagingDir, budget, sf.ArtifactType)
 	if err != nil {
 		return pendingImport{}, err
 	}
 	// A limit failure must name the file it stopped, not just a byte count.
 	spool.source = sf.Path
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 20*time.Minute)
 	defer cancel()
 	// Cancellation must reach the child even during its attribution prepass,
 	// when no output has yet arrived. The goroutine owns no evidence buffers.

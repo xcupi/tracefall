@@ -11,6 +11,7 @@ import (
 	"encoding/xml"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"unicode/utf16"
@@ -34,6 +35,10 @@ func (Parser) ArtifactType() string { return model.ArtifactScheduledTask }
 // C:\Windows\System32\Tasks.
 func (Parser) Detect(relPath string) bool {
 	lower := strings.ToLower(strings.ReplaceAll(filepath.ToSlash(relPath), `\`, "/"))
+	base := path.Base(lower)
+	if isExcludedTaskArtifact(base) {
+		return false
+	}
 	// A task's name is its file name, so dots and spaces are part of the
 	// name, not an extension (".30319" in a version number, ".exe task").
 	// Only a short alphabetic suffix is a real file extension.
@@ -47,6 +52,27 @@ func (Parser) Detect(relPath string) bool {
 	// named Tasks (SQL Server DTS\Tasks, a user's Documents\Tasks) does not.
 	for _, store := range []string{"windows/system32/tasks/", "windows/syswow64/tasks/", "windows/tasks/"} {
 		if strings.HasPrefix(lower, store) || strings.Contains(lower, "/"+store) {
+			return true
+		}
+	}
+	return false
+}
+
+// isExcludedTaskArtifact rejects NTFS metadata files/streams (e.g. $I30
+// directory index streams extracted inside AD1 images) and binary/temp backups
+// that may reside under Windows\System32\Tasks.
+func isExcludedTaskArtifact(baseLower string) bool {
+	if baseLower == "" || baseLower == "." || baseLower == "/" {
+		return true
+	}
+	if strings.HasSuffix(baseLower, ".tmp") || strings.HasSuffix(baseLower, ".bak") {
+		return true
+	}
+	if strings.Contains(baseLower, ":$") {
+		return true
+	}
+	for _, meta := range []string{"$i30", "$mft", "$logfile", "$usnjrnl", "$sds", "$bitmap", "$boot"} {
+		if baseLower == meta || strings.HasPrefix(baseLower, meta+":") || strings.HasPrefix(baseLower, meta+".") {
 			return true
 		}
 	}
