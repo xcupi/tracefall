@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -83,13 +84,17 @@ func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactBashHistory }
 
 // Detect matches POSIX shell history filenames (.bash_history, .ash_history,
-// .zsh_history, .sh_history), interactive database/REPL histories
-// (.psql_history, .mysql_history, .python_history, .rediscli_history,
-// .sqlite_history), and editor/pager command histories (.viminfo, .lesshst),
-// including dotless exported variants (e.g. Ubuntu/bash_history). Triage
-// collections flatten and rename directories, so the filename is the reliable
-// fast path.
+// .zsh_history, .sh_history), macOS per-session zsh histories
+// (.zsh_sessions/*.history and .zsh_sessions/*.historynew), interactive
+// database/REPL histories (.psql_history, .mysql_history, .python_history,
+// .rediscli_history, .sqlite_history), and editor/pager command histories
+// (.viminfo, .lesshst), including dotless exported variants (e.g.
+// Ubuntu/bash_history). Triage collections flatten and rename directories, so
+// the filename is the reliable fast path.
 func (Parser) Detect(relPath string) bool {
+	if isMacOSZshSessionHistory(relPath) {
+		return true
+	}
 	base := strings.ToLower(filepath.Base(strings.ReplaceAll(relPath, `\`, "/")))
 	switch base {
 	case ".bash_history", "bash_history",
@@ -108,8 +113,36 @@ func (Parser) Detect(relPath string) bool {
 	return false
 }
 
+func isMacOSZshSessionHistory(relPath string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(relPath), `\`, "/"))
+	norm = strings.TrimLeft(norm, "/")
+	if norm == "" {
+		return false
+	}
+	base := path.Base(norm)
+	if base == "" || base == "." || base == "/" || strings.HasPrefix(base, "._") {
+		return false
+	}
+	if !strings.HasSuffix(base, ".history") && !strings.HasSuffix(base, ".historynew") {
+		return false
+	}
+	padded := "/" + norm
+	return strings.Contains(padded, "/.zsh_sessions/") || strings.Contains(padded, "/zsh_sessions/")
+}
+
+func shellNameForPath(evidencePath, absPath, base string) string {
+	if isMacOSZshSessionHistory(evidencePath) || isMacOSZshSessionHistory(absPath) {
+		return "zsh"
+	}
+	return shellNameForFile(base)
+}
+
 func shellNameForFile(base string) string {
-	switch strings.TrimPrefix(strings.ToLower(base), ".") {
+	lower := strings.ToLower(base)
+	if strings.HasSuffix(lower, ".history") || strings.HasSuffix(lower, ".historynew") {
+		return "zsh"
+	}
+	switch strings.TrimPrefix(lower, ".") {
 	case "ash_history":
 		return "ash"
 	case "zsh_history":
@@ -278,8 +311,8 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	text := strings.ToValidUTF8(string(raw), "\uFFFD")
 
 	sourceName := filepath.Base(absPath)
-	shellName := shellNameForFile(sourceName)
-	user := linuxUserFromEvidencePath(ctx.EvidencePath)
+	shellName := shellNameForPath(ctx.EvidencePath, absPath, sourceName)
+	user := userFromHistoryEvidencePath(ctx.EvidencePath)
 
 	switch shellName {
 	case "vim":
@@ -566,6 +599,45 @@ func redactHistoryLine(shellName, s string) string {
 		}
 	}
 	return out
+}
+
+func userFromHistoryEvidencePath(evidencePath string) string {
+	if u := linuxUserFromEvidencePath(evidencePath); u != "" {
+		return u
+	}
+	return macOSUserFromEvidencePath(evidencePath)
+}
+
+// macOSUserFromEvidencePath attributes macOS user history files under
+// Users/<name>/... (or canonical /Users/<name>/...) while ignoring Windows
+// drive-letter paths, arbitrary absolute host paths, and shared/system dirs.
+func macOSUserFromEvidencePath(evidencePath string) string {
+	p := strings.ReplaceAll(strings.TrimSpace(evidencePath), `\`, "/")
+	if p == "" || (len(p) >= 2 && p[1] == ':') {
+		return ""
+	}
+	if strings.HasPrefix(p, "/") {
+		if !strings.HasPrefix(strings.ToLower(p), "/users/") {
+			return ""
+		}
+		p = strings.TrimLeft(p, "/")
+	}
+	parts := strings.Split(p, "/")
+	last := len(parts) - 1 // the file name itself is never a directory
+	for i := 0; i < last; i++ {
+		if strings.EqualFold(parts[i], "Users") && i+2 <= last {
+			name := strings.TrimSpace(parts[i+1])
+			if name == "" ||
+				strings.EqualFold(name, "Shared") ||
+				strings.EqualFold(name, "Guest") ||
+				strings.EqualFold(name, "Public") ||
+				strings.EqualFold(name, "Default") {
+				return ""
+			}
+			return name
+		}
+	}
+	return ""
 }
 
 // linuxUserFromEvidencePath attributes a history file to an account from

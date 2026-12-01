@@ -881,6 +881,61 @@ const (
 	// ArtifactK8sAuditLog covers Kubernetes API Server Audit Log exports
 	// (audit.k8s.io/v1 Event / EventList) in JSON, NDJSON, and gzip formats.
 	ArtifactK8sAuditLog = "k8s_audit_log"
+
+	// ArtifactMacOSLaunchd covers macOS LaunchAgents, LaunchDaemons,
+	// SystemExtensions/db.plist, and LoginItems property lists (bplist00/XML).
+	ArtifactMacOSLaunchd = "macos_launchd"
+
+	// ArtifactMacOSTCC covers macOS Transparency, Consent, and Control
+	// (TCC.db) SQLite privacy permission databases.
+	ArtifactMacOSTCC = "macos_tcc"
+
+	// ArtifactMacOSQuarantine covers macOS Gatekeeper QuarantineEventsV2
+	// SQLite download provenance databases.
+	ArtifactMacOSQuarantine = "macos_quarantine"
+
+	// ArtifactMacOSUsers covers macOS dslocal user account property lists
+	// (/private/var/db/dslocal/nodes/Default/users/*.plist) with password
+	// hashes redacted at read time.
+	ArtifactMacOSUsers = "macos_dslocal_users"
+
+	// ArtifactMacOSUnifiedLog covers macOS Unified Log exports (log show
+	// NDJSON/JSON, Mandiant macos-UnifiedLogs JSONL, gzip, and .tracev3 header
+	// metadata).
+	ArtifactMacOSUnifiedLog = "macos_unified_log"
+
+	// ArtifactMacOSFSEvents covers macOS .fseventsd binary journal streams
+	// (1SLD v1 and 2SLD v2, gzip-compressed or uncompressed).
+	ArtifactMacOSFSEvents = "macos_fsevents"
+
+	// ArtifactMacOSInstallALF covers macOS /var/log/install.log package
+	// installation logs and /Library/Preferences/com.apple.alf.plist
+	// Application Firewall state and exception configurations.
+	ArtifactMacOSInstallALF = "macos_install_alf"
+
+	// ArtifactMacOSKnowledgeC covers macOS / iOS CoreDuet knowledgeC.db
+	// SQLite pattern-of-life databases.
+	ArtifactMacOSKnowledgeC = "macos_knowledgec"
+
+	// ArtifactMacOSBiome covers macOS / iOS Biome SEGB v1/v2 binary stream
+	// segments under Biome/streams/.
+	ArtifactMacOSBiome = "macos_biome"
+
+	// ArtifactMacOSSafari covers Apple Safari History.db SQLite databases and
+	// Downloads.plist property lists.
+	ArtifactMacOSSafari = "macos_safari"
+
+	// ArtifactIOSBackup covers iOS Logical Backup Manifest.db SQLite databases
+	// and Manifest.plist / Info.plist / Status.plist backup metadata plists.
+	ArtifactIOSBackup = "ios_logical_backup"
+
+	// ArtifactAppleSysdiagnose covers Apple modern .ips JSON crash reports and
+	// bounded sysdiagnose_*.tar.gz triage bundles (ps, netstat, lsof, .ips).
+	ArtifactAppleSysdiagnose = "apple_sysdiagnose"
+
+	// ArtifactAppleEncryptedDMG covers macOS encrypted disk image headers
+	// (encrcdsa v2 / cdsaencr v1) and UDIF koly trailer metadata.
+	ArtifactAppleEncryptedDMG = "apple_encrypted_dmg"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1448,6 +1503,63 @@ const (
 	// with bearer tokens, secrets, and kubeconfig credentials redacted.
 	EventK8sAuditEntry = "k8s_audit_event"
 
+	// EventMacOSLaunchdEntry is a macOS LaunchAgent, LaunchDaemon,
+	// SystemExtension, or LoginItem configuration record extracted from plist.
+	EventMacOSLaunchdEntry = "macos_launchd_entry"
+
+	// EventMacOSTCCGrant is a macOS TCC.db privacy permission entry recording
+	// service, client identity, authorization value, reason, and code-signing
+	// requirement presence.
+	EventMacOSTCCGrant = "macos_tcc_grant"
+
+	// EventMacOSQuarantineEvent is a macOS Gatekeeper QuarantineEventsV2
+	// download record normalized from CoreData/Mac Absolute Time to UTC.
+	EventMacOSQuarantineEvent = "macos_quarantine_event"
+
+	// EventMacOSUserAccount is a macOS dslocal user account snapshot with
+	// password hash blobs redacted to safe posture metadata.
+	EventMacOSUserAccount = "macos_user_account"
+
+	// EventMacOSUnifiedLogEntry is a normalized macOS Unified Log entry or
+	// binary .tracev3 header metadata summary with credentials redacted.
+	EventMacOSUnifiedLogEntry = "macos_unified_log_entry"
+
+	// EventMacOSFSEventsEntry is one filesystem change record decoded from a
+	// macOS .fseventsd 1SLD/2SLD journal stream.
+	EventMacOSFSEventsEntry = "macos_fsevents_entry"
+
+	// EventMacOSInstallALFEntry is a macOS install.log package record or
+	// Application Firewall (com.apple.alf.plist) state/exception snapshot.
+	EventMacOSInstallALFEntry = "macos_install_alf_entry"
+
+	// EventMacOSKnowledgeCEntry is a pattern-of-life record extracted from
+	// Apple CoreDuet knowledgeC.db normalized from Mac Absolute Time to UTC.
+	EventMacOSKnowledgeCEntry = "macos_knowledgec_entry"
+
+	// EventMacOSBiomeEntry is a bounded segment record decoded from an Apple
+	// Biome SEGB v1/v2 binary stream normalized from Mac Absolute Time to UTC.
+	EventMacOSBiomeEntry = "macos_biome_entry"
+
+	// EventMacOSSafariVisit is a Safari browsing visit extracted from
+	// Safari/History.db normalized from Mac Absolute Time to UTC.
+	EventMacOSSafariVisit = "macos_safari_visit"
+
+	// EventMacOSSafariDownload is a Safari download record extracted from
+	// Safari/Downloads.plist with URL credentials redacted.
+	EventMacOSSafariDownload = "macos_safari_download"
+
+	// EventIOSBackupEntry is a normalized iOS Logical Backup file inventory or
+	// backup metadata record with keybags and secrets stripped.
+	EventIOSBackupEntry = "ios_backup_entry"
+
+	// EventAppleSysdiagnoseEntry is a normalized Apple .ips crash report or
+	// sysdiagnose ps/netstat/lsof triage record.
+	EventAppleSysdiagnoseEntry = "apple_sysdiagnose_entry"
+
+	// EventAppleDMGMetadata is a macOS encrypted DMG (encrcdsa/cdsaencr) or
+	// UDIF koly header metadata snapshot with key material never emitted.
+	EventAppleDMGMetadata = "apple_dmg_metadata"
+
 	// EventImageGPSRecorded is a coordinate an image's EXIF GPS block
 	// recorded. The position is OBSERVED in the file; any country derived
 	// from it is DERIVED, and the event keeps the two apart.
@@ -1946,6 +2058,20 @@ const (
 	// federated credential creation to subsequent object-storage or data
 	// exfiltration activity.
 	CorrelationCloudKeyPersistToExfil = "cloud_key_persistence_to_exfil_chain"
+	// CorrelationMacOSDeliveryToPersist links macOS Safari/Quarantine payload
+	// delivery to subsequent LaunchAgent/LaunchDaemon/SystemExtension or
+	// hidden local account persistence.
+	CorrelationMacOSDeliveryToPersist = "macos_delivery_to_persistence_chain"
+	// CorrelationMacOSTCCToExfil links sensitive or directly-injected macOS
+	// TCC.db privacy grants to subsequent credential/archive activity or
+	// outbound network exfiltration.
+	CorrelationMacOSTCCToExfil = "macos_tcc_tamper_to_exfil_chain"
+	// CorrelationMacOSMemoryToDisk links macOS Volatility/memory anomalies to
+	// on-disk launchd, TCC, or ALF firewall persistence.
+	CorrelationMacOSMemoryToDisk = "macos_memory_to_disk_chain"
+	// CorrelationIOSSysdiagnoseExploit links high-risk Apple .ips memory
+	// corruption crashes to suspicious sysdiagnose network or process activity.
+	CorrelationIOSSysdiagnoseExploit = "ios_sysdiagnose_exploit_chain"
 )
 
 // Correlation is a deterministic relationship between two or more events,

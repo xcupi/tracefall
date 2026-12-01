@@ -147,6 +147,30 @@ var typedInputTypes = []string{
 	model.EventContainerLog,
 	model.EventContainerConfig,
 	model.EventContainerHostConfig,
+	// Apple / macOS / iOS forensics event types read by BuildAppleCorrelationChains (A13b).
+	"macos_launchd_entry",
+	"macos_tcc_grant",
+	"macos_quarantine_event",
+	"macos_user_account",
+	"macos_unified_log_entry",
+	"macos_fsevents_entry",
+	"macos_install_alf_entry",
+	"macos_knowledgec_entry",
+	"macos_biome_entry",
+	"macos_safari_visit",
+	"macos_safari_download",
+	"ios_backup_entry",
+	"apple_sysdiagnose_entry",
+	"apple_dmg_metadata",
+	"memory_malfind",
+	"memory_process",
+	"memory_network_connection",
+	model.EventMemoryMacMalfind,
+	model.EventMemoryMacKernelHook,
+	model.EventMemoryMacFilterHook,
+	model.EventMemoryMacKernelExtension,
+	model.EventMemoryMacFileHandle,
+	model.EventMemoryMacEnvar,
 }
 
 // NeedsExtra requests identity metadata even for non-typed observations.
@@ -233,6 +257,7 @@ func RunFrom(caseID string, src model.EventSource) ([]model.Correlation, error) 
 	out = append(out, BuildMemoryThreeWayChains(caseID, typed, reg)...)
 	out = append(out, BuildLinuxCrossArtifactChains(caseID, typed, reg)...)
 	out = append(out, BuildCloudCorrelationChains(caseID, typed, reg)...)
+	out = append(out, BuildAppleCorrelationChains(caseID, typed, reg)...)
 
 	// Web objects seen in a capture, and the host events that later name the
 	// same file. Both loads are narrow: only capture requests, and only host

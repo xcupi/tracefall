@@ -31,6 +31,8 @@ import (
 	"tracefall/internal/parsers"
 	"tracefall/internal/parsers/activitiescache"
 	"tracefall/internal/parsers/appcompatsdb"
+	"tracefall/internal/parsers/appledmg"
+	"tracefall/internal/parsers/applesysdiagnose"
 	"tracefall/internal/parsers/authlog"
 	"tracefall/internal/parsers/awscloudtrail"
 	"tracefall/internal/parsers/awsguardduty"
@@ -61,6 +63,7 @@ import (
 	"tracefall/internal/parsers/hostsfile"
 	"tracefall/internal/parsers/iislog"
 	imageparser "tracefall/internal/parsers/image"
+	"tracefall/internal/parsers/iosbackup"
 	"tracefall/internal/parsers/journal"
 	jumplistparser "tracefall/internal/parsers/jumplist"
 	"tracefall/internal/parsers/k8saudit"
@@ -73,6 +76,16 @@ import (
 	lnkparser "tracefall/internal/parsers/lnk"
 	"tracefall/internal/parsers/logfile"
 	"tracefall/internal/parsers/m365ual"
+	"tracefall/internal/parsers/macosbiome"
+	"tracefall/internal/parsers/macosfsevents"
+	"tracefall/internal/parsers/macosinstalllog"
+	"tracefall/internal/parsers/macosknowledgec"
+	"tracefall/internal/parsers/macoslaunchd"
+	"tracefall/internal/parsers/macosquarantine"
+	"tracefall/internal/parsers/macossafari"
+	"tracefall/internal/parsers/macostcc"
+	"tracefall/internal/parsers/macosunifiedlog"
+	"tracefall/internal/parsers/macosusers"
 	"tracefall/internal/parsers/memprocfs"
 	"tracefall/internal/parsers/mft"
 	"tracefall/internal/parsers/minidump"
@@ -248,6 +261,24 @@ func Registry() []parsers.ArtifactParser {
 		gcpaudit.New(),
 		gworkspace.New(),
 		k8saudit.New(),
+		// Apple macOS & iOS Forensics (FOR518): Launchd/SystemExtensions/LoginItems,
+		// TCC.db privacy grants, QuarantineEventsV2 downloads, dslocal users,
+		// Unified Logs (log show / tracev3), FSEvents (1SLD/2SLD), and install/ALF.
+		// Registered before generic SQLite content-sniffers so named macOS SQLite
+		// databases are never pre-empted.
+		macoslaunchd.New(),
+		macostcc.New(),
+		macosquarantine.New(),
+		macosusers.New(),
+		macosunifiedlog.New(),
+		macosfsevents.New(),
+		macosinstalllog.New(),
+		macosknowledgec.New(),
+		macosbiome.New(),
+		macossafari.New(),
+		iosbackup.New(),
+		applesysdiagnose.New(),
+		appledmg.New(),
 		// Roadmap item 4: the combined Volatility output for a memory
 		// image. Detected by its fixed name and confirmed by its schema
 		// marker, so nothing else can be claimed as one.
