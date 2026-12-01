@@ -676,6 +676,71 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Records Kubernetes API requests including pods/exec, privileged pod creation, cluster-admin RBAC bindings, Secret access, ServiceAccount token creation, and webhook admission changes.",
 		note: "Reads Kubernetes audit.k8s.io/v1 Event and EventList exports (JSON, NDJSON, and gzip) with automatic redaction of Secret payloads, bearer tokens, and kubeconfig credentials.",
 	},
+	model.ArtifactMacOSLaunchd: {
+		label: "macOS Launchd / SystemExtensions / LoginItems", family: FamilyScheduledTask, priority: PriorityCritical,
+		why:  "Records macOS LaunchAgent, LaunchDaemon, SystemExtension, and LoginItem persistence configurations including RunAtLoad, ProgramArguments, and DYLD environment injections.",
+		note: "Reads binary (bplist00) and XML property lists as static configuration snapshots with automatic redaction of command-line and environment secrets.",
+	},
+	model.ArtifactMacOSTCC: {
+		label: "macOS Privacy Permissions (TCC.db)", family: FamilyOther, priority: PriorityCritical,
+		why:  "Records Full Disk Access, Screen Recording, Accessibility, and automation privacy grants including authorization reasons and code-signing requirements.",
+		note: "Copies TCC.db and sibling WAL/SHM/journal sidecars to a private scratch directory before read-only SQLite inspection; original evidence is never modified.",
+	},
+	model.ArtifactMacOSQuarantine: {
+		label: "macOS Gatekeeper Quarantine Events", family: FamilyBrowser, priority: PriorityHigh,
+		why:  "Records Gatekeeper download provenance including source URLs, origin pages, downloading agents, and CoreData timestamps across browsers and mail clients.",
+		note: "Reads QuarantineEventsV2 SQLite databases read-only via a scratch copy, converting Mac Absolute Time (2001-01-01 epoch) to UTC with URL credential redaction.",
+	},
+	model.ArtifactMacOSUsers: {
+		label: "macOS Local User Account (dslocal)", family: FamilyOther, priority: PriorityHigh,
+		why:  "Records macOS Directory Services local user definitions including UID, GID, login shell, home directory, hidden status, and account policy timestamps.",
+		note: "Reads binary and XML dslocal user plists while stripping ShadowHashData and Kerberos credential blobs before emitting safe posture metadata.",
+	},
+	model.ArtifactMacOSUnifiedLog: {
+		label: "macOS Unified Log (log show / tracev3)", family: FamilyLog, priority: PriorityCritical,
+		why:  "Records macOS Gatekeeper, XProtect, Authorization, sudo, sshd, Screen Sharing, TCC, and security subsystem telemetry across the host.",
+		note: "Streams log show NDJSON/JSON and Mandiant macos-UnifiedLogs exports (including gzip) and reads binary .tracev3 header metadata with credential redaction.",
+	},
+	model.ArtifactMacOSFSEvents: {
+		label: "macOS FSEvents Journal (.fseventsd)", family: FamilyFileSystem, priority: PriorityCritical,
+		why:  "Records historical macOS volume filesystem creations, deletions, renames, modifications, and mount events that survive file deletion.",
+		note: "Decodes gzip-compressed and uncompressed 1SLD/2SLD .fseventsd binary streams; records carry monotonic event IDs rather than wall-clock timestamps.",
+	},
+	model.ArtifactMacOSInstallALF: {
+		label: "macOS Install Log / Application Firewall (ALF)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Records macOS .pkg installer activity and postinstall script execution alongside Application Firewall global state and inbound binary exceptions.",
+		note: "Reads /var/log/install.log (plain or gzip) and /Library/Preferences/com.apple.alf.plist (bplist00 or XML) without emitting binary code-signing blobs.",
+	},
+	model.ArtifactMacOSKnowledgeC: {
+		label: "macOS KnowledgeC Pattern-of-Life DB", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Records macOS and iOS application focus intervals, web usage, device lock state, Bluetooth connections, and user activity timelines.",
+		note: "Reads knowledgeC.db read-only via a scratch copy (including WAL/SHM sidecars), converting Mac Absolute Time (2001-01-01 epoch) to UTC with URL redaction.",
+	},
+	model.ArtifactMacOSBiome: {
+		label: "macOS / iOS Biome Stream (SEGB)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Records modern macOS and iOS application focus, notification, device lock, and behavioral stream records succeeding KnowledgeC.",
+		note: "Decodes SEGB v1 and v2 segment headers and extracts bounded printable protobuf strings and Mac Absolute Time timestamps without proprietary schemas.",
+	},
+	model.ArtifactMacOSSafari: {
+		label: "Apple Safari History & Downloads", family: FamilyBrowser, priority: PriorityHigh,
+		why:  "Records Safari visited URLs, page titles, redirect chains, and downloaded files with CoreData/plist timestamps and target paths.",
+		note: "Reads Safari/History.db read-only via a scratch copy and Safari/Downloads.plist (bplist00/XML), converting Mac Absolute Time to UTC with URL credential redaction.",
+	},
+	model.ArtifactIOSBackup: {
+		label: "iOS Logical Backup (Manifest.db / Info.plist)", family: FamilyOther, priority: PriorityCritical,
+		why:  "Maps iOS backup file hashes back to domains and relative paths including profiles, TCC, Safari, KnowledgeC, and device encryption status.",
+		note: "Reads Manifest.db read-only via a scratch copy and Manifest/Info/Status plists while stripping BackupKeyBag and credential blobs.",
+	},
+	model.ArtifactAppleSysdiagnose: {
+		label: "Apple Sysdiagnose / Crash Report (.ips)", family: FamilyLog, priority: PriorityCritical,
+		why:  "Captures Apple .ips memory-corruption crash reports, running processes, active network sockets, and open files for macOS and iOS exploit triage.",
+		note: "Reads standalone .ips JSON crash reports and bounded sysdiagnose_*.tar.gz bundles (64 MiB cap with path-traversal and symlink protection).",
+	},
+	model.ArtifactAppleEncryptedDMG: {
+		label: "macOS Encrypted Disk Image (DMG / UDIF)", family: FamilyFileSystem, priority: PriorityHigh,
+		why:  "Identifies encrypted macOS DMG containers (encrcdsa/cdsaencr) and AES cipher strength alongside UDIF container metadata for staging triage.",
+		note: "Inspects only bounded header and trailer bytes without reading image payloads or emitting wrapped key blobs.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

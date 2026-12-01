@@ -989,6 +989,19 @@ const ARTIFACT_TYPE_LABELS = {
   gcp_cloud_audit: "Google Cloud Audit / VPC Flow Log",
   google_workspace_log: "Google Workspace Reports Audit Log",
   k8s_audit_log: "Kubernetes API Server Audit Log",
+  macos_launchd: "macOS Launchd / SystemExtensions / LoginItems",
+  macos_tcc: "macOS Privacy Permissions (TCC.db)",
+  macos_quarantine: "macOS Gatekeeper Quarantine Events",
+  macos_dslocal_users: "macOS Local User Account (dslocal)",
+  macos_unified_log: "macOS Unified Log (log show / tracev3)",
+  macos_fsevents: "macOS FSEvents Journal (.fseventsd)",
+  macos_install_alf: "macOS Install Log / Application Firewall (ALF)",
+  macos_knowledgec: "macOS KnowledgeC Pattern-of-Life DB",
+  macos_biome: "macOS / iOS Biome Stream (SEGB)",
+  macos_safari: "Apple Safari History & Downloads",
+  ios_logical_backup: "iOS Logical Backup (Manifest.db / Info.plist)",
+  apple_sysdiagnose: "Apple Sysdiagnose / Crash Report (.ips)",
+  apple_encrypted_dmg: "macOS Encrypted Disk Image (DMG / UDIF)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1394,6 +1407,20 @@ const EVENT_CATEGORIES = {
   gcp_audit_event: "system",
   gworkspace_audit_event: "system",
   k8s_audit_event: "system",
+  macos_launchd_entry: "persistence",
+  macos_tcc_grant: "account",
+  macos_quarantine_event: "browser_download",
+  macos_user_account: "account",
+  macos_unified_log_entry: "system",
+  macos_fsevents_entry: "filesystem_journal",
+  macos_install_alf_entry: "system",
+  macos_knowledgec_entry: "user_activity",
+  macos_biome_entry: "user_activity",
+  macos_safari_visit: "browser_history",
+  macos_safari_download: "browser_download",
+  ios_backup_entry: "filesystem",
+  apple_sysdiagnose_entry: "system",
+  apple_dmg_metadata: "filesystem",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
@@ -11536,6 +11563,10 @@ const CORR_LABELS = {
   cloud_remote_exec_to_host_chain: "Cloud remote execution to host chain",
   k8s_pod_exec_to_linux_implant_chain: "Kubernetes pod exec to Linux implant chain",
   cloud_key_persistence_to_exfil_chain: "Cloud key persistence to exfiltration chain",
+  macos_delivery_to_persistence_chain: "macOS delivery to persistence chain",
+  macos_tcc_tamper_to_exfil_chain: "macOS TCC tamper to exfiltration chain",
+  macos_memory_to_disk_chain: "macOS memory anomaly to disk persistence chain",
+  ios_sysdiagnose_exploit_chain: "iOS / macOS sysdiagnose crash to network chain",
 };
 
 // renderCorrelationsTab splits correlations into activity chains (a
