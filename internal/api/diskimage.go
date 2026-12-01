@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -124,6 +125,8 @@ func (r diskImageReport) verificationSummary() string {
 		return "acquisition MD5 verified"
 	case (r.MD5Match != nil && !*r.MD5Match) || (r.SHA1Match != nil && !*r.SHA1Match):
 		return "acquisition hash MISMATCH: the image differs from what was acquired"
+	case r.ComputedMD5 == "" && r.ComputedSHA1 == "" && r.ComputedSHA256 == "":
+		return "whole-image hash verification was skipped"
 	}
 	return "no acquisition hash stored in the container, so none could be verified"
 }
@@ -363,7 +366,7 @@ func classifyDiskFile(vol fsvol.Volume, f fsvol.File, registry []parsers.Artifac
 	// nameNeedsConfirmation): the skip exists to keep installed
 	// applications from being mistaken for artifacts, and must not hide
 	// a file called ERRORLOG or SQLAGENT.OUT.
-	if vol == nil || f.Size == 0 || (sniffSkipped(rel) && !nameNeedsConfirmation(rel, registry)) {
+	if vol == nil || f.Size == 0 || ((sniffSkipped(rel) || sniffExtensionSkipped(rel)) && !nameNeedsConfirmation(rel, registry)) {
 		return e, true
 	}
 	dr, err := vol.OpenStream(f.Record, "")
@@ -381,23 +384,81 @@ func classifyDiskFile(vol fsvol.Volume, f fsvol.File, registry []parsers.Artifac
 }
 
 // sniffSkipPrefixes are folders whose files are not identified by content
-// when their name does not decide. They hold installed applications and
-// wallpapers: most of the images found in a default Windows install are
-// added, none of which is evidence, and they would bury the artifacts the
-// sniff exists to find. A file there whose name is a known artifact is still
-// cataloged; only the content sniff is skipped.
-var sniffSkipPrefixes = []string{"Program Files/", "Program Files (x86)/", "Windows/Web/"}
+// when their name does not decide. They hold installed applications, OS
+// component stores, driver packages, and wallpapers: high-volume directories
+// that never hold renamed forensic artifacts requiring content-sniffing. A file
+// there whose name is a known artifact is still cataloged (and confirmed via
+// nameNeedsConfirmation); only unprompted content sniffing is skipped.
+var sniffSkipPrefixes = []string{
+	"Program Files/",
+	"Program Files (x86)/",
+	"Windows/Web/",
+	"Windows/WinSxS/",
+	"Windows/System32/DriverStore/",
+	"Windows/servicing/",
+	"Windows/assembly/",
+	"Windows/Installer/",
+	"Windows/SysWOW64/",
+	"Windows/Microsoft.NET/",
+	"Windows/SoftwareDistribution/",
+	"Windows/System32/CatRoot/",
+	"Windows/System32/CatRoot2/",
+	"ProgramData/Package Cache/",
+	"ProgramData/Microsoft/Windows Defender/Definition Updates/",
+	"ProgramData/NinjaRMMAgent/",
+	"ProgramData/Microsoft/Windows/WER/",
+}
+
+var sniffSkipPrefixesLower = func() []string {
+	out := make([]string, len(sniffSkipPrefixes))
+	for i, p := range sniffSkipPrefixes {
+		out[i] = strings.ToLower(p)
+	}
+	return out
+}()
 
 // sniffSkipped reports whether rel lies in a folder whose files are not
 // sniffed. Windows paths are case-insensitive, so the match is too.
 func sniffSkipped(rel string) bool {
 	low := strings.ToLower(rel)
-	for _, p := range sniffSkipPrefixes {
-		if strings.HasPrefix(low, strings.ToLower(p)) {
+	for _, p := range sniffSkipPrefixesLower {
+		if strings.HasPrefix(low, p) {
 			return true
 		}
 	}
 	return false
+}
+
+// sniffSkipExtensions are extensions of non-artifact binary/asset files that
+// are never opened from disk-image chunks for content sniffing when their name
+// did not match any parser (and does not require name confirmation).
+var sniffSkipExtensions = map[string]struct{}{
+	".dll": {}, ".mui": {}, ".cat": {}, ".sys": {}, ".ttf": {}, ".otf": {},
+	".png": {}, ".jpg": {}, ".jpeg": {}, ".gif": {}, ".ico": {}, ".bmp": {},
+	".svg": {}, ".winmd": {}, ".man": {}, ".mum": {}, ".nls": {}, ".tlb": {},
+	".ocx": {}, ".ax": {}, ".cab": {}, ".msi": {}, ".msp": {}, ".pdb": {},
+	".lib": {}, ".obj": {}, ".woff": {}, ".woff2": {}, ".wav": {}, ".mp3": {},
+	".mp4": {}, ".chm": {}, ".hlp": {}, ".cur": {}, ".ani": {}, ".efi": {},
+	".inf": {}, ".pnf": {}, ".cdf-ms": {},
+}
+
+// sniffExtensionSkipped reports whether rel carries an extension excluded from
+// unprompted content sniffing during disk-image discovery.
+func sniffExtensionSkipped(rel string) bool {
+	ext := strings.ToLower(path.Ext(rel))
+	if ext == "" {
+		return false
+	}
+	_, ok := sniffSkipExtensions[ext]
+	return ok
+}
+
+// skipDiskImageVerify reports whether whole-image hash re-verification is
+// opted out via TRACEFALL_SKIP_IMAGE_VERIFY for fast triage. Verification
+// stays enabled by default for forensic integrity.
+func skipDiskImageVerify() bool {
+	v := strings.TrimSpace(os.Getenv("TRACEFALL_SKIP_IMAGE_VERIFY"))
+	return v == "1" || strings.EqualFold(v, "true")
 }
 
 // nameNeedsConfirmation reports whether rel's NAME alone matches a parser
@@ -436,9 +497,13 @@ func (s *Service) catalogDiskImage(caseID string, collection model.Collection, s
 	}
 	defer img.Close()
 
-	ver, err := image.Verify(img, nil)
-	if err != nil {
-		return DiscoverResult{}, diskImageReport{}, fmt.Errorf("%w: the image cannot be read to the end: %v", ErrInvalidDiskImage, err)
+	var ver image.VerifyResult
+	skipVerify := skipDiskImageVerify()
+	if !skipVerify {
+		ver, err = image.Verify(img, nil)
+		if err != nil {
+			return DiscoverResult{}, diskImageReport{}, fmt.Errorf("%w: the image cannot be read to the end: %v", ErrInvalidDiskImage, err)
+		}
 	}
 	info := img.Info()
 	rep := diskImageReport{
@@ -446,6 +511,9 @@ func (s *Service) catalogDiskImage(caseID string, collection model.Collection, s
 		Acquisition: info.Meta, StoredMD5: info.StoredMD5, StoredSHA1: info.StoredSHA1,
 		ComputedMD5: ver.MD5, ComputedSHA1: ver.SHA1, ComputedSHA256: ver.SHA256, MD5Match: ver.MD5Match, SHA1Match: ver.SHA1Match,
 		Partitioning: string(tb.Scheme), DiskGUID: tb.DiskGUID, Notes: notes,
+	}
+	if skipVerify {
+		rep.Notes = append(rep.Notes, "whole-image hash verification was skipped (TRACEFALL_SKIP_IMAGE_VERIFY is set); container hashes were not recomputed")
 	}
 	if (ver.MD5Match != nil && !*ver.MD5Match) || (ver.SHA1Match != nil && !*ver.SHA1Match) {
 		rep.Notes = append(rep.Notes, "the decoded image does NOT match the hash recorded when it was acquired: it was altered or damaged after acquisition")
@@ -492,7 +560,7 @@ func (s *Service) catalogDiskImage(caseID string, collection model.Collection, s
 			// here; a skipped folder is not read unless the classifier
 			// sniffed a name that needs confirmation (nameNeedsConfirmation).
 			header := e.Sniff
-			if header == nil && e.Size > 0 && !sniffSkipped(e.Rel) {
+			if header == nil && e.Size > 0 && !sniffSkipped(e.Rel) && (!sniffExtensionSkipped(e.Rel) || e.Supported) {
 				if dr, err := ov.vol.OpenStream(f.Record, e.Stream); err == nil {
 					buf := make([]byte, parsers.SniffLength)
 					n, _ := dr.ReadAt(buf, 0)

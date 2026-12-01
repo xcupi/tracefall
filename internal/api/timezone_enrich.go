@@ -2,6 +2,8 @@ package api
 
 import (
 	"fmt"
+	"strings"
+	"time"
 
 	"tracefall/internal/model"
 	"tracefall/internal/parsers"
@@ -12,16 +14,81 @@ import (
 // transaction of converted rows written.
 const timeZoneEnrichBatch = 500
 
+// localTimestampExtraKeys lists the local wall-clock Extra keys checked (in
+// priority order) when converting undated local-clock events via the
+// collection's SYSTEM hive TimeZoneInformation bias.
+var localTimestampExtraKeys = []string{
+	"timestamp_local",
+	"start_time_local",
+	"backup_start_local",
+	"last_run_local",
+	"date_modified_local",
+	"date_created_local",
+	"next_run_local",
+	"credential_date_created_local",
+}
+
+// localWallClockLayouts parses zone-less local wall-clock readings written by
+// sqltrace, msdb, scheduledtasks, and other local-clock parsers. Strings that
+// already carry an explicit zone offset are deliberately rejected here.
+var localWallClockLayouts = []string{
+	"2006-01-02 15:04:05.999999999",
+	"2006-01-02 15:04:05",
+	"2006-01-02T15:04:05.999999999",
+	"2006-01-02T15:04:05",
+}
+
+func parseCollectionLocalTimestamp(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range localWallClockLayouts {
+		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// applyCollectionTimeZone converts one undated local-clock event to UTC using
+// the collection's recorded host TimeZoneInformation bias. SQL text logs keep
+// mssql.ApplyHostTimeZone's existing basis format; other local-clock artifacts
+// (sqltrace, msdb, scheduledtasks, etc.) record
+// timestamp_basis = "local_converted_via_system_tz".
+func applyCollectionTimeZone(e *model.Event, basis *parsers.TimeBasis) bool {
+	if e == nil || basis == nil || !e.Timestamp.IsZero() {
+		return false
+	}
+	if mssql.ApplyHostTimeZone(e, basis) {
+		return true
+	}
+	for _, key := range localTimestampExtraKeys {
+		local, ok := parseCollectionLocalTimestamp(e.Extra[key])
+		if !ok {
+			continue
+		}
+		e.Timestamp = local.Add(time.Duration(basis.ActiveBiasMinutes) * time.Minute).UTC()
+		if e.Extra == nil {
+			e.Extra = map[string]string{}
+		}
+		e.Extra["timestamp_basis"] = "local_converted_via_system_tz"
+		if basis.Source != "" {
+			e.Extra["timestamp_zone_source"] = basis.Source
+		}
+		return true
+	}
+	return false
+}
+
 // convertStoredSQLLocalTimes applies each collection's recorded host zone to
-// SQL Server text-log events that were stored before the parsers did this at
-// import time. It is idempotent and re-runnable: converted rows have a real
-// timestamp and leave the undated page, so a second run changes nothing.
+// undated local-clock events (SQL text logs, sqltrace, msdb, scheduledtasks,
+// and other artifacts recording local wall-clock timestamps). It is idempotent
+// and re-runnable: converted rows have a real timestamp and leave the undated
+// page, so a second run changes nothing.
 //
 // It runs at analysis, before any rule sees an event, because an analysis on
-// undated login records would silently correlate nothing. Parsers already
-// convert new imports with the same rule (mssql.ApplyHostTimeZone), so this
-// step exists only for evidence admitted by an earlier version -- including
-// collections whose zone was read from their SYSTEM hive after import.
+// undated records would silently correlate nothing.
 //
 // A collection with no recorded zone is skipped: its local readings stay as
 // recorded, and no zone is inferred from another collection or the server.
@@ -60,7 +127,7 @@ func (s *Service) convertStoredSQLLocalTimes(caseID string) (int, error) {
 		for i := range batch {
 			e := &batch[i]
 			basis := bases[e.CollectionID]
-			if basis == nil || !mssql.ApplyHostTimeZone(e, basis) {
+			if basis == nil || !applyCollectionTimeZone(e, basis) {
 				continue
 			}
 			// Timestamp is part of an event's identity; leaving the old hash

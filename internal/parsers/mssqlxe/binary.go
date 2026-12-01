@@ -159,6 +159,7 @@ func (p Parser) decode(input io.Reader, size int64, hash string, c parsers.Parse
 	s := bufio.NewScanner(lr)
 	s.Buffer(make([]byte, 4096), maxLine)
 	header, final := false, false
+	rawRows := 0
 	for s.Scan() {
 		raw := s.Text()
 		var row readerRow
@@ -178,13 +179,14 @@ func (p Parser) decode(input io.Reader, size int64, hash string, c parsers.Parse
 			}
 			header = true
 		case "event":
-			if !header || len(r.Events) >= maxRecords {
+			if !header || rawRows >= maxRecords {
 				return r, fmt.Errorf("reader record cap/header")
 			}
 			ordinal, err := strconv.Atoi(row.Ordinal)
-			if err != nil || ordinal != len(r.Events)+1 || row.Name == "" {
+			if err != nil || ordinal != rawRows+1 || row.Name == "" {
 				return r, fmt.Errorf("invalid ordinal/name")
 			}
+			rawRows++
 			start, a := strconv.ParseInt(row.Start, 10, 64)
 			end, b := strconv.ParseInt(row.End, 10, 64)
 			span, d := strconv.ParseInt(row.Size, 10, 64)
@@ -212,24 +214,27 @@ func (p Parser) decode(input io.Reader, size int64, hash string, c parsers.Parse
 					}
 				}
 			}
+			startIdx := len(r.Events)
 			p.append(&r, c, f, raw, row.Timestamp)
-			e := &r.Events[len(r.Events)-1]
-			e.Extra["sql_evidence_form"] = "native_xel"
-			if p.Audit {
-				e.Extra["sql_evidence_form"] = "native_sqlaudit_experimental_NOT_VERIFIED"
-			}
-			e.Extra["sql_source_sha256"] = hash
-			e.Extra["sql_xe_start_offset"] = row.Start
-			e.Extra["sql_xe_end_offset"] = row.End
-			e.Extra["sql_xe_size"] = row.Size
-			e.Extra["sql_reader"] = "XELite/2024.2.5.1; checksum=true"
-			e.Extra["sql_isolation"] = "bubblewrap network off; read-only runtime/reader/evidence; 40s deadline; 16MiB output; no total-process hard-memory bound"
-			if activityID != "" {
-				e.Extra["sql_activity_id"] = activityID
-				e.Extra["sql_activity_sequence"] = activitySeq
+			for idx := startIdx; idx < len(r.Events); idx++ {
+				e := &r.Events[idx]
+				e.Extra["sql_evidence_form"] = "native_xel"
+				if p.Audit {
+					e.Extra["sql_evidence_form"] = "native_sqlaudit_experimental_NOT_VERIFIED"
+				}
+				e.Extra["sql_source_sha256"] = hash
+				e.Extra["sql_xe_start_offset"] = row.Start
+				e.Extra["sql_xe_end_offset"] = row.End
+				e.Extra["sql_xe_size"] = row.Size
+				e.Extra["sql_reader"] = "XELite/2024.2.5.1; checksum=true"
+				e.Extra["sql_isolation"] = "bubblewrap network off; read-only runtime/reader/evidence; 40s deadline; 16MiB output; no total-process hard-memory bound"
+				if activityID != "" {
+					e.Extra["sql_activity_id"] = activityID
+					e.Extra["sql_activity_sequence"] = activitySeq
+				}
 			}
 		case "final":
-			if !header || row.Status != "complete" || row.Records != len(r.Events) {
+			if !header || row.Status != "complete" || row.Records != rawRows {
 				return r, fmt.Errorf("invalid final count/status")
 			}
 			final = true

@@ -161,6 +161,27 @@ func (p Parser) ParseStream(ctx context.Context, path string, pc parsers.ParseCo
 	var event *model.Event
 	var raw model.RawEvidence
 	var record, message strings.Builder
+	limiter := newLoginFloodLimiter()
+	emitSummaries := func(summaries []floodSummary) error {
+		for _, s := range summaries {
+			batch.Events = append(batch.Events, s.Event)
+			batch.Raw = append(batch.Raw, s.Raw)
+			cov.Mapped++
+			if cov.Unmapped > 0 {
+				cov.Unmapped--
+			}
+			if s.Event.Timestamp.IsZero() {
+				cov.Undated++
+			}
+			batchBytes += len(s.Raw.Raw) + len(s.Event.Extra["message"])
+			if len(batch.Events) >= 128 || batchBytes >= streamRecordBytes {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 	finish := func() error {
 		if event == nil {
 			return nil
@@ -168,12 +189,21 @@ func (p Parser) ParseStream(ctx context.Context, path string, pc parsers.ParseCo
 		raw.Raw = record.String()
 		event.Extra["message"] = message.String()
 		ApplyMessage(event, message.String())
-		batch.Events = append(batch.Events, *event)
-		batch.Raw = append(batch.Raw, raw)
-		batchBytes += len(raw.Raw) + len(message.String())
-		cov.Mapped++
-		if event.Timestamp.IsZero() {
-			cov.Undated++
+		emit, summaries := limiter.Observe(event)
+		if err := emitSummaries(summaries); err != nil {
+			event = nil
+			return err
+		}
+		if emit {
+			cov.Mapped++
+			if event.Timestamp.IsZero() {
+				cov.Undated++
+			}
+			batch.Events = append(batch.Events, *event)
+			batch.Raw = append(batch.Raw, raw)
+			batchBytes += len(raw.Raw) + len(message.String())
+		} else {
+			cov.Unmapped++
 		}
 		event = nil
 		if len(batch.Events) >= 128 || batchBytes >= streamRecordBytes {
@@ -241,10 +271,15 @@ func (p Parser) ParseStream(ctx context.Context, path string, pc parsers.ParseCo
 		return fail(err)
 	}
 	if err = finish(); err == nil {
-		err = flush()
+		if err = emitSummaries(limiter.Flush()); err == nil {
+			err = flush()
+		}
 	}
 	if err != nil {
 		return fail(err)
+	}
+	if limiter.totalSuppressed > 0 {
+		cov.Notes = append(cov.Notes, fmt.Sprintf("collapsed %d repeated login-failure / Error: 18456 lines exceeding %d per minute into per-minute summary events", limiter.totalSuppressed, loginFloodMaxPerMinute))
 	}
 	return cov, nil
 }

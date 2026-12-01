@@ -485,7 +485,7 @@ func (r registryLSAWDigestTamperingRule) Evaluate(events []model.Event) []model.
 		}
 		valName := firstNonEmpty(e.Extra["registry_value_name"], e.Extra["value_name"])
 		valData := firstNonEmpty(e.Extra["registry_value_data"], e.Extra["value_data"], e.FilePath)
-		if regpersist.IsBaselinePersistenceValue(kind, valName, valData) {
+		if isBaselineLSAPackageOrWDigest(kind, valName, valData) {
 			continue
 		}
 
@@ -567,6 +567,41 @@ func (r registryAdvancedPersistenceRule) Evaluate(events []model.Event) []model.
 		findings = append(findings, newFinding(e.CaseID, r.ID(), title, sev, conf, desc, techniques, []model.Event{e}))
 	}
 	return findings
+}
+
+// isBaselineLSAPackageOrWDigest wraps regpersist.IsBaselinePersistenceValue and
+// extends the stock Windows LSA package allowlist with Microsoft Windows Server
+// Failover Clustering's stock notification package (ClusAuthMgr).
+func isBaselineLSAPackageOrWDigest(kind regpersist.Kind, valName, valData string) bool {
+	if regpersist.IsBaselinePersistenceValue(kind, valName, valData) {
+		return true
+	}
+	if kind != regpersist.KindLSAPackage {
+		return false
+	}
+	// Strip only bare ClusAuthMgr / ClusAuthMgr.dll tokens (never full paths) and
+	// verify every remaining entry is still a stock Windows LSA package.
+	parts := strings.FieldsFunc(valData, func(r rune) bool {
+		return r == ';' || r == ',' || r == '\n' || r == '\r' || r == '\t' || r == ' '
+	})
+	var remaining []string
+	removed := false
+	for _, tok := range parts {
+		t := strings.TrimSpace(tok)
+		if t == "" {
+			continue
+		}
+		norm := strings.TrimSuffix(strings.ToLower(t), ".dll")
+		if norm == "clusauthmgr" && !strings.ContainsAny(t, `\/`) {
+			removed = true
+			continue
+		}
+		remaining = append(remaining, t)
+	}
+	if !removed {
+		return false
+	}
+	return regpersist.IsBaselinePersistenceValue(kind, valName, strings.Join(remaining, "; "))
 }
 
 func firstNonEmpty(vals ...string) string {

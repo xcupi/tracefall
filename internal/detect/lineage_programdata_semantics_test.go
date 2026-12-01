@@ -8,11 +8,14 @@ import (
 )
 
 // Derived from a real case event (identifiers redacted; Security 4688): svchost.exe ->
-// MpCmdRun.exe under ProgramData\Microsoft\Windows Defender\Platform, empty
-// command line. A ProgramData path is the only "corroboration"; that is not
-// enough for a high lead, but the event must not disappear either.
+// a non-Defender binary under ProgramData with empty command line. A ProgramData
+// path is the only "corroboration"; that is not enough for a high lead, but the
+// event must not disappear either. (Stock Windows Defender Platform MpCmdRun.exe
+// scheduled scans are explicitly allowlisted unless suspicious flags appear.)
 func TestLineageProgramDataOnlyIsLowNotHigh(t *testing.T) {
 	e := caseSemanticsEvent(t, "lineage_programdata_case_redacted.json")
+	e.ProcessName = "updater.exe"
+	e.ProcessPath = `C:\ProgramData\Contoso\Agent\updater.exe`
 	got := (suspiciousParentChildLineage{}).Evaluate([]model.Event{e})
 	if len(got) != 1 {
 		t.Fatalf("ProgramData-only svchost child must stay visible as one finding, got %+v", got)

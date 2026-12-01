@@ -17,6 +17,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // System object ids are stable across SQL Server versions and are documented
@@ -189,7 +190,7 @@ func (d *dbReader) readBoot() error {
 	d.bootInfo.nextID = int32(binary.LittleEndian.Uint32(fx[36:]))
 	d.bootInfo.dbID = int16(binary.LittleEndian.Uint16(fx[308:]))
 	name := decodeUTF16(fx[48 : 48+256])
-	d.bootInfo.name = strings.TrimRight(name, "\x00 ")
+	d.bootInfo.name = cleanBootDBName(name)
 	if created, ok := decodeDatetimeLocal(fx[40:48]); ok {
 		d.bootInfo.created, d.bootInfo.createdOK = created, true
 	}
@@ -197,6 +198,18 @@ func (d *dbReader) readBoot() error {
 		return errNotMSDB
 	}
 	return nil
+}
+
+// cleanBootDBName trims fixed-buffer padding from SQL Server's boot page
+// dbi_dbname field. Unused trailing bytes may be NUL-terminated or filled with
+// 0x20 bytes, which decode in UTF-16LE as U+2020 ('†').
+func cleanBootDBName(s string) string {
+	if i := strings.IndexByte(s, 0); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimRightFunc(s, func(r rune) bool {
+		return r == '\u2020' || r == unicode.ReplacementChar || unicode.IsSpace(r) || unicode.IsControl(r)
+	})
 }
 
 // readPage reads one page and parses its header.

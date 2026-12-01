@@ -53,6 +53,10 @@ func TestStatusIsolationRejectsUnsafeInputsWithoutConversion(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// Force rollback journal mode to simulate a legacy pre-WAL database.
+	if _, e = s.db.Exec("PRAGMA journal_mode=DELETE"); e != nil {
+		t.Fatal(e)
+	}
 	s.Close()
 	before, e := os.ReadFile(path)
 	if e != nil {

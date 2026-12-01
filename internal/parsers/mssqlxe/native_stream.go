@@ -110,7 +110,8 @@ const (
 // native performs one bounded native read. limit > 0 caps the record count
 // (collecting callers); 0 means stream without a record cap.
 func (p NativeParser) native(ctx context.Context, path string, c parsers.ParseContext, limit int, sink parsers.RecordSink) (*model.ParseCoverage, error) {
-	cov := &model.ParseCoverage{}
+	emitted := 0
+	cov := &model.ParseCoverage{EmittedEvents: &emitted}
 	partial := func(err error) (*model.ParseCoverage, error) {
 		cov.LimitReached = errors.Is(err, ErrXELLimit) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 		if !cov.LimitReached {
@@ -163,38 +164,50 @@ func (p NativeParser) native(ctx context.Context, path string, c parsers.ParseCo
 		raw := string(row.protocolJSON())
 		rec.Events, rec.Raw = rec.Events[:0], rec.Raw[:0]
 		p.append(&rec, c, row.fieldMap(), raw, xelTimestampText(row.Timestamp))
-		e := rec.Events[0]
-		e.SourceReference = "record:" + strconv.FormatInt(row.Ordinal, 10)
-		rawEv := rec.Raw[0]
-		rawEv.SourceReference = e.SourceReference
-		e.Extra["sql_evidence_form"] = "native_xel_go"
-		e.Extra["sql_source_sha256"] = hash
-		e.Extra["sql_xe_start_offset"] = strconv.FormatInt(row.Start, 10)
-		e.Extra["sql_xe_end_offset"] = strconv.FormatInt(row.End, 10)
-		e.Extra["sql_xe_size"] = strconv.FormatInt(row.End-row.Start, 10)
-		e.Extra["sql_xe_package"] = row.Package
-		// The event UUID is in Raw; constant reader/isolation facts are kept
-		// short because the worker's whole-source output cap is shared by
-		// every event of a 100 MB system_health file.
-		if row.RecordFlags != 0 {
-			e.Extra["sql_xe_record_flags"] = strconv.FormatUint(uint64(row.RecordFlags), 16)
-		}
-		e.Extra["sql_reader"] = xelNativeReader
-		e.Extra["sql_isolation"] = "parse worker"
-		if id, seq := row.activity(); id != "" {
-			e.Extra["sql_activity_id"] = id
-			e.Extra["sql_activity_sequence"] = seq
-		}
-		if len(row.Notes) > 0 {
-			e.Extra["sql_xe_decode_notes"] = strings.Join(row.Notes, "; ")
-		}
 		cov.RecordsRead++
-		cov.Mapped++
-		if e.Timestamp.IsZero() {
-			cov.Undated++
+		if len(rec.Events) > 0 {
+			cov.Mapped++
+		} else {
+			cov.Unmapped++
 		}
-		batch.Events = append(batch.Events, e)
-		batch.Raw = append(batch.Raw, rawEv)
+		baseRef := "record:" + strconv.FormatInt(row.Ordinal, 10)
+		for i := range rec.Events {
+			e := rec.Events[i]
+			if i == 0 {
+				e.SourceReference = baseRef
+			} else {
+				e.SourceReference = baseRef + ":proc:" + strconv.Itoa(i)
+			}
+			rawEv := rec.Raw[i]
+			rawEv.SourceReference = e.SourceReference
+			e.Extra["sql_evidence_form"] = "native_xel_go"
+			e.Extra["sql_source_sha256"] = hash
+			e.Extra["sql_xe_start_offset"] = strconv.FormatInt(row.Start, 10)
+			e.Extra["sql_xe_end_offset"] = strconv.FormatInt(row.End, 10)
+			e.Extra["sql_xe_size"] = strconv.FormatInt(row.End-row.Start, 10)
+			e.Extra["sql_xe_package"] = row.Package
+			// The event UUID is in Raw; constant reader/isolation facts are kept
+			// short because the worker's whole-source output cap is shared by
+			// every event of a 100 MB system_health file.
+			if row.RecordFlags != 0 {
+				e.Extra["sql_xe_record_flags"] = strconv.FormatUint(uint64(row.RecordFlags), 16)
+			}
+			e.Extra["sql_reader"] = xelNativeReader
+			e.Extra["sql_isolation"] = "parse worker"
+			if id, seq := row.activity(); id != "" {
+				e.Extra["sql_activity_id"] = id
+				e.Extra["sql_activity_sequence"] = seq
+			}
+			if len(row.Notes) > 0 {
+				e.Extra["sql_xe_decode_notes"] = strings.Join(row.Notes, "; ")
+			}
+			emitted++
+			if e.Timestamp.IsZero() {
+				cov.Undated++
+			}
+			batch.Events = append(batch.Events, e)
+			batch.Raw = append(batch.Raw, rawEv)
+		}
 		batchBytes += len(raw)
 		if len(batch.Events) >= nativeBatchEvents || batchBytes >= nativeBatchBytes {
 			return flush()

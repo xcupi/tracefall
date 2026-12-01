@@ -79,7 +79,10 @@ func (p Parser) exports(b []byte, path string, c parsers.ParseContext) (parsers.
 			Timestamp string `xml:"timestamp,attr"`
 			Data      []struct {
 				Name  string `xml:"name,attr"`
-				Value string `xml:"value"`
+				Value struct {
+					Text  string `xml:",chardata"`
+					Inner string `xml:",innerxml"`
+				} `xml:"value"`
 			} `xml:"data"`
 			Actions []struct {
 				Name  string `xml:"name,attr"`
@@ -97,7 +100,11 @@ func (p Parser) exports(b []byte, path string, c parsers.ParseContext) (parsers.
 		}
 		f := map[string]string{"event_name": row.Name}
 		for _, v := range row.Data {
-			f[v.Name] = v.Value
+			val := v.Value.Text
+			if strings.TrimSpace(val) == "" && strings.Contains(v.Value.Inner, "<") {
+				val = v.Value.Inner
+			}
+			f[v.Name] = val
 		}
 		for _, v := range row.Actions {
 			f[v.Name] = v.Value

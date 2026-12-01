@@ -28,6 +28,12 @@ const (
 	// target, and reaching it is stated as LimitReached.
 	maxEvents = 1_000_000
 
+	// maxBackupEventsPerTable caps individual routine backup history rows
+	// (backupset / backupmediafamily) emitted per table so a large production
+	// msdb does not flood SQLite. When exceeded, the most recent rows are kept
+	// and a single summary event records the full count and date range.
+	maxBackupEventsPerTable = 500
+
 	maxNotes      = 40
 	maxUnreadList = 200
 )
@@ -86,7 +92,15 @@ func (p Parser) stream(ctx context.Context, absPath string, pc parsers.ParseCont
 	}
 	defer d.Close()
 
-	st := &streamState{d: d, sink: sink, cov: cov, emitted: &emitted, evidencePath: pc.EvidencePath, builder: eventBuilder{db: d, evidencePath: pc.EvidencePath}}
+	st := &streamState{
+		d:            d,
+		sink:         sink,
+		cov:          cov,
+		emitted:      &emitted,
+		evidencePath: pc.EvidencePath,
+		timeBasis:    pc.TimeBasis,
+		builder:      eventBuilder{db: d, evidencePath: pc.EvidencePath},
+	}
 	st.note("the .mdf is a checkpoint: transactions still in MSDBLog.ldf after the last checkpoint are not in it, and this reader does not replay the log, so the file may be older than the log")
 	st.describePages()
 	// The boot page is one physical record of this file and the database
@@ -163,6 +177,7 @@ type streamState struct {
 	cov          *model.ParseCoverage
 	emitted      *int
 	evidencePath string
+	timeBasis    *parsers.TimeBasis
 	builder      eventBuilder
 	batch        parsers.ParseResult
 	batchBytes   int
@@ -207,6 +222,9 @@ func (s *streamState) readTable(ctx context.Context, td *tableData) (rows, ghost
 	if !td.layout.bitsReadable && len(td.layout.bitCols) > 0 {
 		s.note(fmt.Sprintf("dbo.%s: the bit block is %d bytes for %d bit columns, which the documented layout does not explain; bit columns in this table are reported as not read", td.name, td.layout.bitBytes, len(td.layout.bitCols)))
 	}
+	if td.name == "backupset" || td.name == "backupmediafamily" {
+		return s.readCappedBackupTable(ctx, td)
+	}
 	stats, err := s.d.scanTable(td, func(page int64, slot int, r row) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -226,25 +244,220 @@ func (s *streamState) readTable(ctx context.Context, td *tableData) (rows, ghost
 		}
 		return s.emit(ev, renderRaw(ev.Extra))
 	})
+	s.recordTableStats(td.name, stats)
+	if err != nil {
+		return stats.rows, stats.ghosts, err
+	}
+	return stats.rows, stats.ghosts, nil
+}
+
+type backupEntry struct {
+	ev      model.Event
+	sortKey string
+	seq     int
+}
+
+// compactBackupEntries retains the maxBackupEventsPerTable most recent entries
+// by sortKey (breaking ties by seq).
+func compactBackupEntries(entries []backupEntry, limit int) []backupEntry {
+	if len(entries) <= limit {
+		return entries
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].sortKey != entries[j].sortKey {
+			return entries[i].sortKey < entries[j].sortKey
+		}
+		return entries[i].seq < entries[j].seq
+	})
+	out := make([]backupEntry, limit)
+	copy(out, entries[len(entries)-limit:])
+	return out
+}
+
+func backupSortKey(table string, ev model.Event) string {
+	if table == "backupset" {
+		ts := ev.Extra["backup_start_local"]
+		if ts == "" {
+			ts = ev.Extra["backup_finish_local"]
+		}
+		id, _ := strconv.ParseInt(ev.Extra["backup_set_id"], 10, 64)
+		return fmt.Sprintf("%s|%020d", ts, id)
+	}
+	id, _ := strconv.ParseInt(ev.Extra["media_set_id"], 10, 64)
+	seq, _ := strconv.ParseInt(ev.Extra["family_sequence_number"], 10, 64)
+	return fmt.Sprintf("%020d|%010d", id, seq)
+}
+
+// readCappedBackupTable reads backupset or backupmediafamily while bounding
+// emitted individual events to maxBackupEventsPerTable (retaining the most
+// recent rows) and emitting 1 summary event whenever routine rows are collapsed.
+func (s *streamState) readCappedBackupTable(ctx context.Context, td *tableData) (rows, ghosts int, err error) {
+	kept := make([]backupEntry, 0, maxBackupEventsPerTable)
+	totalMapped := 0
+	var earliestLocal, latestLocal string
+	databases := map[string]struct{}{}
+	const maxSummaryDBs = 20
+
+	stats, scanErr := s.d.scanTable(td, func(page int64, slot int, r row) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ev, ok, berr := s.builder.build(td.name, r)
+		if berr != nil {
+			s.cov.RecordsFailed++
+			s.cov.Unmapped++
+			if len(s.cov.Notes) < maxNotes {
+				s.note(fmt.Sprintf("%s page %d slot %d: %v", td.name, page, slot, berr))
+			}
+			return nil
+		}
+		if !ok {
+			s.cov.Unmapped++
+			return nil
+		}
+		totalMapped++
+		if td.name == "backupset" {
+			ts := ev.Extra["backup_start_local"]
+			if ts == "" {
+				ts = ev.Extra["backup_finish_local"]
+			}
+			if ts != "" {
+				if earliestLocal == "" || ts < earliestLocal {
+					earliestLocal = ts
+				}
+				if latestLocal == "" || ts > latestLocal {
+					latestLocal = ts
+				}
+			}
+			if db := ev.Extra["database_name"]; db != "" && len(databases) < maxSummaryDBs {
+				databases[db] = struct{}{}
+			}
+		}
+		kept = append(kept, backupEntry{
+			ev:      ev,
+			sortKey: backupSortKey(td.name, ev),
+			seq:     totalMapped,
+		})
+		if len(kept) >= 2*maxBackupEventsPerTable {
+			kept = compactBackupEntries(kept, maxBackupEventsPerTable)
+		}
+		return nil
+	})
+	s.recordTableStats(td.name, stats)
+	if scanErr != nil {
+		return stats.rows, stats.ghosts, scanErr
+	}
+
+	if totalMapped <= maxBackupEventsPerTable {
+		for _, item := range kept {
+			if err := s.emit(item.ev, renderRaw(item.ev.Extra)); err != nil {
+				return stats.rows, stats.ghosts, err
+			}
+		}
+		return stats.rows, stats.ghosts, nil
+	}
+
+	kept = compactBackupEntries(kept, maxBackupEventsPerTable)
+	sort.Slice(kept, func(i, j int) bool { return kept[i].seq < kept[j].seq })
+	for _, item := range kept {
+		if err := s.emit(item.ev, renderRaw(item.ev.Extra)); err != nil {
+			return stats.rows, stats.ghosts, err
+		}
+	}
+	suppressed := totalMapped - len(kept)
+	// Account for collapsed routine rows as unmapped (except the 1 row
+	// represented by the summary event below, which increments Mapped).
+	if suppressed > 1 {
+		s.cov.Unmapped += suppressed - 1
+	}
+
+	extra := map[string]string{
+		"msdb_database":         s.d.bootInfo.name,
+		"msdb_database_version": strconv.Itoa(int(s.d.bootInfo.version)),
+		"msdb_object":           "dbo." + td.name,
+		"summary":               "true",
+		"total_rows":            strconv.Itoa(totalMapped),
+		"emitted_rows":          strconv.Itoa(len(kept)),
+		"suppressed_rows":       strconv.Itoa(suppressed),
+	}
+	if earliestLocal != "" {
+		extra["earliest_backup_local"] = earliestLocal
+		extra["latest_backup_local"] = latestLocal
+		extra["timestamp_local"] = latestLocal
+		extra["timestamp_basis"] = localBasis
+	}
+	if len(databases) > 0 {
+		names := make([]string, 0, len(databases))
+		for n := range databases {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		extra["databases"] = strings.Join(names, ",")
+	}
+	if earliestLocal != "" {
+		extra["message"] = fmt.Sprintf("Routine backup history capped: %d total dbo.%s rows (%d most recent emitted, %d collapsed; range %s to %s)",
+			totalMapped, td.name, len(kept), suppressed, earliestLocal, latestLocal)
+	} else {
+		extra["message"] = fmt.Sprintf("Routine backup history capped: %d total dbo.%s rows (%d most recent emitted, %d collapsed)",
+			totalMapped, td.name, len(kept), suppressed)
+	}
+	summaryEv := model.Event{
+		FilePath:        s.evidencePath,
+		EventType:       eventNameForTable(td.name),
+		ArtifactType:    model.ArtifactMSDB,
+		Parser:          parserName,
+		SourceReference: fmt.Sprintf("msdb:%s:summary", td.name),
+		Confidence:      0.95,
+		Extra:           extra,
+	}
+	if err := s.emitSummary(summaryEv, renderRaw(summaryEv.Extra)); err != nil {
+		return stats.rows, stats.ghosts, err
+	}
+	s.note(fmt.Sprintf("dbo.%s: %d rows read; emitted %d most recent individual events plus 1 summary event (%d routine rows collapsed)",
+		td.name, totalMapped, len(kept), suppressed))
+	return stats.rows, stats.ghosts, nil
+}
+
+func (s *streamState) recordTableStats(name string, stats tableStats) {
 	s.cov.RecordsRead += stats.rows
 	s.cov.ChunksRead += stats.pages
 	s.cov.ChunksFailed += stats.pagesFailed
 	s.cov.RecordsFailed += stats.failed
 	if stats.ghosts > 0 {
-		s.note(fmt.Sprintf("dbo.%s: %d ghost (deleted, not yet purged) records were counted and not emitted", td.name, stats.ghosts))
+		s.note(fmt.Sprintf("dbo.%s: %d ghost (deleted, not yet purged) records were counted and not emitted", name, stats.ghosts))
 	}
 	if stats.failed > 0 || stats.pagesFailed > 0 {
-		s.note(fmt.Sprintf("dbo.%s: %d records and %d pages could not be decoded; they are counted as failures, not as empty rows", td.name, stats.failed, stats.pagesFailed))
+		s.note(fmt.Sprintf("dbo.%s: %d records and %d pages could not be decoded; they are counted as failures, not as empty rows", name, stats.failed, stats.pagesFailed))
 	}
-	return stats.rows, stats.ghosts, nil
 }
 
 // emit appends one event/raw pair, flushing at the batch bounds.
 func (s *streamState) emit(ev model.Event, raw string) error {
+	applyTimeBasis(&ev, s.timeBasis)
 	s.batch.Events = append(s.batch.Events, ev)
 	s.batch.Raw = append(s.batch.Raw, model.RawEvidence{SourceReference: ev.SourceReference, Raw: raw})
 	s.cov.Mapped++
-	s.cov.Undated++
+	if ev.Timestamp.IsZero() {
+		s.cov.Undated++
+	}
+	*s.emitted++
+	s.batchBytes += len(raw) + len(ev.CommandLine)
+	if len(s.batch.Events) >= batchEvents || s.batchBytes >= batchBytes {
+		return s.flush()
+	}
+	return nil
+}
+
+// emitSummary appends a summary event representing the collapsed routine rows
+// so Mapped and EmittedEvents match the exact number of emitted stream records.
+func (s *streamState) emitSummary(ev model.Event, raw string) error {
+	applyTimeBasis(&ev, s.timeBasis)
+	s.batch.Events = append(s.batch.Events, ev)
+	s.batch.Raw = append(s.batch.Raw, model.RawEvidence{SourceReference: ev.SourceReference, Raw: raw})
+	s.cov.Mapped++
+	if ev.Timestamp.IsZero() {
+		s.cov.Undated++
+	}
 	*s.emitted++
 	s.batchBytes += len(raw) + len(ev.CommandLine)
 	if len(s.batch.Events) >= batchEvents || s.batchBytes >= batchBytes {

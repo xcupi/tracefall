@@ -4,6 +4,7 @@ package wmirepository
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"tracefall/internal/wmirepo"
 )
 
+var errMissingCompanions = fmt.Errorf("%w: missing companion WMI repository files (INDEX.BTR / MAPPING*.MAP required alongside OBJECTS.DATA)", wmirepo.ErrMissingBundle)
+
 type Parser struct{}
 
 func New() *Parser                  { return &Parser{} }
@@ -23,25 +26,25 @@ func (Parser) Detect(p string) bool {
 	return strings.EqualFold(path.Base(strings.ReplaceAll(p, `\`, "/")), "OBJECTS.DATA")
 }
 func (Parser) Parse(string) (parsers.ParseResult, error) {
-	return parsers.ParseResult{}, wmirepo.ErrMissingBundle
+	return parsers.ParseResult{}, errMissingCompanions
 }
 func (Parser) ParseWithContext(abs string, ctx parsers.ParseContext) (parsers.ParseResult, error) {
 	result := parsers.ParseResult{}
 	if !filepath.IsAbs(ctx.EvidenceRoot) || len(ctx.BundleFiles) < 3 || len(ctx.BundleFiles) > 5 {
-		return result, wmirepo.ErrMissingBundle
+		return result, errMissingCompanions
 	}
 	files := map[string]wmirepo.File{}
 	members := map[string]parsers.BundleFile{}
 	paths := map[string]bool{}
 	for _, member := range ctx.BundleFiles {
 		if !wmirepo.BundleRole(member.Role) || member.SourceFileID == "" || paths[member.Path] {
-			return result, wmirepo.ErrMissingBundle
+			return result, errMissingCompanions
 		}
 		if _, ok := members[member.Role]; ok {
-			return result, wmirepo.ErrMissingBundle
+			return result, errMissingCompanions
 		}
 		if member.Role == "OBJECTS.DATA" && (member.Path != ctx.EvidencePath || filepath.Clean(abs) != filepath.Join(ctx.EvidenceRoot, filepath.FromSlash(member.Path))) {
-			return result, wmirepo.ErrMissingBundle
+			return result, errMissingCompanions
 		}
 		f, err := openMember(ctx.EvidenceRoot, member.Path)
 		if err != nil {
@@ -50,7 +53,7 @@ func (Parser) ParseWithContext(abs string, ctx parsers.ParseContext) (parsers.Pa
 		defer f.Close()
 		stat, err := f.Stat()
 		if err != nil {
-			return result, wmirepo.ErrMissingBundle
+			return result, errMissingCompanions
 		}
 		files[member.Role] = wmirepo.File{Reader: f, Size: stat.Size()}
 		members[member.Role] = member
@@ -58,6 +61,9 @@ func (Parser) ParseWithContext(abs string, ctx parsers.ParseContext) (parsers.Pa
 	}
 	decoded, err := wmirepo.ReadBundle(files)
 	if err != nil {
+		if errors.Is(err, wmirepo.ErrMissingBundle) {
+			return result, fmt.Errorf("%w: missing companion WMI repository files (INDEX.BTR / MAPPING*.MAP required alongside OBJECTS.DATA)", err)
+		}
 		return result, err
 	}
 	h := sha256.New()

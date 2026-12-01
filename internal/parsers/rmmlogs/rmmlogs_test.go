@@ -19,6 +19,8 @@ func TestDetectAndConfirm(t *testing.T) {
 		`Program Files (x86)\TeamViewer\Connections_incoming.txt`,
 		`Program Files (x86)\TeamViewer\TeamViewer15_Logfile.log`,
 		`ProgramData\ScreenConnect Client (abc)\ScreenConnect.log`,
+		`ProgramData\NinjaRMMAgent\logs\NinjaRMMAgent.log`,
+		`C/programdata/ninjarmmagent/logs/ncstreamer.log`,
 	}
 	for _, gp := range goodPaths {
 		if !p.Detect(gp) {
@@ -132,5 +134,47 @@ func TestParseTeamViewerIncomingAndScreenConnect(t *testing.T) {
 	}
 	if resSC.Events[0].NetworkSource != "203.0.113.77" || resSC.Events[1].Extra["rmm_elevated"] != "true" {
 		t.Fatalf("unexpected ScreenConnect events: %+v", resSC.Events)
+	}
+}
+
+func TestParseNinjaOneRMMLog(t *testing.T) {
+	content := "" +
+		"2026-04-15T12:00:01Z [INFO] NinjaRMMAgent Executing custom PowerShell script job #42 on SRV-DB-01\n" +
+		"2026-04-15T12:01:02Z [INFO] Remote shell session opened by operator from 198.51.100.10\n" +
+		"2026-04-15T12:02:03Z [INFO] Action dispatched: run remediation task\n" +
+		"2026-04-15T12:03:04Z [INFO] NCStreamer connection established to 203.0.113.55\n" +
+		"2026-04-15T12:04:05Z [DEBUG] Periodic telemetry heartbeat ok\n"
+
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "NinjaRMMAgent.log")
+	if err := os.WriteFile(fp, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := New()
+	if !p.ConfirmContent([]byte(content)) {
+		t.Fatal("expected ConfirmContent true for NinjaOne log")
+	}
+
+	res, err := p.ParseWithContext(fp, parsers.ParseContext{
+		EvidencePath: "ProgramData/NinjaRMMAgent/logs/NinjaRMMAgent.log",
+	})
+	if err != nil {
+		t.Fatalf("ParseWithContext error: %v", err)
+	}
+	if len(res.Events) != 4 {
+		t.Fatalf("expected 4 high-signal NinjaOne events, got %d", len(res.Events))
+	}
+	if res.Events[0].Extra["rmm_tool"] != "ninjaone" || res.Events[0].Extra["rmm_action"] != "script_execution" || res.Events[0].Extra["rmm_elevated"] != "true" {
+		t.Errorf("unexpected ev0: %+v", res.Events[0])
+	}
+	if res.Events[1].Extra["rmm_action"] != "remote_shell" || res.Events[1].NetworkSource != "198.51.100.10" {
+		t.Errorf("unexpected ev1: %+v", res.Events[1])
+	}
+	if res.Events[2].Extra["rmm_action"] != "remote_action" {
+		t.Errorf("unexpected ev2: %+v", res.Events[2])
+	}
+	if res.Events[3].Extra["rmm_action"] != "session_connection" || res.Events[3].NetworkSource != "203.0.113.55" {
+		t.Errorf("unexpected ev3: %+v", res.Events[3])
 	}
 }

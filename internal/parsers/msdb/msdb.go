@@ -42,16 +42,20 @@ func (Parser) Detect(relPath string) bool { return detectMSDBPath(relPath) }
 func (Parser) ConfirmContent(header []byte) bool { return confirmMSDBHeader(header) }
 
 func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
-	return p.parseContext(context.Background(), absPath)
+	return p.ParseWithContext(absPath, parsers.ParseContext{})
+}
+
+func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parsers.ParseResult, error) {
+	return p.parseContext(context.Background(), absPath, pc)
 }
 
 func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.ParseContext, sink parsers.RecordSink) (*model.ParseCoverage, error) {
 	return p.stream(ctx, absPath, pc, sink)
 }
 
-func (p Parser) parseContext(ctx context.Context, absPath string) (parsers.ParseResult, error) {
+func (p Parser) parseContext(ctx context.Context, absPath string, pc parsers.ParseContext) (parsers.ParseResult, error) {
 	var out parsers.ParseResult
-	cov, err := p.stream(ctx, absPath, parsers.ParseContext{}, func(batch parsers.ParseResult) error {
+	cov, err := p.stream(ctx, absPath, pc, func(batch parsers.ParseResult) error {
 		out.Events = append(out.Events, batch.Events...)
 		out.Raw = append(out.Raw, batch.Raw...)
 		return nil
@@ -67,4 +71,5 @@ func errUnsupported(format string, args ...any) error {
 
 var _ parsers.ArtifactParser = Parser{}
 var _ parsers.ContentConfirmer = Parser{}
+var _ parsers.ContextualParser = Parser{}
 var _ parsers.StreamingParser = Parser{}

@@ -46,6 +46,7 @@ import (
 	evtxnative "tracefall/internal/parsers/evtx"
 	"tracefall/internal/parsers/evtxcsv"
 	"tracefall/internal/parsers/eximlog"
+	"tracefall/internal/parsers/falconnest"
 	filezillaparser "tracefall/internal/parsers/filezilla"
 	"tracefall/internal/parsers/grafanadb"
 	"tracefall/internal/parsers/grafanalogfile"
@@ -85,6 +86,7 @@ import (
 	"tracefall/internal/parsers/rmmlogs"
 	"tracefall/internal/parsers/scheduledtasks"
 	"tracefall/internal/parsers/setupapi"
+	"tracefall/internal/parsers/softether"
 	"tracefall/internal/parsers/sqltrace"
 	"tracefall/internal/parsers/squidlog"
 	"tracefall/internal/parsers/srum"
@@ -193,6 +195,10 @@ func Registry() []parsers.ArtifactParser {
 		defendermplog.New(),
 		// Evidence-relative DetectionHistory hint plus checked LTV header.
 		defenderhistory.New(),
+		// CrowdStrike Falcon Complete / Falcon Nest quarantine archives & manifests.
+		falconnest.New(),
+		// SoftEther VPN cascade relay configurations (content-confirmed).
+		softether.New(),
 		// One named OBJECTS.DATA entry point; companions are explicitly admitted
 		// from the catalog at import, never parsed as independent repositories.
 		wmirepository.New(),

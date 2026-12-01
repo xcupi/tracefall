@@ -970,6 +970,8 @@ const ARTIFACT_TYPE_LABELS = {
   squid_proxy_log: "Squid Web Proxy Log (access.log)",
   netflow_ipfix: "NetFlow / IPFIX / nfdump Flow Telemetry",
   perimeter_firewall_log: "Perimeter Firewall Logs (ASA / PAN-OS / FortiGate / pfSense)",
+  edr_falcon_nest: "EDR Quarantine Container (FalconComplete / Falcon Nest)",
+  softether_config: "SoftEther VPN Configuration (Cascade / C2 Bridge)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1307,6 +1309,15 @@ const EVENT_CATEGORIES = {
   network_alert: "network",
   network_file_transfer: "network",
   network_kerberos: "authentication",
+  antimalware_lowfi_cmdline: "execution",
+  antimalware_lua_file_touch: "filesystem",
+  antimalware_unsuccessful_scan: "filesystem",
+  antimalware_perf_file_access: "filesystem",
+  softether_cascade_config: "network",
+  edr_quarantine_encrypted: "other",
+  edr_quarantine_manifest: "filesystem",
+  edr_quarantine_binary: "execution",
+  edr_quarantine_script_ioc: "execution",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",

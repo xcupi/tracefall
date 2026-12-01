@@ -1,6 +1,7 @@
 package winevent
 
 import (
+	"encoding/base64"
 	"regexp"
 	"strings"
 
@@ -26,6 +27,10 @@ import (
 // and are never promoted to the event's user. The provider/channel constants
 // live in ps_error_events.go.
 func normalizePowerShellOperationalEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	if in.EventID == 4104 && strings.Contains(strings.ToLower(in.Channel), "powershell") {
+		annotateFalconNestQuarantineKey(ev, firstNonEmpty(in.Data["ScriptBlockText"], in.Description))
+		return false, false
+	}
 	switch in.EventID {
 	case 40961, 40962, 53504, 8193, 8194, 8195, 8197:
 	default:
@@ -108,6 +113,27 @@ var psExtraRedactions = []struct {
 	{regexp.MustCompile(`(?i)(^|[\s"'])(-(?:token|access[_-]?token|api[_-]?key|key|secret|client[_-]?secret)\s+)("(?:[^"]|"")*"|'[^']*'|[^\s;,"']+)`), `${1}${2}[REDACTED]`},
 	{regexp.MustCompile(`(?i)(\b(?:token|access[_-]?token|api[_-]?key|client[_-]?secret)\s*[:=]\s*)("(?:[^"]|"")*"|'[^']*'|[^\s;,"']+)`), `${1}[REDACTED]`},
 	{regexp.MustCompile(`(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]+`), `${1}[REDACTED]`},
+}
+
+var reFalconNestPasswordAssign = regexp.MustCompile(`(?i)\$password\s*=\s*["']([A-Za-z0-9+/]{16,}={0,2})["']`)
+
+func annotateFalconNestQuarantineKey(ev *model.Event, raw string) {
+	if raw == "" || !strings.Contains(strings.ToUpper(raw), "### FALCON NEST ###") {
+		return
+	}
+	m := reFalconNestPasswordAssign.FindStringSubmatch(raw)
+	if m == nil {
+		return
+	}
+	decoded, err := base64.StdEncoding.DecodeString(m[1])
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(m[1])
+	}
+	if err != nil || len(decoded) < 16 {
+		return
+	}
+	ev.Extra["edr_quarantine_key_present"] = "true"
+	ev.Extra["edr_quarantine_format"] = "falcon_nest_aes256_cbc"
 }
 
 func psRedactText(s string) string {

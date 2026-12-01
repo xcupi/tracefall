@@ -77,7 +77,7 @@ func All() []Rule {
 		suspiciousHTTPPayloadCapture{},
 		browserDownloadOffensiveTool{},
 		edrContainmentActivity{}, // responder activity; see rules_edr_containment.go
-	}, append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), windowsExfilCredRules()...), sqlRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...), linuxMemoryRules()...), winPCARules()...), phpErrorRules()...), windowsWave1Rules()...), windowsWave2Rules()...), windowsWave3Rules()...), windowsWave4Rules()...), windowsWave5Rules()...), networkWave1Rules()...), networkWave2Rules()...), networkWave3Rules()...), networkWave4Rules()...), networkWave5Rules()...)...)
+	}, append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), windowsExfilCredRules()...), sqlRules()...), enterpriseSQLEDRRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...), linuxMemoryRules()...), winPCARules()...), phpErrorRules()...), windowsWave1Rules()...), windowsWave2Rules()...), windowsWave3Rules()...), windowsWave4Rules()...), windowsWave5Rules()...), networkWave1Rules()...), networkWave2Rules()...), networkWave3Rules()...), networkWave4Rules()...), networkWave5Rules()...)...)
 }
 
 // ---------- Rule 1: Office application spawning PowerShell ----------
@@ -148,25 +148,89 @@ func (r powershellEncodedCommand) Inputs() model.EventFilter {
 }
 
 func (r powershellEncodedCommand) Evaluate(events []model.Event) []model.Finding {
-	var findings []model.Finding
+	type psGroupKey struct {
+		caseID, host, eventType, cmdSig, indSig string
+	}
+	type psGroup struct {
+		events     []model.Event
+		indicators []string
+	}
+	groups := map[psGroupKey]*psGroup{}
+
+	addEvent := func(e model.Event, indicators []string) {
+		h := strings.ToLower(strings.TrimSpace(e.Host))
+		if h == "" {
+			h = "\x00" + e.CollectionID
+		}
+		k := psGroupKey{
+			caseID:    e.CaseID,
+			host:      h,
+			eventType: e.EventType,
+			cmdSig:    strings.ToLower(strings.TrimSpace(e.CommandLine)),
+			indSig:    strings.Join(indicators, "\x00"),
+		}
+		g := groups[k]
+		if g == nil {
+			g = &psGroup{indicators: indicators}
+			groups[k] = g
+		}
+		g.events = append(g.events, e)
+	}
 
 	for _, e := range byType(events, model.EventProcessCreate) {
 		if !procclass.IsPowerShell(e.ProcessName) {
 			continue
 		}
-		indicators := conservativePowerShellIndicators(e.CommandLine, e.EventType == model.EventPowerShellScript)
+		indicators := conservativePowerShellIndicators(e.CommandLine, false)
 		if len(indicators) == 0 {
 			continue
 		}
-		findings = append(findings, r.finding(e, e.CommandLine, indicators))
+		addEvent(e, indicators)
 	}
 
 	for _, e := range byType(events, model.EventPowerShellScript) {
-		indicators := conservativePowerShellIndicators(e.CommandLine, e.EventType == model.EventPowerShellScript)
+		indicators := conservativePowerShellIndicators(e.CommandLine, true)
 		if len(indicators) == 0 {
 			continue
 		}
-		findings = append(findings, r.finding(e, e.CommandLine, indicators))
+		addEvent(e, indicators)
+	}
+
+	keys := make([]psGroupKey, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.caseID != b.caseID {
+			return a.caseID < b.caseID
+		}
+		if a.host != b.host {
+			return a.host < b.host
+		}
+		if a.eventType != b.eventType {
+			return a.eventType < b.eventType
+		}
+		if a.cmdSig != b.cmdSig {
+			return a.cmdSig < b.cmdSig
+		}
+		return a.indSig < b.indSig
+	})
+
+	findings := make([]model.Finding, 0, len(keys))
+	for _, k := range keys {
+		g := groups[k]
+		sort.SliceStable(g.events, func(i, j int) bool {
+			if !g.events[i].Timestamp.Equal(g.events[j].Timestamp) {
+				return g.events[i].Timestamp.Before(g.events[j].Timestamp)
+			}
+			return g.events[i].ID < g.events[j].ID
+		})
+		if len(g.events) == 1 {
+			findings = append(findings, r.finding(g.events[0], g.events[0].CommandLine, g.indicators))
+		} else {
+			findings = append(findings, r.aggregatedFinding(g.events, g.indicators))
+		}
 	}
 
 	return orderInvocationFindings(findings)
@@ -182,6 +246,18 @@ func (r powershellEncodedCommand) finding(e model.Event, cmd string, indicators 
 		[]string{"T1059.001", "T1027"}, []model.Event{e})
 }
 
+func (r powershellEncodedCommand) aggregatedFinding(evs []model.Event, indicators []string) model.Finding {
+	first, last := evs[0], evs[len(evs)-1]
+	title := fmt.Sprintf("PowerShell command/script review (%d observations)", len(evs))
+	desc := fmt.Sprintf(
+		"PowerShell activity on host %s (user %s) was observed %d time(s) (first seen %s, last seen %s) matching %d review indicator(s): %s. The record does not establish successful execution, malicious intent or authorization. Command/script: %s",
+		first.Host, orDash(first.User), len(evs), fmtTime(first.Timestamp), fmtTime(last.Timestamp),
+		len(indicators), strings.Join(indicators, ", "), truncate(cmdsem.Redact(first.CommandLine), 300))
+	severity, confidence := powerShellEvidenceLevel(indicators)
+	return newFinding(first.CaseID, r.ID(), title, severity, confidence, desc,
+		[]string{"T1059.001", "T1027"}, capEvents(evs))
+}
+
 // ---------- Rule 3: New Registry Run Key persistence ----------
 
 type newRegistryRunKey struct{}
@@ -195,16 +271,84 @@ func (r newRegistryRunKey) Inputs() model.EventFilter {
 	return model.EventFilter{Types: []string{model.EventRegistryRunKey}}
 }
 
+func runKeyValueName(e model.Event) string {
+	if v := firstNonEmptyStr(e.Extra["value_name"], e.Extra["registry_value_name"]); v != "" {
+		return v
+	}
+	p := strings.TrimRight(strings.TrimSpace(e.RegistryPath), `\/`)
+	if p == "" {
+		return ""
+	}
+	if idx := strings.LastIndexAny(p, `\/`); idx >= 0 {
+		last := strings.TrimSpace(p[idx+1:])
+		switch strings.ToLower(last) {
+		case "", "run", "runonce", "runonceex", "runservices", "runservicesonce":
+			return ""
+		default:
+			return last
+		}
+	}
+	return ""
+}
+
+// isBenignEnterpriseTrayRunKey allowlists stock Microsoft and enterprise tray
+// binaries (SecurityHealthSystray.exe, AzureArcSysTray.exe, BacsTray.exe) when
+// strictly located under standard OS/Program Files directories with benign args.
+func isBenignEnterpriseTrayRunKey(valueData string) bool {
+	s := strings.TrimSpace(valueData)
+	if s == "" || strings.ContainsAny(s, ";&|`<>^\r\n") || strings.Contains(s, "..") {
+		return false
+	}
+	prog, args := splitRunTarget(s)
+	if !isBenignSimpleSwitchArgs(args) {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(strings.Trim(strings.TrimSpace(prog), `"`), `\`, "/"))
+	if norm == "" || strings.Contains(norm, "..") || strongUserWritablePath(prog) {
+		return false
+	}
+	base := norm
+	if idx := strings.LastIndexByte(norm, '/'); idx >= 0 {
+		base = norm[idx+1:]
+	}
+	inSystem32 := func(p string) bool {
+		return strings.HasPrefix(p, "%windir%/system32/") ||
+			strings.HasPrefix(p, "%systemroot%/system32/") ||
+			(len(p) >= 3 && p[0] >= 'a' && p[0] <= 'z' && p[1] == ':' && strings.HasPrefix(p[2:], "/windows/system32/"))
+	}
+	inProgramFiles := func(p string) bool {
+		if strings.HasPrefix(p, "%programfiles%/") || strings.HasPrefix(p, "%programfiles(x86)%/") {
+			return true
+		}
+		if len(p) >= 3 && p[0] >= 'a' && p[0] <= 'z' && p[1] == ':' {
+			rest := p[2:]
+			return strings.HasPrefix(rest, "/program files/") || strings.HasPrefix(rest, "/program files (x86)/")
+		}
+		return false
+	}
+	switch base {
+	case "securityhealthsystray.exe":
+		return inSystem32(norm)
+	case "azurearcsystray.exe":
+		return inProgramFiles(norm)
+	case "bacstray.exe":
+		return inProgramFiles(norm) || inSystem32(norm)
+	default:
+		return false
+	}
+}
+
 func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
 	type key struct{ caseID, host, valueName, valueData string }
 	groups := map[key][]model.Event{}
 	for _, e := range byType(events, model.EventRegistryRunKey) {
-		valName := strings.TrimSpace(e.Extra["value_name"])
+		valName := runKeyValueName(e)
 		valData := strings.TrimSpace(firstNonEmptyStr(e.Extra["value_data"], e.FilePath))
 		if isBenignOneDriveCleanupRunKey(valData) ||
 			isBenignOneDriveAutoStartRunKey(valData) ||
 			isBenignTeamsAutoStartRunKey(valData) ||
-			isBenignEdgeUpdateAutoStartRunKey(valData) {
+			isBenignEdgeUpdateAutoStartRunKey(valData) ||
+			isBenignEnterpriseTrayRunKey(valData) {
 			continue
 		}
 		h := strings.ToLower(strings.TrimSpace(e.Host))
@@ -249,13 +393,14 @@ func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
 		})
 		first := evs[0]
 		last := evs[len(evs)-1]
+		valName := runKeyValueName(first)
 		target := firstNonEmptyStr(first.FilePath, first.Extra["value_data"])
 		suspicious, dataOnly := runKeyTargetSuspicious(target)
 		severity, confidence := model.SeverityLow, model.ConfidenceLow
 		if suspicious {
 			severity, confidence = model.SeverityHigh, model.ConfidenceMedium
 		}
-		title := fmt.Sprintf("Registry Run Key persistence: %s", orDash(first.Extra["value_name"]))
+		title := fmt.Sprintf("Registry Run Key persistence: %s", orDash(valName))
 		if len(evs) > 1 {
 			title += fmt.Sprintf(" (%d observations)", len(evs))
 		}
@@ -265,13 +410,13 @@ func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
 				"A Run key entry %q pointing to %q was observed under %s on host %s at %s. A single Run key "+
 					"is a weak indicator on its own -- this is reported as an observed persistence mechanism, "+
 					"not a malware verdict; see correlated findings for corroborating execution evidence.",
-				orDash(first.Extra["value_name"]), orDash(target), first.RegistryPath, first.Host, fmtTime(first.Timestamp))
+				orDash(valName), orDash(target), first.RegistryPath, first.Host, fmtTime(first.Timestamp))
 		} else {
 			desc = fmt.Sprintf(
 				"A Run key entry %q pointing to %q was observed %d time(s) under %s on host %s (first seen %s, last seen %s). "+
 					"A Run key is a weak indicator on its own -- this is reported as an observed persistence mechanism, "+
 					"not a malware verdict; see correlated findings for corroborating execution evidence.",
-				orDash(first.Extra["value_name"]), orDash(target), len(evs), first.RegistryPath, first.Host, fmtTime(first.Timestamp), fmtTime(last.Timestamp))
+				orDash(valName), orDash(target), len(evs), first.RegistryPath, first.Host, fmtTime(first.Timestamp), fmtTime(last.Timestamp))
 		}
 		if suspicious {
 			desc += " The target runs code from a user-writable/non-standard directory, which raises confidence."
@@ -998,7 +1143,7 @@ func (r suspiciousParentChildLineage) Evaluate(events []model.Event) []model.Fin
 			if e.ProcessName == "" || !corroborated(e) {
 				continue
 			}
-			if isVerifiedDefenderPlatformChild(e, false) || isVerifiedOneDriveFileCoAuth(e) {
+			if isVerifiedDefenderPlatformChild(e, true) || isVerifiedOneDriveFileCoAuth(e) {
 				continue
 			}
 			reason = "svchost.exe child with corroborating user-writable path or suspicious command indicators; lineage alone was not used"
@@ -1046,6 +1191,18 @@ func (r servicePersistence) Evaluate(events []model.Event) []model.Finding {
 		if isBenignDefenderMpKslDriverService(e.Extra["service_name"], e.FilePath) ||
 			isVerifiedDefenderPlatformServiceInstall(e.FilePath) ||
 			isBenignStockHypervisorOrOSService(e.Extra["service_name"], e.FilePath) {
+			continue
+		}
+		if isForensicAcquisitionDriver(e.Extra["service_name"], e.FilePath, e.ProcessName) {
+			title := fmt.Sprintf("Forensic acquisition driver/service observed: %s", orDash(e.Extra["service_name"]))
+			desc := fmt.Sprintf(
+				"Service %q was installed on host %s at %s with image path %q (start type %s). "+
+					"This matches a known DFIR forensic acquisition driver/tool (e.g., Magnet RAM Capture, WinPmem, DumpIt, or FTK) "+
+					"and is downgraded to low severity as likely incident-response acquisition activity rather than malicious persistence; "+
+					"confirm that the timestamp aligns with authorized evidence collection.",
+				orDash(e.Extra["service_name"]), e.Host, fmtTime(e.Timestamp), orDash(cmdsem.Redact(e.FilePath)), orDash(e.Extra["start_type"]))
+			findings = append(findings, newFinding(e.CaseID, r.ID(), title, model.SeverityLow, model.ConfidenceLow, desc,
+				[]string{"T1543.003"}, []model.Event{e}))
 			continue
 		}
 		winRootSusp := isSuspiciousWindowsRootServiceExe(e.FilePath)
@@ -1210,7 +1367,7 @@ func (r registryPersistenceExtended) Evaluate(events []model.Event) []model.Find
 		}
 		// Routine Windows per-user session service clones (<BaseSvc>_<4-to-8-hex>)
 		// pointing strictly at stock svchost.exe -k <group> with no shell chaining.
-		if isRoutinePerUserSessionService(e) {
+		if isRoutinePerUserSessionService(e) || isStockDefenderServiceImagePath(e) {
 			continue
 		}
 		mechanism, techniques := persistenceMechanism(e)
@@ -2343,4 +2500,37 @@ func extractServiceNameFromRegistry(e model.Event) string {
 		return rest[:slash]
 	}
 	return rest
+}
+
+// isStockDefenderServiceImagePath allowlists stock Microsoft Defender service
+// ImagePaths (WinDefend and MDCoreSvc) strictly pointing to verified Defender
+// Platform binaries under \ProgramData\Microsoft\Windows Defender\Platform\.
+func isStockDefenderServiceImagePath(e model.Event) bool {
+	if !strings.EqualFold(e.Extra["registry_persistence_type"], "service_image_path") {
+		return false
+	}
+	svc := strings.ToLower(strings.TrimSpace(extractServiceNameFromRegistry(e)))
+	if svc != "windefend" && svc != "mdcoresvc" {
+		return false
+	}
+	valData := strings.TrimSpace(firstNonEmptyStr(e.FilePath, e.Extra["registry_value_data"], e.Extra["value_data"]))
+	return isVerifiedDefenderPlatformServiceInstall(valData)
+}
+
+var forensicAcquisitionDriverRe = regexp.MustCompile(`(?i)(?:magnetramcapture|winpmem|\bpmem(?:_?(?:x64|x86|64|32|drv|driver))?(?:\.sys|\.exe)?\b|\bdumpit(?:\.sys|\.exe)?\b|\bftk(?:imager|driver|_?imager|[\s_-]|\b))`)
+
+// isForensicAcquisitionDriver detects known DFIR memory/disk forensic
+// acquisition drivers and services (MagnetRAMCapture Driver, WinPmem, pmem,
+// DumpIt, FTK) while rejecting shell chaining or script-interpreter invocations.
+func isForensicAcquisitionDriver(serviceName, imagePath, processName string) bool {
+	if strings.ContainsAny(imagePath, ";&|`<>^\r\n") || strings.Contains(imagePath, "..") {
+		return false
+	}
+	if procclass.IsPowerShell(processName) || procclass.IsScriptHost(processName) {
+		return false
+	}
+	if len(indicatorsIn(imagePath)) > 0 {
+		return false
+	}
+	return forensicAcquisitionDriverRe.MatchString(serviceName) || forensicAcquisitionDriverRe.MatchString(imagePath)
 }

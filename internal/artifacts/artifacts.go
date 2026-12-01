@@ -711,6 +711,16 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Records perimeter allow/deny decisions, NAT translations, byte volumes, and NGFW threat/UTM alerts across enterprise network boundaries.",
 		note: "Supports Cisco ASA (%ASA-*), Palo Alto PAN-OS TRAFFIC/THREAT CSV, Fortinet FortiGate key=value logs, and pfSense filterlog.",
 	},
+	model.ArtifactEDRFalconNest: {
+		label: "EDR Quarantine Container (FalconComplete / Falcon Nest)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Preserves attacker scripts, payloads, manifests (fcnest.json), and VPN/C2 configs collected into EDR quarantine archives even after remediation deletes them from disk.",
+		note: "Read-only bounded in-memory decryption (AES-256-CBC) and zip inspection with secret redaction; never executes quarantined payloads or writes decrypted malware to disk.",
+	},
+	model.ArtifactSoftEtherConfig: {
+		label: "SoftEther VPN Configuration (Cascade / C2 Bridge)", family: FamilyNetwork, priority: PriorityHigh,
+		why:  "Records outbound Cascade bridge definitions, remote C2 hostnames/ports, virtual hubs, and server certificates used for persistent Layer-2/TLS covert tunneling.",
+		note: "Configuration snapshot of SoftEther VPN Server/Bridge/Client settings; confirms configured Cascade endpoints rather than active traffic volume.",
+	},
 	model.ArtifactBrowserHistory: {
 		label: "Browser history (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Establishes what a user navigated to and when -- strong supporting evidence for delivery and download activity.",

