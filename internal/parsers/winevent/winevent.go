@@ -267,6 +267,7 @@ func Normalize(ev *model.Event, in Input) bool {
 		setExtra(ev, "ticket_options", payload["TicketOptions"])
 		setExtra(ev, "service_name", payload["ServiceName"])
 		setExtra(ev, "target_domain", payload["TargetDomainName"])
+		setExtra(ev, "target_sid", payload["TargetSid"])
 		setExtra(ev, "source_port", payload["IpPort"])
 		return true
 
@@ -322,6 +323,21 @@ func Normalize(ev *model.Event, in Input) bool {
 		ev.Extra["context_info"] = truncateExtra(payload["ContextInfo"], 500)
 		ev.Extra["evidence_meaning"] = "PowerShell module logging recorded a command and its parameters as the module saw them."
 		ev.Extra["limitations"] = "Module logging is configuration-dependent and records the command as the module received it, not that it succeeded or who typed it. Secret-shaped values are masked best-effort; the text is data and is never executed by Tracefall."
+		return true
+
+	// Windows PowerShell Classic Event ID 800 (Pipeline Execution Details):
+	// records executed pipeline commands and host/user details in the classic
+	// "Windows PowerShell" channel.
+	case strings.Contains(channel, "powershell") && eventID == "800":
+		ev.EventType = model.EventPowerShellScript
+		ev.CommandLine = psRedactText(firstNonEmpty(payload["param3"], payload["param1"], payload["CommandLine"], in.Description))
+		ev.ProcessName = "powershell.exe"
+		ev.Extra["log_type"] = "pipeline_execution"
+		if detail := firstNonEmpty(payload["param2"], payload["HostApplication"]); detail != "" {
+			ev.Extra["context_info"] = truncateExtra(psRedactText(detail), 500)
+		}
+		ev.Extra["evidence_meaning"] = "Windows PowerShell recorded pipeline execution details (Event ID 800) with secret-shaped values masked best-effort."
+		ev.Extra["limitations"] = "Classic PowerShell logging depends on provider configuration and records pipeline text as logged; secret redaction is best-effort."
 		return true
 
 	// System 7045 (Service Control Manager): a new service was installed

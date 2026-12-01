@@ -47,13 +47,36 @@ func TestDetect_OnlyWtmp(t *testing.T) {
 	if !p.Detect("var/log/wtmp") || !p.Detect(`[root]\var\log\wtmp`) {
 		t.Error("wtmp not detected")
 	}
-	for _, no := range []string{"btmp", "wtmp.1", "lastlog", "wtmp.gz"} {
+	for _, no := range []string{
+		"btmp", "wtmp.1", "lastlog", "wtmp.gz",
+		"etc/logrotate.d/wtmp",
+		"/etc/logrotate.d/wtmp",
+		`[root]\etc\logrotate.d\wtmp`,
+		"uac-host/etc/logrotate.d/wtmp",
+	} {
 		if p.Detect(no) {
-			t.Errorf("Detect(%q) = true; only wtmp is in scope (btmp has different semantics)", no)
+			t.Errorf("Detect(%q) = true; must not claim non-wtmp or logrotate configs", no)
 		}
 	}
 	if p.DetectContent(make([]byte, 384)) {
 		t.Error("DetectContent claimed a file; utmp has no magic and must not be sniffed")
+	}
+
+	valid := mkRecord(7, 4321, "pts/1", "alice", "10.0.0.5", t0+60)
+	if !p.ConfirmContent(valid) {
+		t.Error("ConfirmContent(valid utmp record) = false, want true")
+	}
+	logrotateCfg := []byte("/var/log/wtmp {\n    missingok\n    monthly\n    create 0664 root utmp\n    minsize 1M\n    rotate 1\n}\n")
+	if p.ConfirmContent(logrotateCfg) {
+		t.Error("ConfirmContent(logrotate config) = true, want false")
+	}
+	// Even a >512-byte plain ASCII logrotate config must be rejected.
+	longCfg := append(logrotateCfg, []byte("# "+string(make([]byte, 0))+"weekly rotate 4 create 0660 root utmp\n")...)
+	for len(longCfg) < 512 {
+		longCfg = append(longCfg, []byte("# logrotate comment padding monthly rotate create \n")...)
+	}
+	if p.ConfirmContent(longCfg) {
+		t.Error("ConfirmContent(long ASCII logrotate config) = true, want false")
 	}
 }
 

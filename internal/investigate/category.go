@@ -48,13 +48,104 @@ var ruleFacets = map[string]facet{
 	"grafana-datasource-credential":    facetCredential,
 }
 
-// facetsFor unions the facets of every rule ID present in ruleIDs.
+// facetsFor unions the facets of every rule ID present in ruleIDs. Rules not
+// listed in the explicit legacy ruleFacets table are classified deterministically
+// by inferRuleFacet so Cloud, Apple, Linux Deep, Memory, and Network rules never
+// collapse indiscriminately into Suspicious Execution.
 func facetsFor(ruleIDs []string) facet {
 	var f facet
 	for _, id := range ruleIDs {
-		f |= ruleFacets[id]
+		if explicit, ok := ruleFacets[id]; ok {
+			f |= explicit
+			continue
+		}
+		f |= inferRuleFacet(id)
 	}
 	return f
+}
+
+func inferRuleFacet(ruleID string) facet {
+	low := strings.ToLower(strings.TrimSpace(ruleID))
+	if low == "" {
+		return 0
+	}
+	var f facet
+
+	// Service-based persistence (systemd, launchd, Windows services, kext/sysext, daemonsets)
+	if containsAny(low, "service-", "-service", "systemd", "launchd", "kext", "sysext", "daemonset") {
+		f |= facetService
+		if containsAny(low, "persist", "launchd", "systemd", "kext", "sysext", "install", "hijack") {
+			f |= facetPersistence
+		}
+	}
+
+	// Persistence (accounts, keys, IAM bindings, cron, registry, WMI, profiles, shell rc, dylib)
+	if containsAny(low,
+		"persist", "run-key", "runkey", "scheduled-task", "cron", "startup",
+		"uid0", "backdoor", "hidden-local-user", "hidden-user", "sudoers",
+		"udev", "ldpreload", "shell-profile", "authorized-key", "ssh-key", "sshkey",
+		"accesskey", "access-key", "service-account-key", "cluster-admin",
+		"privilege-escalation", "privileged-role", "delegation", "inbox-rule",
+		"dylib-hijack", "dll-hijack", "com-hijack", "ifeo", "winlogon", "wmi-event",
+		"bits-job", "shim", "gpo", "webshell", "udf-rce", "jailbreak", "profile",
+		"privileged-or-hostpath", "suid",
+	) {
+		f |= facetPersistence
+	}
+
+	// Credential & identity access (brute force, Kerberos, NTDS, LSASS, Keychain, secrets, OAuth, TCC, root/impersonation)
+	if containsAny(low,
+		"cred", "credential", "password", "brute", "spray", "mfa-fatigue",
+		"logon", "login", "auth-abuse", "kerberoast", "asrep", "dcsync", "ntds",
+		"lsass", "sam-", "keychain", "secret", "keyvault", "oauth", "token-abuse",
+		"shadow", "root-account", "impersonation", "anonymous", "tcc-",
+		"guardduty", "ntlm", "pass-the-hash", "golden-ticket", "silver-ticket",
+	) {
+		f |= facetCredential
+	}
+
+	// Network, exfiltration, C2, delivery, firewall, remote access
+	if containsAny(low,
+		"network", "c2", "beacon", "dns-tunnel", "tunnel", "proxy", "port-scan",
+		"http-payload", "web-attack", "exfil", "mass-share", "mass-access",
+		"quarantine", "download", "ssh-vnc", "remote-access", "rdp", "smb",
+		"lateral", "firewall", "alf-firewall", "cloudtrail-tampering",
+		"logging-tampering", "audit-sink", "log-tampering", "snapshot-or-gpu",
+		"encrypted-container", "encrypted-dmg", "softether", "rmm",
+	) {
+		f |= facetNetwork
+	}
+
+	// Script / interpreter execution
+	if containsAny(low,
+		"powershell", "ps-", "osascript", "bash", "zsh", "shell", "script",
+		"mshta", "wscript", "cscript", "amsi", "tty-suspicious",
+	) {
+		f |= facetScriptInterpreter | facetExecution
+	}
+
+	// Execution / injection / exploit / defense evasion
+	if containsAny(low,
+		"exec", "runcommand", "ssm-", "pod-exec", "inject", "hollow", "malfind",
+		"memfd", "elf-", "rootkit", "byovd", "ebpf", "defender", "lsa-protection",
+		"gatekeeper", "xprotect", "ips-exploit", "tamper", "timestomp", "evasion",
+	) {
+		f |= facetExecution
+	}
+
+	if f == 0 {
+		return facetExecution
+	}
+	return f
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f facet) has(x facet) bool { return f&x != 0 }

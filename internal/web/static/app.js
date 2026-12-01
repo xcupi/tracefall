@@ -2601,8 +2601,22 @@ function eventDetailValue(e) {
       : e.file_path,
   }[extra.artifact_class];
 
+  const cloudOrAppleDetail =
+    (extra.verb && extra.resource
+      ? `${extra.verb} ${extra.resource}${extra.object_name ? "/" + extra.object_name : ""}`
+      : "") ||
+    (extra.service && extra.client ? `${extra.service} -> ${extra.client}` : "") ||
+    extra.event_name ||
+    extra.operation ||
+    extra.method_name ||
+    extra.finding_type ||
+    extra.label ||
+    (extra.stream_name && extra.bundle_id ? `${extra.stream_name}: ${extra.bundle_id}` : "") ||
+    extra.data_url ||
+    extra.message;
+
   return e.command_line || shellItem || launched || p16 ||
-    e.registry_path || url || target || e.file_path || e.network_dest || "";
+    e.registry_path || url || target || cloudOrAppleDetail || e.file_path || e.network_dest || "";
 }
 
 // filezillaDetail renders a FileZilla entry as the connection it
@@ -7628,9 +7642,18 @@ async function renderAuditTab(content, caseId) {
     content.innerHTML = `<p class="empty">No audit events yet.</p>`;
     return;
   }
+  const actorNote = authState.enabled
+    ? `Authenticated operator identity (${esc(authState.username || "operator")}) is recorded in a tamper-evident SHA-256 hash chain.`
+    : `Loopback single-operator mode ("local-user"); enable -auth for multi-user authenticated audit attribution.`;
   content.innerHTML = `
-    <h2>Audit History (${events.length})</h2>
-    <p class="muted small">Actor is always "local-user" -- Tracefall has no authentication yet, so this is not an authoritative identity. See docs/analyst-workflow.md.</p>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <h2>Audit History (${events.length})</h2>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span id="audit-verify-status" class="muted small"></span>
+        <button type="button" class="secondary small" id="audit-verify-btn">Verify Audit Chain</button>
+      </div>
+    </div>
+    <p class="muted small">${actorNote}</p>
     <div class="table-wrap"><table class="data-table audit-table">
       <thead><tr><th>Time (${esc(tzLabel())})</th><th>Action</th><th>Actor</th><th>Target</th><th>Summary</th></tr></thead>
       <tbody>
@@ -7648,6 +7671,26 @@ async function renderAuditTab(content, caseId) {
       </tbody>
     </table></div>
   `;
+  const verifyBtn = document.getElementById("audit-verify-btn");
+  const verifyStatus = document.getElementById("audit-verify-status");
+  if (verifyBtn && verifyStatus) {
+    verifyBtn.addEventListener("click", async () => {
+      verifyBtn.disabled = true;
+      verifyStatus.textContent = "Verifying SHA-256 chain...";
+      try {
+        const res = await api(`/cases/${caseId}/audit/verify`);
+        if (res && res.valid) {
+          verifyStatus.textContent = `Chain verified (${res.checked || events.length} entries intact)`;
+        } else {
+          verifyStatus.textContent = `Chain verification failed: ${(res && res.error) || "integrity mismatch"}`;
+        }
+      } catch (err) {
+        verifyStatus.textContent = `Verification error: ${err.message || err}`;
+      } finally {
+        verifyBtn.disabled = false;
+      }
+    });
+  }
 }
 
 function wireEvidenceHeader(caseId) {
@@ -11096,7 +11139,7 @@ function renderFindingCards(caseId, findings, eventsById, eventCorrIdx, filters,
         <div class="finding-desc">${descHtml}</div>
         <div>${techChips(f.attack_techniques)}</div>
         <div class="muted small" style="margin-top:4px">${entityLine}</div>
-        <div class="muted small">${esc(fmtTime(f.first_seen))} &rarr; ${esc(fmtTime(f.last_seen))} &middot; ${f.supporting_event_ids.length} supporting event(s)</div>
+        <div class="muted small">${esc(fmtTime(f.first_seen) === NO_TIMESTAMP_LABEL && fmtTime(f.last_seen) === NO_TIMESTAMP_LABEL ? "Undated static snapshot" : `${fmtTime(f.first_seen)} → ${fmtTime(f.last_seen)}`)} &middot; ${f.supporting_event_ids.length} supporting event(s)</div>
         ${corrLine}
         <div class="finding-assessment-slot"></div>
         <div class="finding-detail" data-id="${esc(f.finding_id)}"></div>
@@ -11431,10 +11474,15 @@ async function renderInvestigationDetail(caseId, investigationId) {
 }
 
 // isChainCorrelationType matches internal/investigate's isChainCorrelation:
-// the three narrative-chain types render as a visual step flow
-// (renderActivityChain); everything else renders as a plain card.
+// narrative multi-step chain types render as a visual step flow
+// (renderActivityChain); everything else (including process_chain and context
+// links) renders as a plain card.
 function isChainCorrelationType(t) {
-  return t === "activity_chain" || t === "credential_chain" || t === "service_chain";
+  if (!t) return false;
+  if (t === "activity_chain" || t === "credential_chain" || t === "service_chain") {
+    return true;
+  }
+  return t.endsWith("_chain") && t !== "process_chain";
 }
 
 // ---------------- ATT&CK tab ----------------

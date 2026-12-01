@@ -1060,7 +1060,7 @@ func parseK8sExecOrPrivAnchor(e model.Event) (k8sExecAnchor, bool) {
 func isLinuxOrContainerTelemetryTarget(e model.Event) (allowUndated bool, ok bool) {
 	switch e.EventType {
 	case corrEventDockerContainer, model.EventContainerConfig, model.EventContainerHostConfig,
-		corrEventLinuxPersistenceEntry, corrEventMemoryLinuxEBPF, corrEventMemoryLinuxProcMap,
+		corrEventLinuxPersistenceEntry, model.EventLinuxCronEntry, corrEventMemoryLinuxEBPF, corrEventMemoryLinuxProcMap,
 		corrEventMemoryLinuxMalfind, corrEventLinuxELFTriage:
 		return true, true
 	case model.EventContainerLog, model.EventProcessCreate, corrEventLinuxAuditTTY:
@@ -1071,7 +1071,7 @@ func isLinuxOrContainerTelemetryTarget(e model.Event) (allowUndated bool, ok boo
 
 func looksLikeK8sClusterLabel(host string) bool {
 	low := strings.ToLower(strings.TrimSpace(host))
-	return strings.Contains(low, "cluster") || strings.Contains(low, "eks") ||
+	return strings.HasPrefix(low, "k8s:") || strings.Contains(low, "cluster") || strings.Contains(low, "eks") ||
 		strings.Contains(low, "aks") || strings.Contains(low, "gke")
 }
 
@@ -1181,6 +1181,7 @@ func buildK8sExecToLinuxImplantChains(caseID string, events []model.Event, reg *
 					te.ProcessName,
 					te.ProcessPath,
 					te.FilePath,
+					te.Extra["command"],
 					te.Extra["tty_input"],
 					te.Extra["binary_path"],
 					te.Extra["target"],
@@ -1215,7 +1216,7 @@ func buildK8sExecToLinuxImplantChains(caseID string, events []model.Event, reg *
 			if g == nil {
 				g = newCloudCorrGroup(gk)
 				g.title = fmt.Sprintf("Kubernetes %s to Linux/container implant chain (%s)", anc.action, truncateCorr(redactCloudCorrSnippet(scopeDisp, 64), 48))
-				teDetail := redactCloudCorrSnippet(firstNonEmptyStr(te.CommandLine, te.Extra["tty_input"], te.FilePath, te.Extra["binary_path"], te.Extra["prog_name"], te.ProcessName, te.Extra["container_name"]), cloudCorrSnippetMax)
+				teDetail := redactCloudCorrSnippet(firstNonEmptyStr(te.CommandLine, te.Extra["command"], te.Extra["tty_input"], te.FilePath, te.Extra["binary_path"], te.Extra["prog_name"], te.ProcessName, te.Extra["container_name"]), cloudCorrSnippetMax)
 				g.desc = fmt.Sprintf(
 					"Kubernetes-to-Linux correlation via %s (%s): (1) Kubernetes %s on %s/%s by %q at %s; "+
 						"(2) Linux/container telemetry %s (%s) on host %q at %s.",

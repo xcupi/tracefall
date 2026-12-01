@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"tracefall/internal/cmdsem"
 	"tracefall/internal/model"
@@ -277,6 +278,28 @@ func isStandardUdevHelperPrefix(cmd string) bool {
 	return strings.HasPrefix(firstTok, "/lib/udev/") || strings.HasPrefix(firstTok, "/usr/lib/udev/")
 }
 
+// isStockVendorUdevRule suppresses package-managed vendor hardware rules under
+// /usr/lib/udev/rules.d/ or /lib/udev/rules.d/ that only invoke a bare shell
+// wrapper (e.g. `/bin/sh -c 'echo 1 > /sys/...'`) with no network, downloader,
+// reverse-shell, scripting, base64, or temporary/user-writable path indicators.
+// Custom admin/attacker rules in /etc/udev/rules.d/ are never suppressed.
+func isStockVendorUdevRule(cfg, cmd string, hits []string) bool {
+	normCfg := strings.ToLower(normalizeLinuxWave2Path(cfg))
+	if !strings.HasPrefix(normCfg, "/usr/lib/udev/rules.d/") && !strings.HasPrefix(normCfg, "/lib/udev/rules.d/") {
+		return false
+	}
+	if len(hits) != 1 || hits[0] != "shell interpreter" {
+		return false
+	}
+	lowCmd := strings.ToLower(cmd)
+	for _, bad := range []string{"http://", "https://", "chmod", "chown", "eval", "exec ", "nohup", "crontab", "/etc/", "/root/", "ssh"} {
+		if strings.Contains(lowCmd, bad) {
+			return false
+		}
+	}
+	return true
+}
+
 func (r linuxUdevOrLDPreloadPersistence) Evaluate(events []model.Event) []model.Finding {
 	var out []model.Finding
 	for _, e := range byType(events, eventLinuxPersistenceEntry) {
@@ -323,6 +346,9 @@ func (r linuxUdevOrLDPreloadPersistence) Evaluate(events []model.Event) []model.
 			}
 			hits := matchSuspiciousPersistenceCommand(cmd)
 			if len(hits) == 0 {
+				continue
+			}
+			if isStockVendorUdevRule(cfg, cmd, hits) {
 				continue
 			}
 			// Standard OS udev helpers are only allowed when they do NOT invoke suspicious commands;
@@ -446,6 +472,30 @@ func isBenignSSHForcedCommand(sshCmd string) bool {
 	return false
 }
 
+func isStockBenignShellProfile(cfg, cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" || wave2SSHRCSuspiciousRe.MatchString(trimmed) || len(matchSuspiciousPersistenceCommand(trimmed)) > 0 {
+		return false
+	}
+	normCfg := strings.ToLower(normalizeLinuxWave2Path(cfg))
+	base := path.Base(normCfg)
+	lowCmd := strings.ToLower(trimmed)
+	// Stock GNOME VTE working-directory/title integration shipped in /etc/profile.d/vte*.sh.
+	if strings.HasPrefix(normCfg, "/etc/profile.d/") && strings.HasPrefix(base, "vte") && strings.HasSuffix(base, ".sh") {
+		if strings.Contains(lowCmd, "__vte_") || strings.Contains(lowCmd, "prompt_command") || strings.Contains(lowCmd, "vte_version") {
+			return true
+		}
+	}
+	// Stock Debian/Ubuntu/RHEL terminal window title or history sync snippets in .bashrc / bash.bashrc.
+	if base == ".bashrc" || base == "bash.bashrc" || base == "bashrc" {
+		if strings.Contains(lowCmd, `\033]0;`) || strings.Contains(lowCmd, `\e]0;`) || strings.Contains(lowCmd, `\x1b]0;`) ||
+			strings.Contains(lowCmd, "__vte_prompt_command") || strings.Contains(lowCmd, "history -a") {
+			return true
+		}
+	}
+	return false
+}
+
 func (r linuxShellProfilePersistence) Evaluate(events []model.Event) []model.Finding {
 	var out []model.Finding
 
@@ -458,11 +508,13 @@ func (r linuxShellProfilePersistence) Evaluate(events []model.Event) []model.Fin
 		if cmd == "" || strings.HasPrefix(cmd, "#") {
 			continue
 		}
+		cfg := strings.TrimSpace(firstNonEmptyStr(e.Extra["config_file"], e.FilePath))
 		if kind == "ssh_rc" && isBenignSSHRCLine(cmd) {
 			continue
 		}
-
-		cfg := strings.TrimSpace(firstNonEmptyStr(e.Extra["config_file"], e.FilePath))
+		if kind == "shell_profile" && isStockBenignShellProfile(cfg, cmd) {
+			continue
+		}
 		user := strings.TrimSpace(firstNonEmptyStr(e.Extra["user"], e.User))
 		label := "shell initialization profile"
 		if kind == "ssh_rc" {
@@ -642,7 +694,41 @@ func (r linuxLogTamperingOrDevNullSymlink) Evaluate(events []model.Event) []mode
 	}
 
 	fsGroups := map[fileGroupKey]*fileGroup{}
+	// Track rotated log siblings (e.g. /var/log/btmp.1, /var/log/wtmp.1.gz, /var/log/btmp-20260101)
+	// so fresh 0-byte log files created by logrotate are not misclassified as attacker log wiping.
+	type hostPathKey struct{ caseID, hostKey, basePath string }
+	rotatedSiblings := map[hostPathKey][]time.Time{}
 	var out []model.Finding
+
+	rotatedBasePath := func(normPath string) (string, bool) {
+		low := strings.ToLower(normPath)
+		if !strings.HasPrefix(low, "/var/log/") {
+			return "", false
+		}
+		for _, suf := range []string{".1", ".0", ".1.gz", ".0.gz", ".1.xz", ".1.bz2", ".old"} {
+			if strings.HasSuffix(low, suf) {
+				return normPath[:len(normPath)-len(suf)], true
+			}
+		}
+		// Date-stamped logrotate sibling: /var/log/btmp-20260101(.gz)
+		trim := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(low, ".gz"), ".xz"), ".bz2")
+		if idx := strings.LastIndexByte(trim, '-'); idx > len("/var/log/") {
+			suffix := trim[idx+1:]
+			if len(suffix) == 8 {
+				allDigits := true
+				for i := 0; i < len(suffix); i++ {
+					if suffix[i] < '0' || suffix[i] > '9' {
+						allDigits = false
+						break
+					}
+				}
+				if allDigits {
+					return normPath[:idx], true
+				}
+			}
+		}
+		return "", false
+	}
 
 	for _, e := range events {
 		switch e.EventType {
@@ -650,6 +736,10 @@ func (r linuxLogTamperingOrDevNullSymlink) Evaluate(events []model.Event) []mode
 			model.EventFilesystemChanged, model.EventFilesystemAccessed:
 			rawPath := strings.TrimSpace(firstNonEmptyStr(e.FilePath, e.Extra["file_path"]))
 			normPath := normalizeLinuxWave2Path(rawPath)
+			if base, ok := rotatedBasePath(normPath); ok && !e.Timestamp.IsZero() {
+				hk := hostPathKey{caseID: e.CaseID, hostKey: linuxWave2HostKey(e), basePath: strings.ToLower(base)}
+				rotatedSiblings[hk] = append(rotatedSiblings[hk], e.Timestamp)
+			}
 			flagsRaw := e.Extra["anti_forensic_flag"]
 			symTarget := strings.TrimSpace(e.Extra["symlink_target"])
 
@@ -757,6 +847,35 @@ func (r linuxLogTamperingOrDevNullSymlink) Evaluate(events []model.Event) []mode
 	for _, k := range keys {
 		g := fsGroups[k]
 		sortWave2EventsDeterministic(g.events)
+		// Suppress benign logrotate rotation: a zeroed-only /var/log/* file (not symlinked to /dev/null)
+		// that has a rotated sibling (e.g. btmp.1, wtmp.1) on the same host within ±60 seconds.
+		if len(g.reasons) == 1 && g.reasons["zeroed/truncated log file"] {
+			hk := hostPathKey{caseID: k.caseID, hostKey: k.hostKey, basePath: strings.ToLower(k.filePath)}
+			if sibTimes := rotatedSiblings[hk]; len(sibTimes) > 0 {
+				isRotated := false
+				for _, ev := range g.events {
+					if ev.Timestamp.IsZero() {
+						continue
+					}
+					for _, st := range sibTimes {
+						d := ev.Timestamp.Sub(st)
+						if d < 0 {
+							d = -d
+						}
+						if d <= 60*time.Second {
+							isRotated = true
+							break
+						}
+					}
+					if isRotated {
+						break
+					}
+				}
+				if isRotated {
+					continue
+				}
+			}
+		}
 		reasons := sortedKeys(g.reasons)
 		evTypes := sortedKeys(g.eventTypes)
 		first := g.events[0]
@@ -804,6 +923,30 @@ func (linuxSUIDOrDevHiddenFile) Inputs() model.EventFilter {
 	}}
 }
 
+var benignDotHiddenSystemBasenames = map[string]bool{
+	".gitignore":                        true,
+	".gitkeep":                          true,
+	".gitattributes":                    true,
+	".placeholder":                      true,
+	".pwd.lock":                         true,
+	".updated":                          true,
+	".resolv.conf.systemd-resolved.bak": true,
+	".resolv.conf.auto":                 true,
+	".build-id":                         true,
+}
+
+func isBenignDotHiddenSystemPath(normPath string) bool {
+	low := strings.ToLower(strings.TrimSpace(normPath))
+	if low == "" {
+		return false
+	}
+	if strings.HasPrefix(low, "/etc/skel/") {
+		return true
+	}
+	base := path.Base(low)
+	return benignDotHiddenSystemBasenames[base]
+}
+
 func (r linuxSUIDOrDevHiddenFile) Evaluate(events []model.Event) []model.Finding {
 	type fileGroupKey struct {
 		caseID, hostKey, filePath string
@@ -838,6 +981,9 @@ func (r linuxSUIDOrDevHiddenFile) Evaluate(events []model.Event) []model.Finding
 
 		rawPath := strings.TrimSpace(firstNonEmptyStr(e.FilePath, e.Extra["file_path"]))
 		normPath := normalizeLinuxWave2Path(rawPath)
+		if hasDotHidden && !hasDevFile && !hasSuspSUID && isBenignDotHiddenSystemPath(normPath) {
+			continue
+		}
 		keyPath := normPath
 		if keyPath == "" {
 			keyPath = "\x00" + e.ID

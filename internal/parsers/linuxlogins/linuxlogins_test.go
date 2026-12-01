@@ -62,11 +62,37 @@ func TestDetect_ClaimsBtmpAndLastlog_NeverWtmp(t *testing.T) {
 		"var/log/btmp.",
 		"var/log/lastlog.gz",
 		"var/log/lastlog.1",
+		"etc/logrotate.d/btmp",
+		"/etc/logrotate.d/btmp",
+		`[root]\etc\logrotate.d\btmp`,
+		"uac-host/etc/logrotate.d/btmp",
+		"etc/logrotate.d/lastlog",
 	}
 	for _, rel := range negatives {
 		if p.Detect(rel) {
-			t.Errorf("Detect(%q) = true, want false (must NEVER claim wtmp or compressed archives)", rel)
+			t.Errorf("Detect(%q) = true, want false (must NEVER claim wtmp, logrotate configs, or compressed archives)", rel)
 		}
+	}
+
+	if !p.ConfirmContent(mkBtmpRecord(6, 1201, "ssh:notty", "admin", "192.0.2.10", 1735689600)) {
+		t.Error("ConfirmContent(valid btmp) = false, want true")
+	}
+	if !p.ConfirmContent(mkLastlogRecord(1735689600, "tty1", "192.0.2.1")) {
+		t.Error("ConfirmContent(valid lastlog) = false, want true")
+	}
+	if !p.ConfirmContent(make([]byte, 512)) {
+		t.Error("ConfirmContent(sparse all-zero lastlog) = false, want true")
+	}
+	logrotateCfg := []byte("/var/log/btmp {\n    missingok\n    monthly\n    create 0660 root utmp\n    rotate 1\n}\n")
+	if p.ConfirmContent(logrotateCfg) {
+		t.Error("ConfirmContent(logrotate btmp config) = true, want false")
+	}
+	longCfg := append([]byte(nil), logrotateCfg...)
+	for len(longCfg) < 512 {
+		longCfg = append(longCfg, []byte("# weekly rotate 4 create 0660 root utmp\n")...)
+	}
+	if p.ConfirmContent(longCfg) {
+		t.Error("ConfirmContent(long plain ASCII config) = true, want false")
 	}
 }
 

@@ -1760,6 +1760,22 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Backup metadata records (backup_metadata), routine iOS backup files (Safari, SMS, AddressBook, TCC.db), and default Apple system profiles (com.apple.*) are excluded. Unauthorized configuration profiles and jailbreak or instrumentation artifacts in iOS backups indicate persistent device compromise or surveillance.",
 		Techniques: []string{"T1406", "T1176"},
 	},
+	"win-defender-or-lsa-protection-tampering": {
+		Title:        "Windows Defender, LSA Protection (RunAsPPL), or SafeBoot tampering",
+		Detects:      "PowerShell scripts, command executions, console history, or registry writes disabling Windows Defender protections (Set-MpPreference -Disable*, MAPS/sample disabling, broad root/staging ExclusionPath, Defender registry disables), clearing LSA Protection (Control\\Lsa\\RunAsPPL=0), or configuring Safe Mode boot (bcdedit /set safeboot).",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"Disabling real-time/behavior Defender protections, setting RunAsPPL=0, or enabling Safe Mode boot via bcdedit (severity to critical)"},
+		Basis:      "Re-enabling Defender (-DisableRealtimeMonitoring $false), enabling RunAsPPL=1, and deleting safeboot entries are excluded. Impairing Windows Defender, LSA PPL, or booting into Safe Mode are high-confidence defense-evasion precursors to credential theft or ransomware.",
+		Techniques: []string{"T1562.001"},
+	},
+	"win-powershell-amsi-or-history-evasion": {
+		Title:        "Windows PowerShell AMSI bypass or PSReadLine history evasion",
+		Detects:      "PowerShell script blocks, command lines, or console history performing AMSI reflection tampering (AmsiUtils/amsiInitFailed), AMSI in-memory patching (AmsiScanBuffer/amsi.dll paired with VirtualProtect/Marshal.Copy/GetProcAddress), disabling PSReadLine history saving (-HistorySaveStyle SaveNothing), or deleting ConsoleHost_history.txt.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"AMSI reflection bypass or in-memory patching of AmsiScanBuffer (severity to critical)"},
+		Basis:      "Read-only Get-PSReadLineOption queries and routine SaveIncrementally configurations are excluded. Bypassing AMSI or wiping PowerShell command history directly blinds antimalware inspection and forensic auditing.",
+		Techniques: []string{"T1562.001", "T1562.003"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

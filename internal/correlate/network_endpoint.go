@@ -55,7 +55,7 @@ func BuildNetworkToEndpoint(caseID string, events []model.Event, reg *hostid.Reg
 
 	for _, e := range events {
 		if strings.EqualFold(e.Extra["application"], "dhcp") {
-			ip := canonicalIP(firstNonEmptyStr(e.Extra["dhcp_assigned_ip"], e.NetworkDest))
+			ip := resolveDHCPLeaseIP(e)
 			hn := strings.TrimSpace(firstNonEmptyStr(e.Extra["dhcp_hostname"], e.Host))
 			if ip != "" && hn != "" {
 				dhcpByIP[ip] = append(dhcpByIP[ip], dhcpLease{
@@ -349,6 +349,58 @@ func canonicalIP(s string) string {
 		return ""
 	}
 	return addr.Unmap().String()
+}
+
+// validDHCPUnicastIP returns the canonical IP string if s parses as a valid
+// non-unspecified, non-multicast, non-broadcast unicast IP address.
+func validDHCPUnicastIP(s string) string {
+	s = strings.TrimSpace(strings.Trim(s, "[]"))
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return ""
+	}
+	addr = addr.Unmap()
+	if addr.IsUnspecified() || addr.IsMulticast() {
+		return ""
+	}
+	if addr.Is4() && addr.As4() == [4]byte{255, 255, 255, 255} {
+		return ""
+	}
+	return addr.String()
+}
+
+// resolveDHCPLeaseIP extracts the client IP to bind to dhcp_hostname from a
+// DHCP telemetry event without ever misattributing the DHCP server IP.
+//
+// Precedence:
+//  1. Explicit dhcp_assigned_ip (when valid unicast).
+//  2. For server->client replies (NetworkDestPort == 68) without an explicit
+//     dhcp_assigned_ip, unicast NetworkDest (client address).
+//  3. For client->server packets (e.g. DHCP REQUEST/INFORM to UDP port 67)
+//     without an explicit dhcp_assigned_ip, unicast NetworkSource (client
+//     address) — NEVER NetworkDest, which is the DHCP server.
+func resolveDHCPLeaseIP(e model.Event) string {
+	msgType := strings.ToUpper(strings.TrimSpace(e.Extra["dhcp_msg_type"]))
+	if msgType == "NAK" {
+		return ""
+	}
+	if ip := validDHCPUnicastIP(e.Extra["dhcp_assigned_ip"]); ip != "" {
+		return ip
+	}
+	switch msgType {
+	case "OFFER", "ACK":
+		if e.NetworkDestPort == 68 {
+			return validDHCPUnicastIP(e.NetworkDest)
+		}
+		return ""
+	case "REQUEST", "DISCOVER", "INFORM", "RENEW", "REBIND", "RELEASE", "DECLINE":
+		return validDHCPUnicastIP(e.NetworkSource)
+	default:
+		if e.NetworkDestPort == 68 {
+			return validDHCPUnicastIP(e.NetworkDest)
+		}
+		return validDHCPUnicastIP(e.NetworkSource)
+	}
 }
 
 func shortHost(h string) string {

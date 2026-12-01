@@ -507,8 +507,68 @@ func (r macosDownloadToExecutionBurst) Evaluate(events []model.Event) []model.Fi
 		return launches[i].ev.ID < launches[j].ev.ID
 	})
 
-	var out []model.Finding
+	// Merge corroborating download records (e.g. Safari Downloads.plist + LSQuarantineEventsV2)
+	// for the exact same payload filename on the same host/user within ±2 minutes so one
+	// user download produces a single consolidated download-to-execution finding.
+	type mergedDownload struct {
+		anchor   dlCandidate
+		events   []model.Event
+		sources  []string
+		seenSrc  map[string]bool
+		filename string
+	}
+	const macosDownloadMergeWindow = 2 * time.Minute
+	var merged []mergedDownload
 	for _, dl := range downloads {
+		fname := firstNonEmptyStr(
+			dl.ev.Extra["download_filename"],
+			lastPathToken(dl.ev.Extra["download_path"]),
+			lastPathToken(dl.ev.FilePath),
+			"payload"+dl.ext,
+		)
+		fnameLow := strings.ToLower(strings.TrimSpace(fname))
+		foundIdx := -1
+		for idx := range merged {
+			m := &merged[idx]
+			if m.anchor.ev.CaseID != dl.ev.CaseID {
+				continue
+			}
+			if strings.ToLower(strings.TrimSpace(m.filename)) != fnameLow {
+				continue
+			}
+			if !macosWave3CompatibleIdentity(m.anchor.ev, dl.ev) {
+				continue
+			}
+			delta := dl.ev.Timestamp.Sub(m.anchor.ev.Timestamp)
+			if delta < 0 {
+				delta = -delta
+			}
+			if delta <= macosDownloadMergeWindow {
+				foundIdx = idx
+				break
+			}
+		}
+		if foundIdx >= 0 {
+			m := &merged[foundIdx]
+			m.events = append(m.events, dl.ev)
+			if !m.seenSrc[dl.ev.EventType] {
+				m.seenSrc[dl.ev.EventType] = true
+				m.sources = append(m.sources, dl.ev.EventType)
+			}
+			continue
+		}
+		merged = append(merged, mergedDownload{
+			anchor:   dl,
+			events:   []model.Event{dl.ev},
+			sources:  []string{dl.ev.EventType},
+			seenSrc:  map[string]bool{dl.ev.EventType: true},
+			filename: fname,
+		})
+	}
+
+	var out []model.Finding
+	for _, mdl := range merged {
+		dl := mdl.anchor
 		var matchedEvents []model.Event
 		var bundleList []string
 		seenBundles := map[string]bool{}
@@ -531,23 +591,27 @@ func (r macosDownloadToExecutionBurst) Evaluate(events []model.Event) []model.Fi
 			continue
 		}
 
-		supporting := make([]model.Event, 0, 1+len(matchedEvents))
-		supporting = append(supporting, dl.ev)
+		supporting := make([]model.Event, 0, len(mdl.events)+len(matchedEvents))
+		supporting = append(supporting, mdl.events...)
 		supporting = append(supporting, matchedEvents...)
 
-		filename := firstNonEmptyStr(
-			dl.ev.Extra["download_filename"],
-			lastPathToken(dl.ev.Extra["download_path"]),
-			lastPathToken(dl.ev.FilePath),
-			"payload"+dl.ext,
-		)
+		filename := mdl.filename
 		hostDisp := firstNonEmptyStr(dl.ev.Host, matchedEvents[0].Host)
 		userDisp := firstNonEmptyStr(dl.ev.User, matchedEvents[0].User)
 		dlURL := firstNonEmptyStr(dl.ev.Extra["url"], dl.ev.Extra["data_url"], dl.ev.Extra["origin_url"])
+		if dlURL == "" {
+			for _, dev := range mdl.events[1:] {
+				dlURL = firstNonEmptyStr(dev.Extra["url"], dev.Extra["data_url"], dev.Extra["origin_url"])
+				if dlURL != "" {
+					break
+				}
+			}
+		}
 		urlNote := ""
 		if dlURL != "" {
 			urlNote = fmt.Sprintf(" Download URL: %q.", clipText(redactAppleWave3Preview(dlURL), 180))
 		}
+		sort.Strings(mdl.sources)
 
 		firstLaunch := matchedEvents[0]
 		lastLaunch := matchedEvents[len(matchedEvents)-1]
@@ -566,7 +630,7 @@ func (r macosDownloadToExecutionBurst) Evaluate(events []model.Event) []model.Fi
 			orUnknown(userDisp),
 			clipText(redactAppleWave3Preview(filename), 120),
 			dl.ext,
-			dl.ev.EventType,
+			strings.Join(mdl.sources, "+"),
 			strings.Join(bundleList, ", "),
 			len(matchedEvents),
 			delay,

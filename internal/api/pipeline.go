@@ -361,7 +361,7 @@ func (s *Service) StartPipeline(ctx context.Context) (stop func()) {
 				slog.Error("pipeline: claiming a job", "error", err)
 			}
 			if ok {
-				s.runPipelineJob(job)
+				s.runPipelineJob(ctx, job)
 				continue
 			}
 			select {
@@ -382,7 +382,7 @@ type pipelineStop struct {
 	msg    string
 }
 
-func (s *Service) runPipelineJob(job model.PipelineJob) {
+func (s *Service) runPipelineJob(parentCtx context.Context, job model.PipelineJob) {
 	var res PipelineResult
 	stop := func() (st *pipelineStop) {
 		defer func() {
@@ -391,7 +391,7 @@ func (s *Service) runPipelineJob(job model.PipelineJob) {
 				st = &pipelineStop{model.JobFailed, "the pipeline hit an internal error; see the server log"}
 			}
 		}()
-		return s.executeIngest(job, &res)
+		return s.executeIngest(parentCtx, job, &res)
 	}()
 
 	now := time.Now().UTC()
@@ -446,13 +446,39 @@ func (s *Service) setStage(jobID, stage string, collectionID *string, progress *
 }
 
 // executeIngest runs the stages. It returns nil on success.
-func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pipelineStop {
+func (s *Service) executeIngest(parentCtx context.Context, job model.PipelineJob, res *PipelineResult) *pipelineStop {
 	var p IngestJobParams
 	if err := json.Unmarshal([]byte(job.Params), &p); err != nil {
 		return &pipelineStop{model.JobFailed, "the job's parameters are unreadable"}
 	}
 	svc := s.WithActor(Principal{Username: job.CreatedBy})
 	res.Resumed = job.Attempts > 1
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	jobCtx, cancelJob := context.WithCancel(parentCtx)
+	defer cancelJob()
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		tick := time.NewTicker(150 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-jobCtx.Done():
+				return
+			case <-tick.C:
+				if svc.cancelRequested(job.ID) {
+					cancelJob()
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		cancelJob()
+		<-watchDone
+	}()
 
 	uids := p.uploadIDs()
 	lpaths := p.localPaths()
@@ -575,14 +601,22 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 		}
 		colFailed := 0
 		if len(ids) > 0 {
-			imp, err := svc.ImportEvidence(job.CaseID, colID, ids)
+			imp, err := svc.ImportEvidenceContext(jobCtx, job.CaseID, colID, ids)
 			if err != nil {
+				if st := cancelled(); st != nil {
+					return st
+				}
 				slog.Warn("pipeline: import failed", "job", job.ID, "collection", colID, "error", err)
 				return fail(err)
 			}
 			res.FilesImported += len(imp.Imported)
 			res.FilesSkipped += len(imp.Skipped)
 			colFailed = len(imp.ParseFailures)
+			if imp.Cancelled {
+				if st := cancelled(); st != nil {
+					return st
+				}
+			}
 			// A refused retry of historical partial evidence is counted below
 			// as failed, not also as skipped. Keep file outcomes disjoint.
 			for _, skipped := range imp.Skipped {
@@ -643,8 +677,11 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 				}
 				continue
 			}
-			imp, err := svc.ImportEvidence(job.CaseID, rc.CollectionID, rids)
+			imp, err := svc.ImportEvidenceContext(jobCtx, job.CaseID, rc.CollectionID, rids)
 			if err != nil {
+				if st := cancelled(); st != nil {
+					return st
+				}
 				slog.Warn("pipeline: nested container import failed", "job", job.ID, "path", rc.Path, "error", err)
 				res.FilesFailed++
 				continue
@@ -652,6 +689,11 @@ func (s *Service) executeIngest(job model.PipelineJob, res *PipelineResult) *pip
 			res.FilesImported += len(imp.Imported)
 			res.FilesSkipped += len(imp.Skipped)
 			res.FilesFailed += len(imp.ParseFailures)
+			if imp.Cancelled {
+				if st := cancelled(); st != nil {
+					return st
+				}
+			}
 		}
 	}
 	if len(filesFailedByCat) > 0 {

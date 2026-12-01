@@ -320,6 +320,563 @@ var registry = map[string]Technique{
 		Tactic: "Defense Evasion, Discovery",
 		URL:    "https://attack.mitre.org/techniques/T1497/001/",
 	},
+
+	// Complete MITRE ATT&CK v16 coverage across Windows, Linux, Cloud/K8s, Network, Memory & Apple rules.
+	"T1005": {
+		ID: "T1005", Name: "Data from Local System",
+		Tactic: "Collection",
+		URL:    "https://attack.mitre.org/techniques/T1005/",
+	},
+	"T1014": {
+		ID: "T1014", Name: "Rootkit",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1014/",
+	},
+	"T1021": {
+		ID: "T1021", Name: "Remote Services",
+		Tactic: "Lateral Movement",
+		URL:    "https://attack.mitre.org/techniques/T1021/",
+	},
+	"T1021.002": {
+		ID: "T1021.002", Name: "Remote Services: SMB/Windows Admin Shares",
+		Tactic: "Lateral Movement",
+		URL:    "https://attack.mitre.org/techniques/T1021/002/",
+	},
+	"T1021.004": {
+		ID: "T1021.004", Name: "Remote Services: SSH",
+		Tactic: "Lateral Movement",
+		URL:    "https://attack.mitre.org/techniques/T1021/004/",
+	},
+	"T1021.005": {
+		ID: "T1021.005", Name: "Remote Services: VNC",
+		Tactic: "Lateral Movement",
+		URL:    "https://attack.mitre.org/techniques/T1021/005/",
+	},
+	"T1027.002": {
+		ID: "T1027.002", Name: "Obfuscated Files or Information: Software Packing",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1027/002/",
+	},
+	"T1036": {
+		ID: "T1036", Name: "Masquerading",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1036/",
+	},
+	"T1036.005": {
+		ID: "T1036.005", Name: "Masquerading: Match Legitimate Name or Location",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1036/005/",
+	},
+	"T1040": {
+		ID: "T1040", Name: "Network Sniffing",
+		Tactic: "Credential Access, Discovery",
+		URL:    "https://attack.mitre.org/techniques/T1040/",
+	},
+	"T1048.003": {
+		ID: "T1048.003", Name: "Exfiltration Over Alternative Protocol: Exfiltration Over Unencrypted Non-C2 Protocol",
+		Tactic: "Exfiltration",
+		URL:    "https://attack.mitre.org/techniques/T1048/003/",
+	},
+	"T1055": {
+		ID: "T1055", Name: "Process Injection",
+		Tactic: "Defense Evasion, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1055/",
+	},
+	"T1055.001": {
+		ID: "T1055.001", Name: "Process Injection: Dynamic-link Library Injection",
+		Tactic: "Defense Evasion, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1055/001/",
+	},
+	"T1055.008": {
+		ID: "T1055.008", Name: "Process Injection: Ptrace System Calls",
+		Tactic: "Defense Evasion, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1055/008/",
+	},
+	"T1055.012": {
+		ID: "T1055.012", Name: "Process Injection: Process Hollowing",
+		Tactic: "Defense Evasion, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1055/012/",
+	},
+	"T1059.002": {
+		ID: "T1059.002", Name: "Command and Scripting Interpreter: AppleScript",
+		Tactic: "Execution",
+		URL:    "https://attack.mitre.org/techniques/T1059/002/",
+	},
+	"T1068": {
+		ID: "T1068", Name: "Exploitation for Privilege Escalation",
+		Tactic: "Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1068/",
+	},
+	"T1070.002": {
+		ID: "T1070.002", Name: "Indicator Removal: Clear Linux or Mac System Logs",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1070/002/",
+	},
+	"T1071.001": {
+		ID: "T1071.001", Name: "Application Layer Protocol: Web Protocols",
+		Tactic: "Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1071/001/",
+	},
+	"T1071.004": {
+		ID: "T1071.004", Name: "Application Layer Protocol: DNS",
+		Tactic: "Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1071/004/",
+	},
+	"T1078.001": {
+		ID: "T1078.001", Name: "Valid Accounts: Default Accounts",
+		Tactic: "Defense Evasion, Persistence, Privilege Escalation, Initial Access",
+		URL:    "https://attack.mitre.org/techniques/T1078/001/",
+	},
+	"T1078.004": {
+		ID: "T1078.004", Name: "Valid Accounts: Cloud Accounts",
+		Tactic: "Defense Evasion, Persistence, Privilege Escalation, Initial Access",
+		URL:    "https://attack.mitre.org/techniques/T1078/004/",
+	},
+	"T1090": {
+		ID: "T1090", Name: "Proxy",
+		Tactic: "Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1090/",
+	},
+	"T1095": {
+		ID: "T1095", Name: "Non-Application Layer Protocol",
+		Tactic: "Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1095/",
+	},
+	"T1098": {
+		ID: "T1098", Name: "Account Manipulation",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1098/",
+	},
+	"T1098.001": {
+		ID: "T1098.001", Name: "Account Manipulation: Additional Cloud Credentials",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1098/001/",
+	},
+	"T1098.002": {
+		ID: "T1098.002", Name: "Account Manipulation: Additional Email Delegate Permissions",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1098/002/",
+	},
+	"T1098.003": {
+		ID: "T1098.003", Name: "Account Manipulation: Additional Cloud Roles",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1098/003/",
+	},
+	"T1106": {
+		ID: "T1106", Name: "Native API",
+		Tactic: "Execution",
+		URL:    "https://attack.mitre.org/techniques/T1106/",
+	},
+	"T1110.002": {
+		ID: "T1110.002", Name: "Brute Force: Password Cracking",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1110/002/",
+	},
+	"T1110.003": {
+		ID: "T1110.003", Name: "Brute Force: Password Spraying",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1110/003/",
+	},
+	"T1112": {
+		ID: "T1112", Name: "Modify Registry",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1112/",
+	},
+	"T1114.003": {
+		ID: "T1114.003", Name: "Email Collection: Email Forwarding Rule",
+		Tactic: "Collection",
+		URL:    "https://attack.mitre.org/techniques/T1114/003/",
+	},
+	"T1134": {
+		ID: "T1134", Name: "Access Token Manipulation",
+		Tactic: "Defense Evasion, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1134/",
+	},
+	"T1134.001": {
+		ID: "T1134.001", Name: "Access Token Manipulation: Token Impersonation/Theft",
+		Tactic: "Defense Evasion, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1134/001/",
+	},
+	"T1134.005": {
+		ID: "T1134.005", Name: "Access Token Manipulation: SID-History Injection",
+		Tactic: "Defense Evasion, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1134/005/",
+	},
+	"T1136.001": {
+		ID: "T1136.001", Name: "Create Account: Local Account",
+		Tactic: "Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1136/001/",
+	},
+	"T1176": {
+		ID: "T1176", Name: "Browser Extensions",
+		Tactic: "Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1176/",
+	},
+	"T1187": {
+		ID: "T1187", Name: "Forced Authentication",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1187/",
+	},
+	"T1197": {
+		ID: "T1197", Name: "BITS Jobs",
+		Tactic: "Defense Evasion, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1197/",
+	},
+	"T1203": {
+		ID: "T1203", Name: "Exploitation for Client Execution",
+		Tactic: "Execution",
+		URL:    "https://attack.mitre.org/techniques/T1203/",
+	},
+	"T1204": {
+		ID: "T1204", Name: "User Execution",
+		Tactic: "Execution",
+		URL:    "https://attack.mitre.org/techniques/T1204/",
+	},
+	"T1213.002": {
+		ID: "T1213.002", Name: "Data from Information Repositories: Sharepoint",
+		Tactic: "Collection",
+		URL:    "https://attack.mitre.org/techniques/T1213/002/",
+	},
+	"T1219": {
+		ID: "T1219", Name: "Remote Access Software",
+		Tactic: "Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1219/",
+	},
+	"T1400": {
+		ID: "T1400", Name: "Modify System Partition",
+		Tactic: "Persistence, Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1400/",
+	},
+	"T1406": {
+		ID: "T1406", Name: "Obfuscated Files or Information (Mobile)",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1406/",
+	},
+	"T1484": {
+		ID: "T1484", Name: "Domain or Tenant Policy Modification",
+		Tactic: "Defense Evasion, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1484/",
+	},
+	"T1484.001": {
+		ID: "T1484.001", Name: "Domain or Tenant Policy Modification: Group Policy Modification",
+		Tactic: "Defense Evasion, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1484/001/",
+	},
+	"T1496": {
+		ID: "T1496", Name: "Resource Hijacking",
+		Tactic: "Impact",
+		URL:    "https://attack.mitre.org/techniques/T1496/",
+	},
+	"T1498": {
+		ID: "T1498", Name: "Network Denial of Service",
+		Tactic: "Impact",
+		URL:    "https://attack.mitre.org/techniques/T1498/",
+	},
+	"T1505.001": {
+		ID: "T1505.001", Name: "Server Software Component: SQL Stored Procedures",
+		Tactic: "Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1505/001/",
+	},
+	"T1528": {
+		ID: "T1528", Name: "Steal Application Access Token",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1528/",
+	},
+	"T1530": {
+		ID: "T1530", Name: "Data from Cloud Storage",
+		Tactic: "Collection",
+		URL:    "https://attack.mitre.org/techniques/T1530/",
+	},
+	"T1543.001": {
+		ID: "T1543.001", Name: "Create or Modify System Process: Launch Agent",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1543/001/",
+	},
+	"T1543.004": {
+		ID: "T1543.004", Name: "Create or Modify System Process: Launch Daemon",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1543/004/",
+	},
+	"T1546": {
+		ID: "T1546", Name: "Event Triggered Execution",
+		Tactic: "Privilege Escalation, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1546/",
+	},
+	"T1546.003": {
+		ID: "T1546.003", Name: "Event Triggered Execution: Windows Management Instrumentation Event Subscription",
+		Tactic: "Privilege Escalation, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1546/003/",
+	},
+	"T1546.004": {
+		ID: "T1546.004", Name: "Event Triggered Execution: Unix Shell Configuration Modification",
+		Tactic: "Privilege Escalation, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1546/004/",
+	},
+	"T1546.007": {
+		ID: "T1546.007", Name: "Event Triggered Execution: Netsh Helper DLL",
+		Tactic: "Privilege Escalation, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1546/007/",
+	},
+	"T1546.008": {
+		ID: "T1546.008", Name: "Event Triggered Execution: Accessibility Features",
+		Tactic: "Privilege Escalation, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1546/008/",
+	},
+	"T1546.009": {
+		ID: "T1546.009", Name: "Event Triggered Execution: AppCert DLLs",
+		Tactic: "Privilege Escalation, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1546/009/",
+	},
+	"T1546.011": {
+		ID: "T1546.011", Name: "Event Triggered Execution: Application Shimming",
+		Tactic: "Privilege Escalation, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1546/011/",
+	},
+	"T1546.015": {
+		ID: "T1546.015", Name: "Event Triggered Execution: Component Object Model Hijacking",
+		Tactic: "Privilege Escalation, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1546/015/",
+	},
+	"T1546.017": {
+		ID: "T1546.017", Name: "Event Triggered Execution: Udev Rules",
+		Tactic: "Privilege Escalation, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1546/017/",
+	},
+	"T1547": {
+		ID: "T1547", Name: "Boot or Logon Autostart Execution",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1547/",
+	},
+	"T1547.005": {
+		ID: "T1547.005", Name: "Boot or Logon Autostart Execution: Security Support Provider",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1547/005/",
+	},
+	"T1547.006": {
+		ID: "T1547.006", Name: "Boot or Logon Autostart Execution: Kernel Modules and Extensions",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1547/006/",
+	},
+	"T1547.010": {
+		ID: "T1547.010", Name: "Boot or Logon Autostart Execution: Port Monitors",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1547/010/",
+	},
+	"T1547.014": {
+		ID: "T1547.014", Name: "Boot or Logon Autostart Execution: Active Setup",
+		Tactic: "Persistence, Privilege Escalation",
+		URL:    "https://attack.mitre.org/techniques/T1547/014/",
+	},
+	"T1548": {
+		ID: "T1548", Name: "Abuse Elevation Control Mechanism",
+		Tactic: "Privilege Escalation, Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1548/",
+	},
+	"T1548.003": {
+		ID: "T1548.003", Name: "Abuse Elevation Control Mechanism: Sudo and Sudo Caching",
+		Tactic: "Privilege Escalation, Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1548/003/",
+	},
+	"T1550.001": {
+		ID: "T1550.001", Name: "Use Alternate Authentication Material: Application Access Token",
+		Tactic: "Defense Evasion, Lateral Movement",
+		URL:    "https://attack.mitre.org/techniques/T1550/001/",
+	},
+	"T1552.005": {
+		ID: "T1552.005", Name: "Unsecured Credentials: Cloud Instance Metadata API",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1552/005/",
+	},
+	"T1552.006": {
+		ID: "T1552.006", Name: "Unsecured Credentials: Group Policy Preferences",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1552/006/",
+	},
+	"T1552.007": {
+		ID: "T1552.007", Name: "Unsecured Credentials: Container API",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1552/007/",
+	},
+	"T1553.001": {
+		ID: "T1553.001", Name: "Subvert Trust Controls: Gatekeeper Bypass",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1553/001/",
+	},
+	"T1553.004": {
+		ID: "T1553.004", Name: "Subvert Trust Controls: Install Root Certificate",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1553/004/",
+	},
+	"T1555.001": {
+		ID: "T1555.001", Name: "Credentials from Password Stores: Keychain",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1555/001/",
+	},
+	"T1556.002": {
+		ID: "T1556.002", Name: "Modify Authentication Process: Password Filter DLL",
+		Tactic: "Credential Access, Defense Evasion, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1556/002/",
+	},
+	"T1556.003": {
+		ID: "T1556.003", Name: "Modify Authentication Process: Pluggable Authentication Modules",
+		Tactic: "Credential Access, Defense Evasion, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1556/003/",
+	},
+	"T1556.006": {
+		ID: "T1556.006", Name: "Modify Authentication Process: Multi-Factor Authentication",
+		Tactic: "Credential Access, Defense Evasion, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1556/006/",
+	},
+	"T1557": {
+		ID: "T1557", Name: "Adversary-in-the-Middle",
+		Tactic: "Credential Access, Collection",
+		URL:    "https://attack.mitre.org/techniques/T1557/",
+	},
+	"T1557.001": {
+		ID: "T1557.001", Name: "Adversary-in-the-Middle: LLMNR/NBT-NS Poisoning and SMB Relay",
+		Tactic: "Credential Access, Collection",
+		URL:    "https://attack.mitre.org/techniques/T1557/001/",
+	},
+	"T1557.002": {
+		ID: "T1557.002", Name: "Adversary-in-the-Middle: ARP Cache Poisoning",
+		Tactic: "Credential Access, Collection",
+		URL:    "https://attack.mitre.org/techniques/T1557/002/",
+	},
+	"T1560.001": {
+		ID: "T1560.001", Name: "Archive Collected Data: Archive via Utility",
+		Tactic: "Collection",
+		URL:    "https://attack.mitre.org/techniques/T1560/001/",
+	},
+	"T1562.003": {
+		ID: "T1562.003", Name: "Impair Defenses: Impair Command History Logging",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1562/003/",
+	},
+	"T1562.006": {
+		ID: "T1562.006", Name: "Impair Defenses: Indicator Blocking",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1562/006/",
+	},
+	"T1562.008": {
+		ID: "T1562.008", Name: "Impair Defenses: Disable or Modify Cloud Logs",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1562/008/",
+	},
+	"T1564.001": {
+		ID: "T1564.001", Name: "Hide Artifacts: Hidden Files and Directories",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1564/001/",
+	},
+	"T1564.002": {
+		ID: "T1564.002", Name: "Hide Artifacts: Hidden Users",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1564/002/",
+	},
+	"T1564.004": {
+		ID: "T1564.004", Name: "Hide Artifacts: NTFS File Attributes",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1564/004/",
+	},
+	"T1565.001": {
+		ID: "T1565.001", Name: "Data Manipulation: Stored Data Manipulation",
+		Tactic: "Impact",
+		URL:    "https://attack.mitre.org/techniques/T1565/001/",
+	},
+	"T1566": {
+		ID: "T1566", Name: "Phishing",
+		Tactic: "Initial Access",
+		URL:    "https://attack.mitre.org/techniques/T1566/",
+	},
+	"T1567.002": {
+		ID: "T1567.002", Name: "Exfiltration Over Web Service: Exfiltration to Cloud Storage",
+		Tactic: "Exfiltration",
+		URL:    "https://attack.mitre.org/techniques/T1567/002/",
+	},
+	"T1568.002": {
+		ID: "T1568.002", Name: "Dynamic Resolution: Domain Generation Algorithms",
+		Tactic: "Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1568/002/",
+	},
+	"T1569.002": {
+		ID: "T1569.002", Name: "System Services: Service Execution",
+		Tactic: "Execution",
+		URL:    "https://attack.mitre.org/techniques/T1569/002/",
+	},
+	"T1570": {
+		ID: "T1570", Name: "Lateral Tool Transfer",
+		Tactic: "Lateral Movement",
+		URL:    "https://attack.mitre.org/techniques/T1570/",
+	},
+	"T1572": {
+		ID: "T1572", Name: "Protocol Tunneling",
+		Tactic: "Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1572/",
+	},
+	"T1573": {
+		ID: "T1573", Name: "Encrypted Channel",
+		Tactic: "Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1573/",
+	},
+	"T1573.002": {
+		ID: "T1573.002", Name: "Encrypted Channel: Asymmetric Cryptography",
+		Tactic: "Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1573/002/",
+	},
+	"T1574.001": {
+		ID: "T1574.001", Name: "Hijack Execution Flow: DLL Search Order Hijacking",
+		Tactic: "Persistence, Privilege Escalation, Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1574/001/",
+	},
+	"T1574.002": {
+		ID: "T1574.002", Name: "Hijack Execution Flow: DLL Side-Loading",
+		Tactic: "Persistence, Privilege Escalation, Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1574/002/",
+	},
+	"T1574.012": {
+		ID: "T1574.012", Name: "Hijack Execution Flow: COR_PROFILER",
+		Tactic: "Persistence, Privilege Escalation, Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1574/012/",
+	},
+	"T1578.001": {
+		ID: "T1578.001", Name: "Modify Cloud Compute Infrastructure: Create Snapshot",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1578/001/",
+	},
+	"T1587.003": {
+		ID: "T1587.003", Name: "Develop Capabilities: Digital Certificates",
+		Tactic: "Resource Development",
+		URL:    "https://attack.mitre.org/techniques/T1587/003/",
+	},
+	"T1595.002": {
+		ID: "T1595.002", Name: "Active Scanning: Vulnerability Scanning",
+		Tactic: "Reconnaissance",
+		URL:    "https://attack.mitre.org/techniques/T1595/002/",
+	},
+	"T1595.003": {
+		ID: "T1595.003", Name: "Active Scanning: Wordlist Scanning",
+		Tactic: "Reconnaissance",
+		URL:    "https://attack.mitre.org/techniques/T1595/003/",
+	},
+	"T1609": {
+		ID: "T1609", Name: "Container Administration Command",
+		Tactic: "Execution",
+		URL:    "https://attack.mitre.org/techniques/T1609/",
+	},
+	"T1610": {
+		ID: "T1610", Name: "Deploy Container",
+		Tactic: "Defense Evasion, Execution",
+		URL:    "https://attack.mitre.org/techniques/T1610/",
+	},
+	"T1620": {
+		ID: "T1620", Name: "Reflective Code Loading",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1620/",
+	},
+	"T1621": {
+		ID: "T1621", Name: "Multi-Factor Authentication Request Generation",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1621/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.

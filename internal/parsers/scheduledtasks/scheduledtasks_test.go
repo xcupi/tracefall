@@ -13,11 +13,24 @@ import (
 func TestDetect(t *testing.T) {
 	p := New()
 	cases := map[string]bool{
-		"Tasks/MyTask.xml":               true, // root-level Tasks dir (regression: no leading slash)
-		"C/Windows/System32/Tasks/x.xml": true,
-		"C/Windows/System32/tasks/x.xml": true, // case-insensitive
-		"RECmd/output.csv":               false,
-		"Tasks/notxml.txt":               false,
+		"Tasks/MyTask.xml":                                            true, // root-level Tasks dir (regression: no leading slash)
+		"C/Windows/System32/Tasks/x.xml":                              true,
+		"C/Windows/System32/tasks/x.xml":                              true, // case-insensitive
+		"C/Windows/System32/Tasks/Microsoft/Windows/Defrag/Scheduled": true, // extensionless task
+		"C/Windows/System32/Tasks/Microsoft/Windows/Defrag/$I30":      false,
+		"Windows/System32/Tasks/$I30":                                 false,
+		"Windows/System32/Tasks/$MFT":                                 false,
+		"Windows/System32/Tasks/$LogFile":                             false,
+		"Windows/System32/Tasks/$UsnJrnl":                             false,
+		"Windows/System32/Tasks/$UsnJrnl:$J":                          false,
+		"Windows/System32/Tasks/$SDS":                                 false,
+		"Windows/System32/Tasks/$Bitmap":                              false,
+		"Windows/System32/Tasks/$Boot":                                false,
+		"Windows/System32/Tasks/MyTask.tmp":                           false,
+		"Windows/System32/Tasks/MyTask.bak":                           false,
+		"Windows/System32/Tasks/MyTask.xml.tmp":                       false,
+		"RECmd/output.csv":                                            false,
+		"Tasks/notxml.txt":                                            false,
 	}
 	for path, want := range cases {
 		if got := p.Detect(path); got != want {

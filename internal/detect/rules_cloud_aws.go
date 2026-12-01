@@ -729,7 +729,16 @@ func (r awsSSMRemoteExecution) Evaluate(events []model.Event) []model.Finding {
 
 		ssmDoc := strings.TrimSpace(e.Extra["ssm_document"])
 		ssmInstances := strings.TrimSpace(e.Extra["ssm_instances"])
-		ssmCmds := strings.TrimSpace(firstNonEmptyStr(e.Extra["ssm_commands"], e.CommandLine))
+		ssmCmds := strings.TrimSpace(e.Extra["ssm_commands"])
+		if ssmCmds == "" {
+			// Ignore the CloudTrail parser's synthetic summary ("SendCommand document=...")
+			// so routine allowlisted documents (e.g. AWS-RunPatchBaseline) are not treated
+			// as user-supplied shell commands.
+			cmdFallback := strings.TrimSpace(e.CommandLine)
+			if cmdFallback != "" && !strings.HasPrefix(strings.ToLower(cmdFallback), "sendcommand document=") {
+				ssmCmds = cmdFallback
+			}
+		}
 		reqParams := strings.TrimSpace(e.Extra["request_params"])
 
 		var modeDesc string

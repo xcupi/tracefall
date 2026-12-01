@@ -1031,6 +1031,7 @@ func parseSysdiagnoseTar(absPath, normPath string) (parsers.ParseResult, error) 
 	entriesSeen := 0
 	skippedUnsafe := 0
 	skippedOversize := 0
+	var tarReadErr error
 
 	for {
 		if len(out.Events) >= maxEvents {
@@ -1056,6 +1057,7 @@ func parseSysdiagnoseTar(absPath, normPath string) (parsers.ParseResult, error) 
 		if err != nil {
 			cov.RecordsFailed++
 			cov.Notes = append(cov.Notes, "tar archive stream ended with read error")
+			tarReadErr = err
 			break
 		}
 		entriesSeen++
@@ -1122,6 +1124,9 @@ func parseSysdiagnoseTar(absPath, normPath string) (parsers.ParseResult, error) 
 	}
 
 	out.Coverage = cov
+	if tarReadErr != nil && len(out.Events) == 0 {
+		return parsers.ParseResult{}, fmt.Errorf("applesysdiagnose: corrupt or truncated tar archive: %w", tarReadErr)
+	}
 	return out, nil
 }
 

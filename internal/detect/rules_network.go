@@ -681,7 +681,59 @@ var (
 	httpRiskyTLDs = []string{
 		".top", ".xyz", ".tk", ".ml", ".ga", ".cf", ".gq", ".pw", ".cc", ".su", ".ru", ".cn",
 	}
+	httpFrontendJSPathMarkers = []string{
+		"/js/", "/static/", "/assets/", "/dist/", "/build/", "/webpack",
+		"/_next/", "/chunks/", "/ring/", "/plugins/", "/node_modules/",
+		"/vendor/", "/lib/", "/scripts/", "/public/", "/media/",
+		"/wp-content/", "/wp-includes/",
+	}
+	httpFrontendJSSuffixes = []string{
+		".min.js", ".bundle.js", ".chunk.js", ".esm.js", ".umd.js", ".cjs.js",
+	}
+	httpFrontendJSLibNames = map[string]bool{
+		"app.js": true, "main.js": true, "index.js": true, "common.js": true,
+		"bundle.js": true, "vendor.js": true, "runtime.js": true, "polyfills.js": true,
+		"sw.js": true, "service-worker.js": true, "jquery.js": true, "bootstrap.js": true,
+	}
+	httpFrontendJSThreatTokens = []string{
+		"powerdump", "smbexec", "mimikatz", "powerview", "bloodhound", "sharphound", "rubeus", "invoke-",
+		"shell", "payload", "beacon", "stager", "implant", "reverse", "dropper", "exploit", "backdoor",
+		"wscript", "cscript", "ransom", "loader", "cobalt", "meterpreter",
+	}
 )
+
+// isBenignFrontendJSAsset returns true when an HTTP .js response from a bare IP
+// looks like a routine web application frontend bundle (static asset directory,
+// minified/chunked bundle, or standard web library) rather than a staged dropper.
+func isBenignFrontendJSAsset(uri, fname, sig string, hasDisp bool) bool {
+	if hasDisp || runnableSignature(sig) {
+		return false
+	}
+	lowName := strings.ToLower(strings.TrimSpace(fname))
+	lowURI := strings.ToLower(strings.TrimSpace(uri))
+	if q := strings.IndexByte(lowURI, '?'); q >= 0 {
+		lowURI = lowURI[:q]
+	}
+	for _, tok := range httpFrontendJSThreatTokens {
+		if strings.Contains(lowName, tok) || strings.Contains(lowURI, tok) {
+			return false
+		}
+	}
+	if httpFrontendJSLibNames[lowName] {
+		return true
+	}
+	for _, suf := range httpFrontendJSSuffixes {
+		if strings.HasSuffix(lowName, suf) {
+			return true
+		}
+	}
+	for _, marker := range httpFrontendJSPathMarkers {
+		if strings.Contains(lowURI, marker) {
+			return true
+		}
+	}
+	return false
+}
 
 func stripHostPort(host string) string {
 	h := strings.TrimSpace(host)
@@ -784,6 +836,9 @@ func (r suspiciousHTTPPayloadCapture) Evaluate(events []model.Event) []model.Fin
 
 		// Pattern 1: Script staged over HTTP from bare IP.
 		if bareIP && (strings.Contains(sig, "script") || httpScriptExts[ext]) {
+			if ext == ".js" && isBenignFrontendJSAsset(e.Extra["uri"], fname, e.Extra["file_signature"], hasDisp) {
+				continue
+			}
 			sev := model.SeverityMedium
 			for _, tok := range httpOffensiveScriptTokens {
 				if strings.Contains(fname, tok) {

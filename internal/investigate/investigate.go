@@ -64,7 +64,10 @@ func Run(caseID string, events []model.Event, findings []model.Finding, correlat
 // narrative" correlation types, as opposed to the weaker
 // temporal/entity/process_chain types.
 func isChainCorrelation(t string) bool {
-	return t == model.CorrelationActivityChain || t == model.CorrelationCredentialChain || t == model.CorrelationServiceChain
+	if t == model.CorrelationActivityChain || t == model.CorrelationCredentialChain || t == model.CorrelationServiceChain {
+		return true
+	}
+	return strings.HasSuffix(t, "_chain") && t != model.CorrelationProcessChain
 }
 
 // Contextual chains retain configuration leads, not independent corroboration.
