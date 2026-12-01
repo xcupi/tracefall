@@ -802,6 +802,22 @@ const (
 	// encrypted quarantine archives (*.zip.aes) and quarantine manifests
 	// (fcnest.json).
 	ArtifactEDRFalconNest = "edr_falcon_nest"
+
+	// ArtifactWindowsMinidump covers Windows process and kernel minidump (MDMP)
+	// files parsed for system info, loaded modules, thread counts, anomalous
+	// executable memory regions, and LSASS credential-dump fingerprints.
+	ArtifactWindowsMinidump = "windows_minidump"
+
+	// ArtifactWindowsPagefile covers Windows paging/hibernation files
+	// (pagefile.sys, swapfile.sys, hiberfil.sys) and macOS virtual memory
+	// sleep/swap images (sleepimage, swapfile0..N) scanned in bounded streaming
+	// mode for transient memory indicators.
+	ArtifactWindowsPagefile = "windows_pagefile"
+
+	// ArtifactMemProcFS covers MemProcFS -forensic 1 forensic output exports
+	// (findevil.txt, findevil.csv, process.csv, net.csv, services.csv, and
+	// timeline_all.csv) normalized into Tracefall's shared memory event schema.
+	ArtifactMemProcFS = "memprocfs_forensic"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1162,6 +1178,134 @@ const (
 	// resident pages, laid out as the cache or the loader had them), so the
 	// hash is the hash of that, not necessarily of the file on disk.
 	EventMemoryFileContent = "file_content_from_memory"
+
+	// EventMemoryProcessEnv is a security-relevant environment variable read
+	// from a process PEB in memory at capture (e.g., profiler hooks, proxy
+	// settings, or redacted secret-named variables).
+	EventMemoryProcessEnv = "memory_process_env"
+	// EventMemoryHandle is a high-signal kernel handle held open by a process
+	// at capture (process handles, named mutants, named pipes, or suspicious
+	// file handles).
+	EventMemoryHandle = "memory_handle"
+	// EventMemoryMutant is a named mutant (mutex) object discovered by pool
+	// scanning memory at capture.
+	EventMemoryMutant = "memory_mutant"
+	// EventMemoryCrashMetadata is crash dump header metadata recorded when a
+	// Windows crash dump was generated (dump type, bugcheck code and parameters,
+	// OS version).
+	EventMemoryCrashMetadata = "memory_crash_metadata"
+	// EventMemoryYaraMatch is a YARA signature match observed against process
+	// VAD or physical memory at capture.
+	EventMemoryYaraMatch = "memory_yara_match"
+	// EventMemoryKernelCallback is a kernel notification callback registered in
+	// memory at capture (process, thread, image, object, or registry callbacks).
+	EventMemoryKernelCallback = "memory_kernel_callback"
+	// EventMemoryKernelHook is an anomalous kernel dispatch hook observed at
+	// capture, such as an SSDT entry pointing outside core Windows kernel
+	// modules or a driver IRP handler pointing outside its owning driver.
+	EventMemoryKernelHook = "memory_kernel_hook"
+	// EventMemoryKernelModule is a loaded or recently unloaded kernel driver
+	// module observed in memory at capture.
+	EventMemoryKernelModule = "memory_kernel_module"
+	// EventMemoryOrphanKernelThread is a kernel thread whose start address falls
+	// outside any loaded kernel module at capture.
+	EventMemoryOrphanKernelThread = "memory_orphan_kernel_thread"
+	// EventMemoryKernelTimer is an anomalous kernel timer (KTIMER/DPC routine)
+	// observed in memory at capture with an unbacked or non-core handler module.
+	EventMemoryKernelTimer = "memory_kernel_timer"
+	// EventMemorySyscallEvasion is a process memory indicator of direct,
+	// indirect, or unhooked system-call evasion observed at capture.
+	EventMemorySyscallEvasion = "memory_syscall_evasion"
+	// EventMemoryETWPatch is an in-memory patch detected on an Event Tracing for
+	// Windows (ETW) function in a process at capture.
+	EventMemoryETWPatch = "memory_etw_patch"
+	// EventMemorySkeletonKey is a Skeleton Key credential-bypass anomaly
+	// detected in LSASS memory at capture.
+	EventMemorySkeletonKey = "memory_skeleton_key"
+	// EventMemoryVADRegion is a high-signal anomalous Virtual Address Descriptor
+	// (VAD) memory region in a process at capture (private RWX, unbacked
+	// executable memory, or a module-stomping candidate).
+	EventMemoryVADRegion = "memory_vad_region"
+	// EventMemoryCertificate is an X.509 certificate entry recovered from
+	// registry hives in memory at capture (windows.registry.certificates).
+	EventMemoryCertificate = "memory_certificate"
+	// EventMemoryMFTEntry is a high-signal NTFS MFT or Alternate Data Stream
+	// entry recovered by scanning memory (windows.mftscan / windows.mftscan.ADS).
+	EventMemoryMFTEntry = "memory_mft_entry"
+	// EventMemoryCredPosture is an aggregated credential-hygiene posture summary
+	// derived from SAM hashdump or LSA cachedump in memory (never stores raw
+	// password hashes).
+	EventMemoryCredPosture = "memory_cred_posture"
+	// EventMinidumpSummary summarizes a parsed Windows Minidump (MDMP) binary,
+	// including OS version, architecture, PID, module/thread counts, RWX region
+	// counts, and LSASS credential-dump module signature matches.
+	EventMinidumpSummary = "minidump_summary"
+	// EventMinidumpModule is a loaded or high-interest module recorded in a
+	// Windows Minidump ModuleListStream.
+	EventMinidumpModule = "minidump_module"
+	// EventMinidumpMemoryRegion is an anomalous committed private executable
+	// virtual memory region recorded in a Windows Minidump MemoryInfoListStream.
+	EventMinidumpMemoryRegion = "minidump_memory_region"
+	// EventPagefileIndicator is a redacted high-signal indicator (YARA-lite hit,
+	// command fragment, cloud IMDS endpoint, or encrypted DMG header) found in a
+	// non-zero page of a pagefile, swapfile, hiberfil, or macOS sleepimage.
+	EventPagefileIndicator = "pagefile_indicator"
+
+	// Linux Wave 4 memory-image events (internal/parsers/volatility/linux_wave4.go).
+	// EventMemoryLinuxEBPF is a loaded eBPF program observed in Linux kernel
+	// memory at capture.
+	EventMemoryLinuxEBPF = "memory_linux_ebpf"
+	// EventMemoryLinuxNetfilterHook is an anomalous Linux Netfilter hook
+	// observed in kernel memory at capture (flagged as hooked, unbacked, or
+	// owned by a non-core module).
+	EventMemoryLinuxNetfilterHook = "memory_linux_netfilter_hook"
+	// EventMemoryLinuxMalfind is an anonymous or suspicious executable memory
+	// region reported by linux.malfind at capture.
+	EventMemoryLinuxMalfind = "memory_linux_malfind"
+	// EventMemoryLinuxProcMap is a high-signal anomalous process mapping,
+	// open file handle, or mapped ELF observed in Linux memory at capture
+	// (memfd fileless execution, deleted executable, or temp shared object).
+	EventMemoryLinuxProcMap = "memory_linux_proc_map"
+	// EventMemoryLinuxCapability is a non-standard or non-root Linux process
+	// holding dangerous kernel capabilities in memory at capture.
+	EventMemoryLinuxCapability = "memory_linux_capability"
+	// EventMemoryLinuxPtrace is an active ptrace attachment observed in Linux
+	// kernel memory at capture.
+	EventMemoryLinuxPtrace = "memory_linux_ptrace"
+	// EventMemoryLinuxMount is an anomalous Linux mount point observed in
+	// kernel memory at capture (e.g., /proc/<pid> bind-mount hiding or
+	// container-escape host/cgroup/docker.sock bind mount).
+	EventMemoryLinuxMount = "memory_linux_mount"
+	// EventMemoryLinuxIDTHook is an anomalous Linux Interrupt Descriptor Table
+	// (IDT) entry pointing outside core kernel modules or flagged as hooked.
+	EventMemoryLinuxIDTHook = "memory_linux_idt_hook"
+
+	// macOS memory-image events (internal/parsers/volatility/mac.go).
+	// EventMemoryMacKernelHook is an anomalous macOS syscall, Mach trap table,
+	// or sysctl handler observed in kernel memory at capture.
+	EventMemoryMacKernelHook = "memory_mac_kernel_hook"
+	// EventMemoryMacFilterHook is an anomalous macOS kauth listener, socket
+	// filter, or kernel timer observed in memory at capture.
+	EventMemoryMacFilterHook = "memory_mac_filter_hook"
+	// EventMemoryMacMalfind is a suspicious executable memory region reported
+	// by mac.malfind at capture.
+	EventMemoryMacMalfind = "memory_mac_malfind"
+	// EventMemoryMacKernelExtension is a loaded macOS kernel extension (kext)
+	// observed in memory at capture (mac.lsmod).
+	EventMemoryMacKernelExtension = "memory_mac_kext"
+	// EventMemoryMacFileHandle is a high-signal anomalous open file handle
+	// observed in macOS memory at capture (deleted binary, hidden dot
+	// executable, or temp/shared directory executable).
+	EventMemoryMacFileHandle = "memory_mac_file_handle"
+	// EventMemoryMacEnvar is a security-relevant environment variable observed
+	// in macOS process memory at capture (DYLD_*, LD_*, proxy, runtime hooks,
+	// or redacted secret-named variables).
+	EventMemoryMacEnvar = "memory_mac_envvar"
+
+	// EventMemoryFindEvilHit is an in-memory anomaly or YARA detection reported
+	// by MemProcFS FindEvil (findevil.txt / findevil.csv), such as PE injection,
+	// process hollowing, unbacked threads, patched PE headers, or YARA hits.
+	EventMemoryFindEvilHit = "memory_findevil_hit"
 
 	// EventImageGPSRecorded is a coordinate an image's EXIF GPS block
 	// recorded. The position is OBSERVED in the file; any country derived
@@ -1621,6 +1765,21 @@ const (
 	// DNS, or authentication events using explicit IP, DHCP lease, or
 	// host-identity attribution. See internal/correlate/network_endpoint.go.
 	CorrelationNetworkToEndpoint = "network_to_endpoint"
+	// CorrelationMemoryInjectionToC2 links in-memory code injection or
+	// FindEvil/malfind indicators to outbound C2 network activity.
+	CorrelationMemoryInjectionToC2 = "memory_injection_to_c2_chain"
+	// CorrelationBYOVDEDRBlinding links vulnerable kernel driver loading
+	// (BYOVD) to kernel callback, hook, or ETW blinding indicators in memory.
+	CorrelationBYOVDEDRBlinding = "byovd_edr_blinding_chain"
+	// CorrelationLSASSCredToLateral links LSASS credential access or minidump
+	// indicators to subsequent lateral-movement or explicit-credential activity.
+	CorrelationLSASSCredToLateral = "lsass_credential_theft_to_lateral_chain"
+	// CorrelationLinuxFilelessImplant links Linux fileless/memfd execution or
+	// kernel hooking in memory to network or persistence activity.
+	CorrelationLinuxFilelessImplant = "linux_fileless_implant_chain"
+	// CorrelationCloudToMemory links cloud control-plane or metadata access
+	// indicators to endpoint memory activity.
+	CorrelationCloudToMemory = "cloud_control_plane_to_memory_chain"
 )
 
 // Correlation is a deterministic relationship between two or more events,

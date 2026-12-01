@@ -591,6 +591,21 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Preserves Linux kernel utsname, panic timestamp, CPU count, and VMCOREINFO metadata (OSRELEASE, KERNELOFFSET, CRASHTIME) from kernel crash dumps.",
 		note: "Bounded metadata reader: inspects only the flattened makedumpfile header / disk_dump_header and VMCOREINFO block without loading full physical memory pages.",
 	},
+	model.ArtifactWindowsMinidump: {
+		label: "Windows Minidump (MDMP)", family: FamilyMemory, priority: PriorityCritical,
+		why:  "A process or kernel minidump records loaded modules, threads, and virtual memory regions — including unauthorized LSASS credential dumps.",
+		note: "Extracts system info, loaded modules, thread counts, anomalous executable memory regions, and LSASS credential-dump fingerprints directly from MDMP binary streams.",
+	},
+	model.ArtifactWindowsPagefile: {
+		label: "Page / Swap / Hibernation File", family: FamilyMemory, priority: PriorityHigh,
+		why:  "Paged or hibernated RAM fragments retain transient command lines, URLs, cloud metadata queries, and payload signatures after process exit.",
+		note: "Bounded streaming triage scans non-zero pages for command fragments, YARA-lite signatures, cloud metadata endpoints, and encrypted DMG headers; hits record page presence only, not execution.",
+	},
+	model.ArtifactMemProcFS: {
+		label: "MemProcFS Forensic Output", family: FamilyMemory, priority: PriorityCritical,
+		why:  "MemProcFS forensic exports capture running processes, sockets, services, unified memory timelines, and FindEvil injection or YARA detections from RAM.",
+		note: "Reads MemProcFS -forensic 1 outputs (findevil.txt, process.csv, net.csv, services.csv, timeline_all.csv) and normalizes them into Tracefall's shared memory event schema.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

@@ -82,6 +82,32 @@ var typedInputTypes = []string{
 	sqlXEEvent,
 	sqlAuditEvent,
 	sqlClientDiagnostic,
+	// Memory, minidump, and cloud control-plane event types read by
+	// BuildMemoryThreeWayChains (M19 & FOR509).
+	model.EventMemoryInjection,
+	"memory_process_hollowing_signal",
+	"memory_unlinked_module",
+	"memory_vad_region",
+	"memory_findevil_hit",
+	"memory_kernel_module",
+	"memory_driver_without_module",
+	"memory_kernel_callback",
+	"memory_etw_patch",
+	"memory_syscall_evasion",
+	"memory_handle",
+	"memory_skeleton_key",
+	"minidump_summary",
+	"memory_linux_proc_map",
+	"memory_linux_ebpf",
+	"memory_linux_malfind",
+	model.EventMemoryConsole,
+	"cloud_audit",
+	"cloud_control_plane",
+	"cloud_api_call",
+	"aws_cloudtrail",
+	"azure_activity",
+	"gcp_audit",
+	"k8s_audit",
 }
 
 // NeedsExtra requests identity metadata even for non-typed observations.
@@ -165,6 +191,7 @@ func RunFrom(caseID string, src model.EventSource) ([]model.Correlation, error) 
 	out = append(out, BuildClockSkew(caseID, typed, reg)...)
 	out = append(out, BuildHostRelations(caseID, typed, reg)...)
 	out = append(out, BuildNetworkToEndpoint(caseID, typed, reg)...)
+	out = append(out, BuildMemoryThreeWayChains(caseID, typed, reg)...)
 
 	// Web objects seen in a capture, and the host events that later name the
 	// same file. Both loads are narrow: only capture requests, and only host

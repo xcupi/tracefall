@@ -221,6 +221,9 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 	if strings.EqualFold(a.Info["OS"], "linux") || hasLinuxPlugins(rowsOf) {
 		return parseLinuxAnalysis(a, rowsOf, pluginName, statuses, failed)
 	}
+	if strings.EqualFold(a.Info["OS"], "macos") || strings.EqualFold(a.Info["OS"], "darwin") || hasMacPlugins(rowsOf) {
+		return parseMacAnalysis(a, rowsOf, pluginName, statuses, failed)
+	}
 
 	var out parsers.ParseResult
 	skipped := 0

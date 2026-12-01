@@ -537,6 +537,9 @@ func parseLinuxAnalysis(
 		envEmitted++
 	}
 
+	// ---- 10b. Wave 4 Linux plugins (eBPF, netfilter, malfind, maps/lsof/elfs, capabilities, ptrace, mountinfo, check_idt)
+	mapLinuxWave4(rowsOf, pluginName, snapshot, snapshotBasis, haveSnapshot, commByPID, add, &skipped)
+
 	// ---- 11. Host IP addresses from linux.ip.Addr
 	var hostIPs []string
 	seenIP := map[string]bool{}
