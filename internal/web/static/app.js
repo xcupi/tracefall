@@ -975,6 +975,11 @@ const ARTIFACT_TYPE_LABELS = {
   windows_minidump: "Windows Minidump (MDMP)",
   windows_pagefile: "Page / Swap / Hibernation File",
   memprocfs_forensic: "MemProcFS Forensic Output",
+  linux_system_config: "Linux System & Account Configuration",
+  linux_login_history: "Linux Binary Login History (btmp / lastlog)",
+  mysql_log: "MySQL / MariaDB Server Log",
+  linux_elf_binary: "Linux ELF Binary (Static Triage)",
+  linux_live_response: "Linux Live Response / UAC Triage",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1357,6 +1362,21 @@ const EVENT_CATEGORIES = {
   edr_quarantine_manifest: "filesystem",
   edr_quarantine_binary: "execution",
   edr_quarantine_script_ioc: "execution",
+  linux_passwd_entry: "account",
+  linux_shadow_posture: "account",
+  linux_group_entry: "account",
+  linux_sudoers_rule: "account",
+  linux_sshd_config: "system",
+  linux_timezone: "system",
+  linux_lastlog: "authentication",
+  linux_ext4_capability: "filesystem",
+  linux_inode_anomaly: "filesystem",
+  linux_persistence_entry: "persistence",
+  linux_audit_tty: "execution",
+  linux_audit_kernel: "system",
+  mysql_log_entry: "system",
+  linux_elf_triage: "execution",
+  linux_live_metadata: "system",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
@@ -11492,6 +11512,9 @@ const CORR_LABELS = {
   lsass_credential_theft_to_lateral_chain: "LSASS credential theft to lateral movement",
   linux_fileless_implant_chain: "Linux fileless implant chain",
   cloud_control_plane_to_memory_chain: "Cloud control plane to endpoint memory",
+  linux_ssh_to_persistence_chain: "Linux SSH to persistence chain",
+  linux_web_or_db_to_root_escalation_chain: "Linux web/DB exploit to root escalation",
+  linux_timestomp_or_logwipe_chain: "Linux anti-forensics (timestomp / log wipe)",
 };
 
 // renderCorrelationsTab splits correlations into activity chains (a

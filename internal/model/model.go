@@ -818,6 +818,30 @@ const (
 	// (findevil.txt, findevil.csv, process.csv, net.csv, services.csv, and
 	// timeline_all.csv) normalized into Tracefall's shared memory event schema.
 	ArtifactMemProcFS = "memprocfs_forensic"
+
+	// ArtifactLinuxSystemConfig covers static Linux host and account
+	// configuration files (/etc/passwd, /etc/shadow with hashes redacted at read
+	// time, /etc/group, /etc/sudoers, /etc/ssh/sshd_config, /etc/localtime TZif,
+	// and /etc/timezone).
+	ArtifactLinuxSystemConfig = "linux_system_config"
+
+	// ArtifactLinuxLoginHistory covers binary Linux login history files outside
+	// wtmp: failed login attempts (btmp / btmp.<N>) and per-UID last login
+	// records (lastlog).
+	ArtifactLinuxLoginHistory = "linux_login_history"
+
+	// ArtifactMySQLLog covers standalone MySQL and MariaDB server log files
+	// (error log, general query log, and slow query log).
+	ArtifactMySQLLog = "mysql_log"
+
+	// ArtifactLinuxELFBinary covers Linux ELF binaries inspected read-only for
+	// static triage metadata (headers, segments, dynamic linker entries, and
+	// symbols) without executing them.
+	ArtifactLinuxELFBinary = "linux_elf_binary"
+
+	// ArtifactLinuxLiveResponse covers UAC and standard Linux live-response
+	// triage command outputs (uac.log, ps, ss/netstat, lsmod, mount).
+	ArtifactLinuxLiveResponse = "linux_live_response"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1307,6 +1331,52 @@ const (
 	// process hollowing, unbacked threads, patched PE headers, or YARA hits.
 	EventMemoryFindEvilHit = "memory_findevil_hit"
 
+	// Linux Deep Forensics Wave 1 events (system configuration, binary login
+	// history, and ext4 filesystem metadata).
+	// EventLinuxPasswdEntry is a local Unix account record from /etc/passwd.
+	EventLinuxPasswdEntry = "linux_passwd_entry"
+	// EventLinuxShadowPosture is a password-posture record from /etc/shadow
+	// with password hashes classified and redacted at read time.
+	EventLinuxShadowPosture = "linux_shadow_posture"
+	// EventLinuxGroupEntry is a local Unix group membership record from /etc/group.
+	EventLinuxGroupEntry = "linux_group_entry"
+	// EventLinuxSudoersRule is an authorization or Defaults rule from /etc/sudoers
+	// or /etc/sudoers.d/*.
+	EventLinuxSudoersRule = "linux_sudoers_rule"
+	// EventLinuxSSHDConfig is a security-relevant directive from /etc/ssh/sshd_config
+	// or /etc/ssh/sshd_config.d/*.conf.
+	EventLinuxSSHDConfig = "linux_sshd_config"
+	// EventLinuxTimezone is host timezone configuration parsed from /etc/localtime
+	// (RFC 8536 TZif binary) or /etc/timezone.
+	EventLinuxTimezone = "linux_timezone"
+	// EventLinuxLastLog is a per-UID most recent login record from /var/log/lastlog.
+	EventLinuxLastLog = "linux_lastlog"
+	// EventLinuxExt4Capability is a Linux file capability (security.capability)
+	// stored in an ext4 extended attribute.
+	EventLinuxExt4Capability = "linux_ext4_capability"
+	// EventLinuxInodeAnomaly is a Linux filesystem inode metadata anomaly
+	// (e.g., timestamp stomping or suspicious permission/attribute state).
+	EventLinuxInodeAnomaly = "linux_inode_anomaly"
+	// EventLinuxPersistenceEntry is a Linux persistence mechanism entry parsed
+	// from shell/PAM/init/library/module/rc configuration artifacts.
+	EventLinuxPersistenceEntry = "linux_persistence_entry"
+	// EventLinuxAuditTTY is a TTY keystroke audit record emitted by Linux
+	// auditd (pam_tty_audit, type=TTY) with password-entry segments redacted.
+	EventLinuxAuditTTY = "linux_audit_tty"
+	// EventLinuxAuditKernel is a Linux auditd kernel, firewall, service, or
+	// audit-subsystem configuration record (BPF, NETFILTER_CFG, SERVICE_STOP,
+	// CONFIG_CHANGE).
+	EventLinuxAuditKernel = "linux_audit_kernel"
+	// EventMySQLLogEntry is one MySQL or MariaDB error log, general query log,
+	// or slow query log record with SQL password redaction applied.
+	EventMySQLLogEntry = "mysql_log_entry"
+	// EventLinuxELFTriage is a static ELF binary inspection record summarizing
+	// headers, RWX segments, packing indicators, RPATH/RUNPATH, and symbols.
+	EventLinuxELFTriage = "linux_elf_triage"
+	// EventLinuxLiveMetadata is a Linux live-response or UAC triage metadata
+	// record (such as UAC collection metadata or loaded kernel module entries).
+	EventLinuxLiveMetadata = "linux_live_metadata"
+
 	// EventImageGPSRecorded is a coordinate an image's EXIF GPS block
 	// recorded. The position is OBSERVED in the file; any country derived
 	// from it is DERIVED, and the event keeps the two apart.
@@ -1780,6 +1850,15 @@ const (
 	// CorrelationCloudToMemory links cloud control-plane or metadata access
 	// indicators to endpoint memory activity.
 	CorrelationCloudToMemory = "cloud_control_plane_to_memory_chain"
+	// CorrelationLinuxSSHToPersistence links Linux SSH login activity to
+	// subsequent persistence installation (cron, systemd, SSH keys, or shell init).
+	CorrelationLinuxSSHToPersistence = "linux_ssh_to_persistence_chain"
+	// CorrelationLinuxWebDBToRoot links Linux web server or database
+	// exploitation activity to subsequent root privilege escalation.
+	CorrelationLinuxWebDBToRoot = "linux_web_or_db_to_root_escalation_chain"
+	// CorrelationLinuxTimestompOrLogWipe links Linux anti-forensics indicators
+	// such as timestamp manipulation or log wiping to surrounding host activity.
+	CorrelationLinuxTimestompOrLogWipe = "linux_timestomp_or_logwipe_chain"
 )
 
 // Correlation is a deterministic relationship between two or more events,

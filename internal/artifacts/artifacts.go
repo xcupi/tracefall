@@ -606,6 +606,31 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "MemProcFS forensic exports capture running processes, sockets, services, unified memory timelines, and FindEvil injection or YARA detections from RAM.",
 		note: "Reads MemProcFS -forensic 1 outputs (findevil.txt, process.csv, net.csv, services.csv, timeline_all.csv) and normalizes them into Tracefall's shared memory event schema.",
 	},
+	model.ArtifactLinuxSystemConfig: {
+		label: "Linux System & Account Configuration", family: FamilyOther, priority: PriorityHigh,
+		why:  "Records local Unix accounts, privileged group memberships, redacted shadow posture, sudoers authorizations, SSH daemon settings, and host timezone configuration.",
+		note: "Reads /etc/passwd, /etc/shadow (hashes redacted at read time), /etc/group, /etc/sudoers, /etc/ssh/sshd_config, /etc/localtime (TZif), and /etc/timezone as static configuration snapshots.",
+	},
+	model.ArtifactLinuxLoginHistory: {
+		label: "Linux Binary Login History (btmp / lastlog)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Records failed authentication attempts (btmp) and per-UID last login timestamps and source hosts (lastlog) independent of text syslog tampering.",
+		note: "Reads glibc 384-byte btmp records as failed logon events and sparse-aware 292-byte lastlog records without expanding sparse high-UID zero blocks.",
+	},
+	model.ArtifactMySQLLog: {
+		label: "MySQL / MariaDB Server Log", family: FamilyLog, priority: PriorityHigh,
+		why:  "Records MySQL and MariaDB authentication failures, SQL queries, UDF/plugin loads, and file-write attempts such as INTO OUTFILE webshell drops.",
+		note: "Reads standalone MySQL/MariaDB error logs, general query logs, and slow query logs with SQL password redaction.",
+	},
+	model.ArtifactLinuxELFBinary: {
+		label: "Linux ELF Binary (Static Triage)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Static ELF header, segment, dynamic-linker, and symbol inspection reveals RWX segments, UPX packing, RPATH hijacking, and PAM/shared-object implants without execution.",
+		note: "Read-only bounded inspection of ELF binaries collected from staging, quarantine, or recovered paths; never executes binaries.",
+	},
+	model.ArtifactLinuxLiveResponse: {
+		label: "Linux Live Response / UAC Triage", family: FamilyOther, priority: PriorityHigh,
+		why:  "Captures live Linux process trees, active network sockets, loaded kernel modules, mounts, and UAC collection metadata at incident triage time.",
+		note: "Strictly content-confirmed ingestion of UAC and standard Linux live-response command outputs (ps, ss/netstat, lsmod, mount, uac.log) normalized into Tracefall's shared event model.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

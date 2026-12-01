@@ -28,6 +28,7 @@ import (
 	"tracefall/internal/regf"
 	"tracefall/internal/report"
 	"tracefall/internal/wmirepo"
+	"tracefall/internal/xfs"
 )
 
 // Disk images (roadmap item 3).
@@ -301,6 +302,16 @@ func openDiskImage(paths []string) (image.Image, partition.Table, []openedVolume
 			v, err := ext4.Open(p.Reader(img), p.SizeBytes)
 			if err != nil {
 				notes = append(notes, fmt.Sprintf("partition %d: the ext volume could not be opened (%v)", p.Index, err))
+				continue
+			}
+			for _, n := range v.Notes {
+				notes = append(notes, fmt.Sprintf("partition %d (%s): %s", p.Index, v.Version, n))
+			}
+			vols = append(vols, openedVolume{part: p, vol: v})
+		case "xfs":
+			v, err := xfs.Open(p.Reader(img), p.SizeBytes)
+			if err != nil {
+				notes = append(notes, fmt.Sprintf("partition %d: the xfs volume could not be opened (%v)", p.Index, err))
 				continue
 			}
 			for _, n := range v.Notes {

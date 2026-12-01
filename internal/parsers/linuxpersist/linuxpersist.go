@@ -31,6 +31,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"tracefall/internal/cmdsem"
 	"tracefall/internal/model"
 	"tracefall/internal/parsers"
 )
@@ -56,6 +57,13 @@ const (
 	kindSystemdTimer
 	kindSSHAuthorizedKeys
 	kindRCLocal
+	kindPAMConfig
+	kindUdevRule
+	kindLDPreload
+	kindShellProfile
+	kindXinetd
+	kindSystemdGenerator
+	kindSSHRC
 )
 
 var (
@@ -194,7 +202,9 @@ func classifyPath(relPath string) artifactKind {
 		return kindRCLocal
 	}
 
-	return kindUnknown
+	// 5. Wave 2 advanced persistence mechanisms (PAM, udev, ld.so.preload,
+	// shell profiles, xinetd/inetd, systemd generators, SSH rc).
+	return classifyWave2Path(p, base)
 }
 
 // Parse parses a Linux persistence file using its path to determine format.
@@ -244,6 +254,20 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 		return parseAuthorizedKeys(f, sourcePath)
 	case kindRCLocal:
 		return parseRCLocal(f, sourcePath)
+	case kindPAMConfig:
+		return parsePAMConfig(f, sourcePath)
+	case kindUdevRule:
+		return parseUdevRules(f, sourcePath)
+	case kindLDPreload:
+		return parseLDPreload(f, sourcePath)
+	case kindShellProfile:
+		return parseShellProfile(f, sourcePath)
+	case kindXinetd:
+		return parseXinetd(f, sourcePath)
+	case kindSystemdGenerator:
+		return parseSystemdGenerator(f, sourcePath)
+	case kindSSHRC:
+		return parseSSHRC(f, sourcePath)
 	default:
 		return parsers.ParseResult{}, fmt.Errorf("linuxpersist: unsupported kind for %q", sourcePath)
 	}
@@ -791,6 +815,7 @@ func parseAuthorizedKeys(r io.Reader, sourcePath string) (parsers.ParseResult, e
 			"key_comment":            parsed.comment,
 			"key_options":            parsed.rawOptions,
 			"forced_command":         parsed.forcedCommand,
+			"ssh_command":            cmdsem.Redact(parsed.forcedCommand),
 			"from_restriction":       parsed.fromRestriction,
 			"key_fingerprint_sha256": parsed.fingerprintSHA256,
 			"key_blob_sha256_hex":    parsed.blobSHA256Hex,
@@ -828,6 +853,7 @@ func parseAuthorizedKeys(r io.Reader, sourcePath string) (parsers.ParseResult, e
 			"key_fingerprint_sha256": parsed.fingerprintSHA256,
 			"key_options":            parsed.rawOptions,
 			"forced_command":         parsed.forcedCommand,
+			"ssh_command":            cmdsem.Redact(parsed.forcedCommand),
 			"from_restriction":       parsed.fromRestriction,
 			"comment":                parsed.comment,
 		})

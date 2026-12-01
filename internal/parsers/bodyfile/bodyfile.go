@@ -26,6 +26,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -314,14 +315,16 @@ func parseBodyfileLine(line string, lineNo int, filterStaticOS bool) (ev model.E
 	// Separate symlink display suffix ("/bin -> usr/bin") from file path.
 	filePath := rawName
 	symlinkTarget := ""
-	if strings.HasPrefix(mode, "l") || strings.HasPrefix(mode, "l/") {
-		if idx := strings.Index(rawName, " -> "); idx > 0 {
-			filePath = rawName[:idx]
-			symlinkTarget = rawName[idx+4:]
-		}
+	if idx := strings.Index(rawName, " -> "); idx > 0 {
+		filePath = rawName[:idx]
+		symlinkTarget = rawName[idx+4:]
 	}
 
-	if filterStaticOS && isStaticOSNoisePath(filePath) {
+	pm := parseModeString(mode)
+	sizeBytes, sizeErr := strconv.ParseInt(sizeStr, 10, 64)
+	afFlags := computeAntiForensicFlags(filePath, symlinkTarget, pm, sizeBytes, sizeErr == nil)
+
+	if filterStaticOS && len(afFlags) == 0 && isStaticOSNoisePath(filePath) {
 		return model.Event{}, false, true
 	}
 
@@ -367,6 +370,15 @@ func parseBodyfileLine(line string, lineNo int, filterStaticOS bool) (ev model.E
 	if symlinkTarget != "" {
 		extra["symlink_target"] = clip(symlinkTarget, maxFieldLen)
 	}
+	if pm.isSUID {
+		extra["is_suid"] = "true"
+	}
+	if pm.isSGID {
+		extra["is_sgid"] = "true"
+	}
+	if len(afFlags) > 0 {
+		extra["anti_forensic_flag"] = strings.Join(afFlags, ",")
+	}
 	if hasA {
 		extra["atime"] = atime.Format(time.RFC3339Nano)
 	}
@@ -390,6 +402,221 @@ func parseBodyfileLine(line string, lineNo int, filterStaticOS bool) (ev model.E
 		Confidence:      0.95,
 		Extra:           extra,
 	}, true, false
+}
+
+type parsedMode struct {
+	isRegular bool
+	isSymlink bool
+	isSUID    bool
+	isSGID    bool
+}
+
+// parseModeString extracts file type (regular vs symlink) and SUID/SGID bits
+// from standard Unix modes (-rwsr-xr-x, lrwxrwxrwx) and Sleuth Kit fls modes
+// (r/rrwsr-xr-x, r/-rwsr-xr-x, l/lrwxrwxrwx, rrw-r--r--).
+func parseModeString(mode string) parsedMode {
+	m := strings.TrimRight(strings.TrimSpace(mode), ".+")
+	if m == "" {
+		return parsedMode{}
+	}
+	var pm parsedMode
+	var perm string
+
+	if slash := strings.IndexByte(m, '/'); slash >= 0 {
+		left := m[:slash]
+		right := m[slash+1:]
+		nonReg := func(c byte) bool {
+			return c == 'l' || c == 'd' || c == 'c' || c == 'b' || c == 'p' || c == 's'
+		}
+		if len(right) >= 10 {
+			typeChar := right[0]
+			perm = right[1:10]
+			pm.isSymlink = left == "l" || typeChar == 'l'
+			leftNonReg := len(left) == 1 && nonReg(left[0])
+			pm.isRegular = !leftNonReg && !nonReg(typeChar) && (left == "r" || typeChar == '-' || typeChar == 'r')
+		} else if len(right) == 9 {
+			perm = right
+			pm.isSymlink = left == "l"
+			pm.isRegular = left == "r" || left == "-"
+		}
+	} else if len(m) >= 10 {
+		typeChar := m[0]
+		perm = m[1:10]
+		pm.isSymlink = typeChar == 'l'
+		pm.isRegular = typeChar == '-' || (typeChar == 'r' && (m[1] == 'r' || m[1] == '-'))
+	} else if len(m) == 9 {
+		perm = m
+	}
+
+	if len(perm) == 9 {
+		pm.isSUID = perm[2] == 's' || perm[2] == 'S'
+		pm.isSGID = perm[5] == 's' || perm[5] == 'S'
+	}
+	return pm
+}
+
+var (
+	coreLogBasenames = map[string]bool{
+		"wtmp":      true,
+		"btmp":      true,
+		"lastlog":   true,
+		"auth.log":  true,
+		"syslog":    true,
+		"secure":    true,
+		"messages":  true,
+		"audit.log": true,
+	}
+
+	coreZeroLogPaths = map[string]bool{
+		"/var/log/wtmp":            true,
+		"/var/log/btmp":            true,
+		"/var/log/lastlog":         true,
+		"/var/log/auth.log":        true,
+		"/var/log/secure":          true,
+		"/var/log/audit/audit.log": true,
+		"/var/log/syslog":          true,
+		"/var/log/messages":        true,
+	}
+
+	dotHiddenSystemPrefixes = []string{
+		"/lib/",
+		"/lib64/",
+		"/usr/lib/",
+		"/dev/shm/",
+		"/var/tmp/",
+		"/tmp/",
+		"/etc/",
+		"/var/log/",
+	}
+
+	benignDotComponents = map[string]bool{
+		".build-id":    true,
+		".pwd.lock":    true,
+		".updated":     true,
+		".gitkeep":     true,
+		".x11-unix":    true,
+		".ice-unix":    true,
+		".font-unix":   true,
+		".test-unix":   true,
+		".xim-unix":    true,
+		".trash":       true,
+		".placeholder": true,
+		".keep":        true,
+	}
+
+	suspiciousSUIDPrefixes = []string{
+		"/tmp/",
+		"/var/tmp/",
+		"/dev/shm/",
+		"/home/",
+		"/root/",
+		"/opt/",
+		"/var/www/",
+	}
+
+	suspiciousSUIDInterpreters = map[string]bool{
+		"bash":    true,
+		"sh":      true,
+		"dash":    true,
+		"zsh":     true,
+		"python":  true,
+		"python3": true,
+		"perl":    true,
+		"ruby":    true,
+		"php":     true,
+		"node":    true,
+		"vim":     true,
+		"find":    true,
+		"awk":     true,
+		"tar":     true,
+		"nc":      true,
+		"ncat":    true,
+		"socat":   true,
+		"env":     true,
+		"cp":      true,
+		"chmod":   true,
+	}
+)
+
+func computeAntiForensicFlags(filePath, symlinkTarget string, pm parsedMode, sizeBytes int64, hasSize bool) []string {
+	norm := strings.ReplaceAll(filePath, `\`, "/")
+	if !strings.HasPrefix(norm, "/") {
+		norm = "/" + norm
+	}
+	lp := strings.ToLower(norm)
+	base := strings.ToLower(path.Base(norm))
+
+	var flags []string
+
+	// 1. log_devnull_symlink: log symlink redirected to /dev/null.
+	if (pm.isSymlink || symlinkTarget != "") && strings.EqualFold(strings.TrimSpace(symlinkTarget), "/dev/null") {
+		if strings.HasPrefix(lp, "/var/log/") || coreLogBasenames[base] {
+			flags = append(flags, "log_devnull_symlink")
+		}
+	}
+
+	// 2. dev_regular_file: regular file directly under /dev/ (excluding tmpfs mounts).
+	if pm.isRegular && !pm.isSymlink && strings.HasPrefix(lp, "/dev/") {
+		if !strings.HasPrefix(lp, "/dev/shm/") && lp != "/dev/shm" &&
+			!strings.HasPrefix(lp, "/dev/mqueue/") && lp != "/dev/mqueue" &&
+			!strings.HasPrefix(lp, "/dev/hugepages/") && lp != "/dev/hugepages" {
+			flags = append(flags, "dev_regular_file")
+		}
+	}
+
+	// 3. dot_hidden_system_path: dot-hidden component under watched system trees.
+	if hasSuspiciousDotComponent(lp) {
+		flags = append(flags, "dot_hidden_system_path")
+	}
+
+	// 4. suspicious_suid: SUID/SGID in writable/user paths or on shells/interpreters.
+	if pm.isSUID || pm.isSGID {
+		if hasAnyPrefix(lp, suspiciousSUIDPrefixes) || isSuspiciousSUIDBinary(base) {
+			flags = append(flags, "suspicious_suid")
+		}
+	}
+
+	// 5. zeroed_log_file: zero-byte regular file at a core Linux log path.
+	if pm.isRegular && !pm.isSymlink && hasSize && sizeBytes == 0 && coreZeroLogPaths[lp] {
+		flags = append(flags, "zeroed_log_file")
+	}
+
+	return flags
+}
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSuspiciousDotComponent(lp string) bool {
+	if !hasAnyPrefix(lp, dotHiddenSystemPrefixes) {
+		return false
+	}
+	for _, comp := range strings.Split(lp, "/") {
+		if len(comp) < 2 || comp[0] != '.' || comp == ".." {
+			continue
+		}
+		if benignDotComponents[comp] || strings.HasPrefix(comp, ".trash-") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func isSuspiciousSUIDBinary(base string) bool {
+	if suspiciousSUIDInterpreters[base] {
+		return true
+	}
+	if strings.HasPrefix(base, "python3.") || strings.HasPrefix(base, "python2.") {
+		return true
+	}
+	return false
 }
 
 // isStaticOSNoisePath skips high-volume read-only OS package/kernel-header
