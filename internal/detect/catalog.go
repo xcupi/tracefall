@@ -1776,6 +1776,52 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Read-only Get-PSReadLineOption queries and routine SaveIncrementally configurations are excluded. Bypassing AMSI or wiping PowerShell command history directly blinds antimalware inspection and forensic auditing.",
 		Techniques: []string{"T1562.001", "T1562.003"},
 	},
+	"win-vss-shadow-deletion-or-gap": {
+		Title:        "Windows Volume Shadow Copy deletion or recovery inhibition",
+		Detects:      "Process creations, PowerShell scripts, transcripts, or console history deleting Volume Shadow Copies (vssadmin delete shadows, vssadmin resize shadowstorage to tiny maxsize, wmic shadowcopy delete, wbadmin delete catalog/systemstatebackup, Win32_ShadowCopy deletion) or disabling Windows recovery via bcdedit.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"Direct shadow copy deletion, backup catalog wipe, or bcdedit recovery suppression (severity to critical)"},
+		Basis:      "Read-only shadow listing commands (vssadmin list shadows) are excluded. Destroying Volume Shadow Copies or inhibiting OS recovery is a canonical ransomware precursor (T1490).",
+		Techniques: []string{"T1490"},
+	},
+	"win-bitlocker-ransomware-or-recovery-abuse": {
+		Title:        "BitLocker encryption abuse or recovery protector tampering",
+		Detects:      "Process creations, PowerShell scripts, transcripts, or console history forcing BitLocker volume encryption (manage-bde -on / Enable-BitLocker with recovery password or skip-hardware-test flags), adding recovery protectors programmatically, harvesting recovery keys (manage-bde -protectors -get / Get-BitLockerVolume KeyProtector), or suspending/disabling protectors.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"Forced BitLocker encryption or programmatic recovery password injection (severity to critical)"},
+		Basis:      "Read-only status checks (manage-bde -status) are excluded. Living-off-the-land BitLocker encryption and protector harvesting are actively leveraged in ransomware and post-exploitation operations.",
+		Techniques: []string{"T1486", "T1562.001"},
+	},
+	"win-sqlite-wal-deleted-record-recovery": {
+		Title:        "High-signal deleted/historical records carved from SQLite WAL",
+		Detects:      "Historical salt-mismatched SQLite Write-Ahead Log (-wal) frames or B-tree leaf freeblock deleted records carrying high-signal forensic indicators (tunneling domains, bare-IP URLs, staging paths under Users\\Public or ProgramData, or executable/script/archive/credential filenames).",
+		BaseSeverity: "medium", BaseConfidence: "high", MaxSeverity: "medium", MaxConfidence: "high",
+		Basis:      "Active routine WAL frames without high-signal indicators are excluded. Historical pre-checkpoint WAL frames and B-tree freeblocks preserve evidence after browser or application history deletion.",
+		Techniques: []string{"T1070.004"},
+	},
+	"win-onedrive-personal-or-mass-exfil": {
+		Title:        "OneDrive Personal sync or suspicious cloud exfiltration activity",
+		Detects:      "Personal OneDrive accounts configured on an endpoint (SyncDiagnostics.log / settings/Personal/*.ini), high upload volumes (>= 50 MiB) or bulk file synchronization bursts (>= 15 files), or sensitive archives, databases, and credential stores synced or shared via OneDrive.",
+		BaseSeverity: "medium", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Personal OneDrive paired with sensitive files or bulk upload, or multiple sensitive archives synced (severity to high)"},
+		Basis:      "Routine small Business OneDrive office-document synchronization is excluded. Unmanaged Personal OneDrive syncing and bulk staging into cloud sync directories represent major insider and adversary exfiltration channels.",
+		Techniques: []string{"T1567.002"},
+	},
+	"win-collab-suspicious-download-or-phishing": {
+		Title:        "Suspicious payload download or phishing link in collaboration app",
+		Detects:      "Microsoft Teams or Slack Desktop file downloads, attachments, or messages referencing high-risk executables, installers, disk images, scripts, or archives (.exe, .msi, .iso, .lnk, .ps1, .bat, .vbs, .hta, .js, .zip, .7z, .rar) or tunneling/bare-IP delivery URLs.",
+		BaseSeverity: "medium", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Direct executable/script/installer payload, external sender, or tunneling/bare-IP URL (severity to high)"},
+		Basis:      "Routine internal document attachments (.pdf, .docx, .xlsx) on standard corporate URLs are excluded. External social-engineering delivery over Teams and Slack is a leading enterprise initial-access vector.",
+		Techniques: []string{"T1566.002", "T1105", "T1204.002"},
+	},
+	"win-collab-external-data-sharing": {
+		Title:        "External or federated sharing of sensitive data in collaboration app",
+		Detects:      "Microsoft Teams or Slack Desktop messages or file transfers involving external, federated, guest, or Slack Connect participants combined with sensitive archives, databases, exports, or credential files.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Internal-only collaboration messages and non-sensitive attachments are excluded. Transferring archives, database dumps, or credential material to external tenants or guests indicates potential data exfiltration.",
+		Techniques: []string{"T1567", "T1530"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

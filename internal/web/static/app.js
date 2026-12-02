@@ -1002,6 +1002,10 @@ const ARTIFACT_TYPE_LABELS = {
   ios_logical_backup: "iOS Logical Backup (Manifest.db / Info.plist)",
   apple_sysdiagnose: "Apple Sysdiagnose / Crash Report (.ips)",
   apple_encrypted_dmg: "macOS Encrypted Disk Image (DMG / UDIF)",
+  sqlite_wal: "SQLite Write-Ahead Log (-wal) Carved Records",
+  ms_teams: "Microsoft Teams Desktop (Classic & New Teams)",
+  slack_desktop: "Slack Desktop Client (Workspaces, Downloads & LevelDB)",
+  onedrive: "Microsoft OneDrive Sync Client (Logs, INI, DB & ODL)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1421,6 +1425,12 @@ const EVENT_CATEGORIES = {
   ios_backup_entry: "filesystem",
   apple_sysdiagnose_entry: "system",
   apple_dmg_metadata: "filesystem",
+  sqlite_wal_carved_record: "filesystem",
+  collab_message: "user_activity",
+  collab_file_transfer: "browser_download",
+  collab_session: "authentication",
+  cloud_sync_config: "system",
+  cloud_sync_activity: "filesystem",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
@@ -11615,6 +11625,8 @@ const CORR_LABELS = {
   macos_tcc_tamper_to_exfil_chain: "macOS TCC tamper to exfiltration chain",
   macos_memory_to_disk_chain: "macOS memory anomaly to disk persistence chain",
   ios_sysdiagnose_exploit_chain: "iOS / macOS sysdiagnose crash to network chain",
+  collab_delivery_to_execution_chain: "Collaboration (Teams/Slack) delivery to host execution chain",
+  vss_tamper_to_ransomware_chain: "VSS shadow-copy tampering to ransomware/exfil chain",
 };
 
 // renderCorrelationsTab splits correlations into activity chains (a

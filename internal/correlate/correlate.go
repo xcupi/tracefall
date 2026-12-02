@@ -171,6 +171,15 @@ var typedInputTypes = []string{
 	model.EventMemoryMacKernelExtension,
 	model.EventMemoryMacFileHandle,
 	model.EventMemoryMacEnvar,
+	// Windows FOR500/FOR508 collaboration, cloud-sync, SQLite WAL, and recovery-tamper events.
+	model.EventCollabFileTransfer,
+	model.EventCollabMessage,
+	model.EventPrefetchExecution,
+	model.EventAntimalwareDetection,
+	model.EventSQLiteWALCarved,
+	model.EventCloudSyncConfig,
+	model.EventCloudSyncActivity,
+	model.EventPowerShellTranscript,
 }
 
 // NeedsExtra requests identity metadata even for non-typed observations.
@@ -258,6 +267,7 @@ func RunFrom(caseID string, src model.EventSource) ([]model.Correlation, error) 
 	out = append(out, BuildLinuxCrossArtifactChains(caseID, typed, reg)...)
 	out = append(out, BuildCloudCorrelationChains(caseID, typed, reg)...)
 	out = append(out, BuildAppleCorrelationChains(caseID, typed, reg)...)
+	out = append(out, BuildWindowsFOR508Chains(caseID, typed, reg)...)
 
 	// Web objects seen in a capture, and the host events that later name the
 	// same file. Both loads are narrow: only capture requests, and only host

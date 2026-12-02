@@ -936,6 +936,25 @@ const (
 	// ArtifactAppleEncryptedDMG covers macOS encrypted disk image headers
 	// (encrcdsa v2 / cdsaencr v1) and UDIF koly trailer metadata.
 	ArtifactAppleEncryptedDMG = "apple_encrypted_dmg"
+
+	// ArtifactSQLiteWAL covers SQLite Write-Ahead Log (-wal) files carved for
+	// active, historical (salt-mismatched pre-checkpoint), and B-tree freeblock
+	// deleted forensic records (URLs, emails, paths, and deleted text).
+	ArtifactSQLiteWAL = "sqlite_wal"
+
+	// ArtifactMSTeams covers Microsoft Teams Classic and New Teams desktop
+	// forensic artifacts (logs.txt / MSTeams_*.log, storage.json /
+	// desktop-config.json, and IndexedDB/LevelDB message/file records).
+	ArtifactMSTeams = "ms_teams"
+
+	// ArtifactSlackDesktop covers Slack Desktop client forensic artifacts
+	// (root-state.json, slack-downloads, and IndexedDB/LevelDB message/file records).
+	ArtifactSlackDesktop = "slack_desktop"
+
+	// ArtifactOneDrive covers Microsoft OneDrive desktop sync client artifacts
+	// (SyncDiagnostics.log, Business/Personal *.ini sync scope configs,
+	// SyncEngineDatabase.db, and *.odl diagnostic logs).
+	ArtifactOneDrive = "onedrive"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1819,6 +1838,31 @@ const (
 	// EventEDRQuarantineScriptIOC records a script or text file inside a
 	// decrypted EDR quarantine container carrying high-signal IOC indicators.
 	EventEDRQuarantineScriptIOC = "edr_quarantine_script_ioc"
+
+	// EventSQLiteWALCarved records a forensic string or deleted cell recovered
+	// from a SQLite Write-Ahead Log (-wal) frame (including historical
+	// salt-mismatched pre-checkpoint frames) or B-tree leaf freeblock.
+	EventSQLiteWALCarved = "sqlite_wal_carved_record"
+
+	// EventCollabMessage records a desktop collaboration message or mention
+	// recovered from Microsoft Teams or Slack Desktop client artifacts.
+	EventCollabMessage = "collab_message"
+
+	// EventCollabFileTransfer records a file download, upload, or attachment
+	// link recovered from Microsoft Teams or Slack Desktop client artifacts.
+	EventCollabFileTransfer = "collab_file_transfer"
+
+	// EventCollabSession records a Microsoft Teams or Slack Desktop client
+	// session, workspace/tenant configuration, or sign-in activity entry.
+	EventCollabSession = "collab_session"
+
+	// EventCloudSyncConfig records a OneDrive desktop client account, tenant,
+	// or library/folder synchronization scope configuration.
+	EventCloudSyncConfig = "cloud_sync_config"
+
+	// EventCloudSyncActivity records a OneDrive desktop client file upload,
+	// download, share, or sync state observation.
+	EventCloudSyncActivity = "cloud_sync_activity"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits
