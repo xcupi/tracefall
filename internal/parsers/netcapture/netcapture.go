@@ -796,6 +796,76 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			NetworkSource: c.Subject.String(), NetworkDest: c.Peer.String(), Extra: ex,
 		}, fmt.Sprintf("clock:%d", i+1), fmt.Sprintf("%s %s %s clock=%s seen=%s", c.Source, c.Role, c.Subject, rfc(c.Observed), rfc(c.CaptureAt)))
 	}
+	for i, h2 := range an.HTTP2 {
+		ex := map[string]string{
+			"http2_stream_id": strconv.FormatUint(uint64(h2.StreamID), 10),
+			"method":          h2.Method,
+			"scheme":          h2.Scheme,
+			"authority":       h2.Authority,
+			"path":            h2.Path,
+			"user_agent":      h2.UserAgent,
+			"status":          h2.Status,
+			"data_bytes":      strconv.FormatUint(h2.DataBytes, 10),
+			"decrypted":       strconv.FormatBool(h2.Decrypted),
+		}
+		summary := fmt.Sprintf("HTTP/2 stream=%d %s %s%s status=%s bytes=%d", h2.StreamID, h2.Method, h2.Authority, h2.Path, h2.Status, h2.DataBytes)
+		b.add(model.Event{
+			Timestamp:       h2.Time.UTC(),
+			EventType:       model.EventNetworkHTTP2,
+			NetworkSource:   h2.Client.String(),
+			NetworkDest:     h2.Server.String(),
+			NetworkDestPort: int(h2.ServerPort),
+			CommandLine:     summary,
+			Extra:           ex,
+		}, fmt.Sprintf("http2:%d:stream:%d", i+1, h2.StreamID), summary)
+	}
+	for i, tun := range an.Tunnels {
+		protoName := "tcp"
+		if tun.Proto == pcap.ProtoUDP {
+			protoName = "udp"
+		}
+		ex := map[string]string{
+			"tunnel_protocol": tun.Protocol,
+			"tunnel_target":   tun.Target,
+			"transport_proto": protoName,
+			"detail":          tun.Detail,
+		}
+		summary := fmt.Sprintf("Tunnel %s %s:%d -> %s:%d target=%s", tun.Protocol, tun.Client, tun.ClientPort, tun.Server, tun.ServerPort, tun.Target)
+		b.add(model.Event{
+			Timestamp:       tun.Time.UTC(),
+			EventType:       model.EventNetworkTunnel,
+			NetworkSource:   tun.Client.String(),
+			NetworkDest:     tun.Server.String(),
+			NetworkDestPort: int(tun.ServerPort),
+			CommandLine:     summary,
+			Extra:           ex,
+		}, fmt.Sprintf("tunnel:%d:%s", i+1, tun.Protocol), summary)
+	}
+	for i, obj := range an.Objects {
+		ex := map[string]string{
+			"protocol":       obj.Protocol,
+			"filename":       obj.Filename,
+			"uri":            obj.URI,
+			"content_type":   obj.ContentType,
+			"magic_type":     obj.MagicType,
+			"byte_size":      strconv.FormatUint(obj.Size, 10),
+			"sha256":         obj.SHA256,
+			"entropy":        fmt.Sprintf("%.3f", obj.Entropy),
+			"magic_mismatch": strconv.FormatBool(obj.MagicMismatch),
+		}
+		summary := fmt.Sprintf("PCAP %s object %q magic=%s ct=%s size=%d entropy=%.3f mismatch=%t sha256=%s",
+			obj.Protocol, obj.Filename, obj.MagicType, obj.ContentType, obj.Size, obj.Entropy, obj.MagicMismatch, obj.SHA256)
+		b.add(model.Event{
+			Timestamp:       obj.Time.UTC(),
+			EventType:       model.EventNetworkFileTransfer,
+			NetworkSource:   obj.Client.String(),
+			NetworkDest:     obj.Server.String(),
+			NetworkDestPort: int(obj.ServerPort),
+			FilePath:        obj.Filename,
+			CommandLine:     summary,
+			Extra:           ex,
+		}, fmt.Sprintf("object:%d:%s", i+1, obj.Protocol), summary)
+	}
 	return b.out
 }
 

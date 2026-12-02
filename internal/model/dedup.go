@@ -403,6 +403,19 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.SourceReference, e.Extra["app"], e.Extra["record_kind"], e.Extra["url"], e.Extra["filename"], e.Extra["sender"], e.Extra["workspace"])
 	case ArtifactOneDrive:
 		parts = append(parts, e.SourceReference, e.Extra["account_type"], e.Extra["user_email"], e.Extra["sync_action"], e.Extra["filename"], e.Extra["library_scope"])
+	case ArtifactLinuxShellHistory:
+		parts = append(parts, e.SourceReference, e.Extra["shell_kind"], e.CommandLine)
+	case ArtifactLinuxBPFFirewall:
+		parts = append(parts, e.SourceReference, e.Extra["triage_kind"], e.Extra["bpf_id"], e.Extra["bpf_name"], e.Extra["bpf_tag"], e.Extra["rule_table"], e.Extra["rule_chain"], e.CommandLine)
+	}
+	if e.EventType == EventNetworkHTTP2 {
+		parts = append(parts, e.SourceReference, e.NetworkSource, e.NetworkDest, e.Extra["http2_stream_id"], e.Extra["method"], e.Extra["authority"], e.Extra["path"])
+	}
+	if e.EventType == EventNetworkTunnel {
+		parts = append(parts, e.SourceReference, e.NetworkSource, e.NetworkDest, e.Extra["tunnel_protocol"], e.Extra["tunnel_target"])
+	}
+	if e.EventType == EventMemoryPoolTagArtifact {
+		parts = append(parts, e.SourceReference, e.Extra["pool_tag"], e.Extra["pool_kind"], e.Extra["memory_offset"])
 	}
 	if e.EventType == EventTLSHandshake {
 		parts = append(parts, e.NetworkSource, e.NetworkDest, e.Extra["tls_server_name"], e.Extra["ja3"], e.Extra["ja4"], e.Extra["cert_sha256"])

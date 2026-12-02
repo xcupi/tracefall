@@ -344,6 +344,10 @@ func (a *analyzer) flushDecryptedTLS(f *flow) {
 	if len(cPlain) == 0 {
 		return
 	}
+	if bytes.HasPrefix(cPlain, http2ClientPreface) {
+		a.parseHTTP2Buffers(f, cPlain, sPlain, true)
+		return
+	}
 	if !looksLikeRequest(cPlain) {
 		return
 	}

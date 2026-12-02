@@ -28,6 +28,9 @@ type Limits struct {
 	MaxARP           int
 	MaxICMP          int
 	MaxTDS           int
+	MaxHTTP2         int
+	MaxTunnels       int
+	MaxObjects       int
 	KeyLog           *KeyLog // optional read-only SSLKEYLOGFILE secrets
 }
 
@@ -38,7 +41,7 @@ func DefaultLimits() Limits {
 		MaxClock: 50_000, MaxPendingDNS: 20_000, MaxSMB: defaultMaxSMB, MaxTLS: defaultMaxTLS,
 		MaxFTP: defaultMaxFTP, MaxSMTP: defaultMaxSMTP, MaxKerberos: defaultMaxKerberos,
 		MaxDCERPC: defaultMaxDCERPC, MaxDHCP: defaultMaxDHCP, MaxARP: defaultMaxARP, MaxICMP: defaultMaxICMP,
-		MaxTDS: defaultMaxTDS,
+		MaxTDS: defaultMaxTDS, MaxHTTP2: defaultMaxHTTP2, MaxTunnels: defaultMaxTunnels, MaxObjects: defaultMaxObjects,
 	}
 }
 
@@ -109,7 +112,19 @@ func (a *analyzer) recordSession(f *flow) {
 	if f.tlsDec != nil {
 		a.flushDecryptedTLS(f)
 	}
+	if f.isHTTP2 {
+		a.flushHTTP2(f)
+	}
 	if f.tlsRec != nil {
+		if isKnownDoHHost(f.tlsRec.ServerName) {
+			a.recordTunnel(TunnelRecord{
+				Time: f.tlsRec.Time, Proto: ProtoTCP,
+				Client: f.tlsRec.Client, Server: f.tlsRec.Server,
+				ClientPort: f.tlsRec.ClientPort, ServerPort: f.tlsRec.ServerPort,
+				Protocol: "doh", Target: f.tlsRec.ServerName,
+				Detail: "TLS connection to known DNS-over-HTTPS (DoH) resolver SNI",
+			})
+		}
 		maxTLS := a.lim.MaxTLS
 		if maxTLS <= 0 {
 			maxTLS = defaultMaxTLS
@@ -229,6 +244,9 @@ type Analysis struct {
 	ICMP          []ICMPRecord
 	WiFi          []WiFiRecord
 	TDS           []TDSRecord
+	HTTP2         []HTTP2Record
+	Tunnels       []TunnelRecord
+	Objects       []ExtractedObject
 	Clock         []ClockObservation
 	Notes         []string
 	Err           error // set when the read ended early; everything before it is valid
@@ -297,6 +315,11 @@ type flow struct {
 	rpcCtx            map[uint16]rpcBoundIface
 	rpcSeen           map[string]bool
 	isTDS             bool
+	isHTTP2           bool
+	h2ClientBuf       []byte
+	h2ServerBuf       []byte
+	socks5Greeted     bool
+	socks5Confirmed   bool
 	openWireProbes    int
 	recorded          bool // its session, if any, has been written to the conversation
 	hasSyn            bool
@@ -308,18 +331,20 @@ type flow struct {
 }
 
 type analyzer struct {
-	lim       Limits
-	an        *Analysis
-	convs     map[convKey]*Conversation
-	flows     map[pair]*flow
-	pendDNS   map[dnsKey]*DNSRecord
-	pendOrder []dnsKey
-	ntpReq    map[ntpKey]time.Time
-	arpTable  map[netip.Addr]string
-	icmpPairs map[icmpKey]*ICMPRecord
-	wifi      *wifiState
-	keyLog    *KeyLog
-	notes     map[string]bool
+	lim        Limits
+	an         *Analysis
+	convs      map[convKey]*Conversation
+	flows      map[pair]*flow
+	pendDNS    map[dnsKey]*DNSRecord
+	pendOrder  []dnsKey
+	ntpReq     map[ntpKey]time.Time
+	arpTable   map[netip.Addr]string
+	icmpPairs  map[icmpKey]*ICMPRecord
+	wifi       *wifiState
+	keyLog     *KeyLog
+	tunnelSeen map[string]bool
+	wgInitSeen map[convKey]uint32
+	notes      map[string]bool
 }
 
 // Analyze reads the whole capture. A read error after some packets does not
@@ -502,6 +527,7 @@ func (a *analyzer) udp(t time.Time, d Decoded) {
 		case 443, 8443, 853:
 			a.inspectQUICInitial(t, cl, sv, c, d.Payload)
 		}
+		a.inspectWireGuard(t, cl, sv, c, d.Payload)
 	}
 }
 
@@ -555,6 +581,9 @@ func (a *analyzer) finish() {
 	sort.SliceStable(a.an.DHCP, func(i, j int) bool { return a.an.DHCP[i].Time.Before(a.an.DHCP[j].Time) })
 	sort.SliceStable(a.an.ARP, func(i, j int) bool { return a.an.ARP[i].Time.Before(a.an.ARP[j].Time) })
 	sort.SliceStable(a.an.TDS, func(i, j int) bool { return a.an.TDS[i].Time.Before(a.an.TDS[j].Time) })
+	sort.SliceStable(a.an.HTTP2, func(i, j int) bool { return a.an.HTTP2[i].Time.Before(a.an.HTTP2[j].Time) })
+	sort.SliceStable(a.an.Tunnels, func(i, j int) bool { return a.an.Tunnels[i].Time.Before(a.an.Tunnels[j].Time) })
+	sort.SliceStable(a.an.Objects, func(i, j int) bool { return a.an.Objects[i].Time.Before(a.an.Objects[j].Time) })
 	sort.SliceStable(a.an.ICMP, func(i, j int) bool {
 		if !a.an.ICMP[i].First.Equal(a.an.ICMP[j].First) {
 			return a.an.ICMP[i].First.Before(a.an.ICMP[j].First)

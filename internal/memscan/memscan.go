@@ -77,6 +77,9 @@ const (
 	EventPEHeader = "memory_pe_header"
 	// EventYaraMatch is one deduplicated YARA-lite byte-signature match found in memory.
 	EventYaraMatch = "memory_yara_match"
+	// EventPoolTagArtifact is a symbol-free carved Windows kernel pool-tag
+	// structure (TcpE/TcpL network endpoint or Proc/Pro\xE3 EPROCESS stub).
+	EventPoolTagArtifact = "memory_pooltag_artifact"
 )
 
 const (
@@ -218,6 +221,10 @@ type scanState struct {
 	yaraMatches map[string]*yaraMatch
 	yaraOrder   []*yaraMatch
 
+	poolHits   map[string]*poolTagHit
+	poolOrder  []*poolTagHit
+	poolCapped bool
+
 	evtxCRCok      int
 	evtxCRCFailed  int
 	evtxChunksSeen int
@@ -263,6 +270,7 @@ func (s *Scanner) ScanImage(ctx context.Context, img io.ReaderAt, size int64, sp
 		cmds:        map[string]*command{},
 		yaraRules:   s.yaraRules,
 		yaraMatches: map[string]*yaraMatch{},
+		poolHits:    map[string]*poolTagHit{},
 		notes:       map[string]bool{},
 	}
 	chunk, overlap := s.opts.ChunkSize, s.opts.Overlap
@@ -376,6 +384,9 @@ func (s *Scanner) ScanImage(ctx context.Context, img io.ReaderAt, size int64, sp
 	if err := st.emitYaraMatches(); err != nil {
 		return rep, err
 	}
+	if err := st.emitPoolTagArtifacts(); err != nil {
+		return rep, err
+	}
 	st.addScanNotes(elapsed)
 	if err := st.emitCoverage(size, len(extents), len(spans), elapsed); err != nil {
 		return rep, err
@@ -393,6 +404,7 @@ func (st *scanState) scanWindow(b []byte, lo, hi int, base int64) {
 	st.scanEVTXChunks(b, lo, hi, base)
 	st.scanPEHeaders(b, lo, hi, base)
 	st.scanYaraLite(b, lo, hi, base)
+	st.scanPoolTags(b, lo, hi, base)
 }
 
 // ---------------------------------------------------------------------------
