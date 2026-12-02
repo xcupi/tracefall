@@ -153,6 +153,11 @@ var registry = map[string]Technique{
 		Tactic: "Defense Evasion",
 		URL:    "https://attack.mitre.org/techniques/T1562/002/",
 	},
+	"T1486": {
+		ID: "T1486", Name: "Data Encrypted for Impact",
+		Tactic: "Impact",
+		URL:    "https://attack.mitre.org/techniques/T1486/",
+	},
 	"T1490": {
 		ID: "T1490", Name: "Inhibit System Recovery",
 		Tactic: "Impact",
@@ -786,6 +791,16 @@ var registry = map[string]Technique{
 		ID: "T1566", Name: "Phishing",
 		Tactic: "Initial Access",
 		URL:    "https://attack.mitre.org/techniques/T1566/",
+	},
+	"T1566.002": {
+		ID: "T1566.002", Name: "Phishing: Spearphishing Link",
+		Tactic: "Initial Access",
+		URL:    "https://attack.mitre.org/techniques/T1566/002/",
+	},
+	"T1567": {
+		ID: "T1567", Name: "Exfiltration Over Web Service",
+		Tactic: "Exfiltration",
+		URL:    "https://attack.mitre.org/techniques/T1567/",
 	},
 	"T1567.002": {
 		ID: "T1567.002", Name: "Exfiltration Over Web Service: Exfiltration to Cloud Storage",

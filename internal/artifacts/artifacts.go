@@ -741,6 +741,26 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Identifies encrypted macOS DMG containers (encrcdsa/cdsaencr) and AES cipher strength alongside UDIF container metadata for staging triage.",
 		note: "Inspects only bounded header and trailer bytes without reading image payloads or emitting wrapped key blobs.",
 	},
+	model.ArtifactSQLiteWAL: {
+		label: "SQLite Write-Ahead Log (-wal) Carved Records", family: FamilyFileSystem, priority: PriorityHigh,
+		why:  "Recovers active, historical salt-mismatched pre-checkpoint WAL frames and B-tree leaf freeblock deleted strings (URLs, emails, paths) after browser or app history deletion.",
+		note: "Pure-Go binary WAL frame and freeblock carver; secrets/tokens are redacted and records are clearly flagged as active vs historical.",
+	},
+	model.ArtifactMSTeams: {
+		label: "Microsoft Teams Desktop (Classic & New Teams)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Captures Teams account/tenant config, logs, and IndexedDB/LevelDB messages, external/federated contacts, and downloaded/shared file URLs for phishing and exfiltration triage.",
+		note: "Covers Classic (AppData\\Roaming\\Microsoft\\Teams) and New Teams (MSTeams_8wekyb3d8bbwe); auth tokens and cookies are redacted.",
+	},
+	model.ArtifactSlackDesktop: {
+		label: "Slack Desktop Client (Workspaces, Downloads & LevelDB)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Records connected Slack workspaces (root-state.json), local file downloads (slack-downloads), and LevelDB messages or external Slack Connect attachments.",
+		note: "Covers AppData\\Roaming\\Slack storage and IndexedDB/LevelDB streams; Slack tokens (xox*) are redacted at read time.",
+	},
+	model.ArtifactOneDrive: {
+		label: "Microsoft OneDrive Sync Client (Logs, INI, DB & ODL)", family: FamilyFileSystem, priority: PriorityHigh,
+		why:  "Reveals Personal vs Business account binding, synced library scopes, upload/download volume telemetry, and synced file inventory for cloud exfiltration investigations.",
+		note: "Reads SyncDiagnostics.log, UTF-16LE/UTF-8 settings/*.ini, SyncEngineDatabase.db (read-only scratch copy), and EBFGONED .odl/.odlgz logs.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

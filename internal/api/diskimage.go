@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"tracefall/internal/bitlocker"
 	"tracefall/internal/evidencepath"
 	"tracefall/internal/ext4"
 	"tracefall/internal/fat"
@@ -27,6 +28,7 @@ import (
 	"tracefall/internal/partition"
 	"tracefall/internal/regf"
 	"tracefall/internal/report"
+	"tracefall/internal/vss"
 	"tracefall/internal/wmirepo"
 	"tracefall/internal/xfs"
 )
@@ -258,10 +260,81 @@ func (s *Service) diskImageSegmentPaths(caseID, collectionID string) ([]string, 
 
 func volumePrefix(partitionIndex int) string { return fmt.Sprintf("vol%d", partitionIndex) }
 
-// openDiskImageVolumes opens the image and every NTFS volume in it.
+// openDiskImageVolumes opens the image and every readable volume in it
+// (including BitLocker-unlocked NTFS volumes and up to 3 most-recent Volume
+// Shadow Copy snapshots per NTFS volume).
 type openedVolume struct {
-	part partition.Partition
-	vol  fsvol.Volume
+	part             partition.Partition
+	vol              fsvol.Volume
+	prefix           string // "vol1", or "vol1_vss1" for Volume Shadow Copy snapshots
+	vssOnlyHighValue bool   // when true, catalog only high-value IR artifacts from this snapshot
+}
+
+func (ov openedVolume) pathPrefix() string {
+	if ov.prefix != "" {
+		return ov.prefix
+	}
+	return volumePrefix(ov.part.Index)
+}
+
+// isHighValueVSSArtifact limits Volume Shadow Copy cataloging to high-value
+// forensic artifacts (EVTX, registry hives, SRUM, Prefetch, Defender, SQL logs,
+// Scheduled Tasks) so historical snapshots recover wiped evidence without
+// duplicating hundreds of thousands of benign OS binaries.
+func isHighValueVSSArtifact(rel string) bool {
+	low := strings.ToLower(rel)
+	switch {
+	case strings.HasSuffix(low, ".evtx"),
+		strings.HasSuffix(low, ".pf"),
+		strings.Contains(low, "windows/system32/config/"),
+		strings.HasSuffix(low, "/ntuser.dat"),
+		strings.HasSuffix(low, "/usrclass.dat"),
+		strings.HasSuffix(low, "/amcache.hve"),
+		strings.HasSuffix(low, "/srudb.dat"),
+		strings.Contains(low, "windows/system32/tasks/"),
+		strings.Contains(low, "windows defender/support/mplog"),
+		strings.Contains(low, "/mssql/log/errorlog"):
+		return true
+	}
+	return false
+}
+
+func attachVSSSnapshots(p partition.Partition, raw io.ReaderAt, size int64, vols *[]openedVolume, notes *[]string) {
+	st, err := vss.Open(raw, size)
+	if err != nil || len(st.Snapshots) == 0 {
+		return
+	}
+	const maxCatalogSnapshots = 3
+	startIdx := 0
+	if len(st.Snapshots) > maxCatalogSnapshots {
+		startIdx = len(st.Snapshots) - maxCatalogSnapshots
+	}
+	*notes = append(*notes, fmt.Sprintf(
+		"partition %d (VSS): discovered %d Volume Shadow Copy snapshot(s) (cataloging %d most recent for high-value forensic artifacts)",
+		p.Index, len(st.Snapshots), len(st.Snapshots)-startIdx,
+	))
+	for _, w := range st.Warnings {
+		*notes = append(*notes, fmt.Sprintf("partition %d (VSS): %s", p.Index, w))
+	}
+	for i := startIdx; i < len(st.Snapshots); i++ {
+		snap := st.Snapshots[i]
+		sr, err := st.OpenSnapshot(i)
+		if err != nil {
+			*notes = append(*notes, fmt.Sprintf("partition %d (VSS #%d): could not open snapshot (%v)", p.Index, snap.Index, err))
+			continue
+		}
+		sv, err := ntfsvol.Open(sr, sr.Size())
+		if err != nil {
+			*notes = append(*notes, fmt.Sprintf("partition %d (VSS #%d): snapshot NTFS volume unreadable (%v)", p.Index, snap.Index, err))
+			continue
+		}
+		*vols = append(*vols, openedVolume{
+			part:             p,
+			vol:              sv.AsVolume(),
+			prefix:           fmt.Sprintf("vol%d_vss%d", p.Index, snap.Index),
+			vssOnlyHighValue: true,
+		})
+	}
 }
 
 func openDiskImage(paths []string) (image.Image, partition.Table, []openedVolume, []string, error) {
@@ -282,7 +355,8 @@ func openDiskImage(paths []string) (image.Image, partition.Table, []openedVolume
 	for _, p := range tb.Partitions {
 		switch p.FS {
 		case "ntfs":
-			v, err := ntfsvol.Open(p.Reader(img), p.SizeBytes)
+			pr := p.Reader(img)
+			v, err := ntfsvol.Open(pr, p.SizeBytes)
 			if err != nil {
 				notes = append(notes, fmt.Sprintf("partition %d: the NTFS volume could not be opened (%v)", p.Index, err))
 				continue
@@ -290,14 +364,15 @@ func openDiskImage(paths []string) (image.Image, partition.Table, []openedVolume
 			for _, warning := range v.Info().Warnings {
 				notes = append(notes, fmt.Sprintf("partition %d (NTFS): %s", p.Index, warning))
 			}
-			vols = append(vols, openedVolume{part: p, vol: v.AsVolume()})
+			vols = append(vols, openedVolume{part: p, vol: v.AsVolume(), prefix: volumePrefix(p.Index)})
+			attachVSSSnapshots(p, pr, p.SizeBytes, &vols, &notes)
 		case "fat", "fat32", "exfat":
 			v, err := fat.Open(p.Reader(img), p.SizeBytes)
 			if err != nil {
 				notes = append(notes, fmt.Sprintf("partition %d: the %s volume could not be opened (%v)", p.Index, p.FS, err))
 				continue
 			}
-			vols = append(vols, openedVolume{part: p, vol: v})
+			vols = append(vols, openedVolume{part: p, vol: v, prefix: volumePrefix(p.Index)})
 		case "ext":
 			v, err := ext4.Open(p.Reader(img), p.SizeBytes)
 			if err != nil {
@@ -307,7 +382,7 @@ func openDiskImage(paths []string) (image.Image, partition.Table, []openedVolume
 			for _, n := range v.Notes {
 				notes = append(notes, fmt.Sprintf("partition %d (%s): %s", p.Index, v.Version, n))
 			}
-			vols = append(vols, openedVolume{part: p, vol: v})
+			vols = append(vols, openedVolume{part: p, vol: v, prefix: volumePrefix(p.Index)})
 		case "xfs":
 			v, err := xfs.Open(p.Reader(img), p.SizeBytes)
 			if err != nil {
@@ -317,9 +392,36 @@ func openDiskImage(paths []string) (image.Image, partition.Table, []openedVolume
 			for _, n := range v.Notes {
 				notes = append(notes, fmt.Sprintf("partition %d (%s): %s", p.Index, v.Version, n))
 			}
-			vols = append(vols, openedVolume{part: p, vol: v})
+			vols = append(vols, openedVolume{part: p, vol: v, prefix: volumePrefix(p.Index)})
 		case "bitlocker":
-			notes = append(notes, fmt.Sprintf("partition %d is BitLocker-encrypted and cannot be read without its key: its contents are NOT part of this analysis", p.Index))
+			pr := p.Reader(img)
+			meta, probeErr := bitlocker.Probe(pr, p.SizeBytes)
+			blVol, openErr := bitlocker.Open(pr, p.SizeBytes, bitlocker.UnlockOptionsFromEnv(p.Index))
+			if openErr == nil {
+				nv, nerr := ntfsvol.Open(blVol, blVol.Size())
+				if nerr != nil {
+					notes = append(notes, fmt.Sprintf("partition %d (BitLocker %s, unlocked via %s): inner NTFS volume could not be opened (%v)",
+						p.Index, blVol.Meta.EncryptionName, blVol.UnlockMode, nerr))
+					continue
+				}
+				notes = append(notes, fmt.Sprintf("partition %d (BitLocker v%d %s, guid=%s, unlocked via %s): decrypted NTFS volume opened",
+					p.Index, blVol.Meta.Version, blVol.Meta.EncryptionName, blVol.Meta.VolumeGUID, blVol.UnlockMode))
+				vols = append(vols, openedVolume{part: p, vol: nv.AsVolume(), prefix: volumePrefix(p.Index)})
+				attachVSSSnapshots(p, blVol, blVol.Size(), &vols, &notes)
+				continue
+			}
+			if probeErr == nil && meta != nil {
+				var protNames []string
+				for _, prt := range meta.Protectors {
+					protNames = append(protNames, prt.TypeName)
+				}
+				notes = append(notes, fmt.Sprintf(
+					"partition %d is BitLocker-encrypted (v%d, cipher=%s, guid=%s, description=%q, protectors=[%s]) and cannot be read without its key: set TRACEFALL_BITLOCKER_RECOVERY_KEY, TRACEFALL_BITLOCKER_VMK, or TRACEFALL_BITLOCKER_FVEK to unlock (%v)",
+					p.Index, meta.Version, meta.EncryptionName, meta.VolumeGUID, meta.Description, strings.Join(protNames, ", "), openErr,
+				))
+			} else {
+				notes = append(notes, fmt.Sprintf("partition %d is BitLocker-encrypted and cannot be read without its key: its contents are NOT part of this analysis", p.Index))
+			}
 		default:
 			notes = append(notes, fmt.Sprintf("partition %d (%s): file system %q is not read by Tracefall, so its contents are NOT part of this analysis", p.Index, p.TypeName, p.FS))
 		}
@@ -546,7 +648,7 @@ func (s *Service) catalogDiskImage(caseID string, collection model.Collection, s
 	var logRows []int
 	logLike := 0 // files named like a transaction log, as the extractor's index counts them
 	for _, ov := range vols {
-		prefix := volumePrefix(ov.part.Index)
+		prefix := ov.pathPrefix()
 		vr := diskVolumeReport{
 			Prefix: prefix, Partition: ov.part.Index, Label: ov.vol.Info().Label, Version: ov.vol.Info().Version,
 			Serial: fmt.Sprintf("%016X", ov.vol.Info().Serial), ClusterSize: ov.vol.Info().ClusterSize, MFTRecords: ov.vol.Info().Records,
@@ -555,6 +657,9 @@ func (s *Service) catalogDiskImage(caseID string, collection model.Collection, s
 		stats, err := ov.vol.Walk(func(f fsvol.File) error {
 			if f.InUse && !f.IsDir {
 				vr.FilesInUse++
+			}
+			if ov.vssOnlyHighValue && !isHighValueVSSArtifact(strings.TrimPrefix(f.Path, "/")) {
+				return nil
 			}
 			e, ok := classifyDiskFile(ov.vol, f, registry)
 			if !ok {
@@ -734,9 +839,12 @@ func (s *Service) newDiskExtractor(caseID, collectionID string) (*diskExtractor,
 		logs: map[string][]companionLog{}, companions: map[string][]model.HiveCompanion{}, companionIndexLimit: maxCompanionIndex}
 	registry := ingest.Registry()
 	for _, ov := range vols {
-		prefix := volumePrefix(ov.part.Index)
+		prefix := ov.pathPrefix()
 		ov := ov
 		if _, err := ov.vol.Walk(func(f fsvol.File) error {
+			if ov.vssOnlyHighValue && !isHighValueVSSArtifact(strings.TrimPrefix(f.Path, "/")) {
+				return nil
+			}
 			e, ok := classifyDiskFile(ov.vol, f, registry)
 			if !ok {
 				return nil

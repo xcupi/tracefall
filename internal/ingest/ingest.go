@@ -94,12 +94,14 @@ import (
 	"tracefall/internal/parsers/msdb"
 	"tracefall/internal/parsers/mssql"
 	"tracefall/internal/parsers/mssqlxe"
+	"tracefall/internal/parsers/msteams"
 	"tracefall/internal/parsers/mysqllog"
 	"tracefall/internal/parsers/netcapture"
 	"tracefall/internal/parsers/netfirewall"
 	"tracefall/internal/parsers/netflow"
 	"tracefall/internal/parsers/notepadpp"
 	"tracefall/internal/parsers/ntds"
+	"tracefall/internal/parsers/onedrive"
 	"tracefall/internal/parsers/packagelog"
 	"tracefall/internal/parsers/pagefile"
 	"tracefall/internal/parsers/pecmd"
@@ -117,7 +119,9 @@ import (
 	"tracefall/internal/parsers/rmmlogs"
 	"tracefall/internal/parsers/scheduledtasks"
 	"tracefall/internal/parsers/setupapi"
+	"tracefall/internal/parsers/slackdesktop"
 	"tracefall/internal/parsers/softether"
+	"tracefall/internal/parsers/sqlitewal"
 	"tracefall/internal/parsers/sqltrace"
 	"tracefall/internal/parsers/squidlog"
 	"tracefall/internal/parsers/srum"
@@ -297,6 +301,14 @@ func Registry() []parsers.ArtifactParser {
 		// Velociraptor NDJSON collection exports (strictly confirmed on
 		// Velociraptor identity + artifact schema keys).
 		velociraptor.New(),
+		// Modern Windows Collaboration & Cloud-Sync Forensics (FOR500) +
+		// SQLite WAL historical/deleted-frame carver. Placed before generic
+		// SQLite content-sniffers so SyncEngineDatabase.db and *-wal files
+		// are claimed accurately.
+		msteams.New(),
+		slackdesktop.New(),
+		onedrive.New(),
+		sqlitewal.New(),
 		browserhistory.New(),
 		// Phase 16: Windows Timeline. Registered AFTER the browser
 		// parsers: its content detector can only see the SQLite
