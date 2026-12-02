@@ -1006,6 +1006,8 @@ const ARTIFACT_TYPE_LABELS = {
   ms_teams: "Microsoft Teams Desktop (Classic & New Teams)",
   slack_desktop: "Slack Desktop Client (Workspaces, Downloads & LevelDB)",
   onedrive: "Microsoft OneDrive Sync Client (Logs, INI, DB & ODL)",
+  linux_shell_history: "Linux Shell & SSH Client Artifacts (Fish / SSH Config / Known Hosts)",
+  linux_bpf_firewall: "Linux eBPF, Netfilter Firewall & LSOF Live Triage",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1431,6 +1433,13 @@ const EVENT_CATEGORIES = {
   collab_session: "authentication",
   cloud_sync_config: "system",
   cloud_sync_activity: "filesystem",
+  memory_pooltag_artifact: "execution",
+  linux_shell_command: "execution",
+  linux_bpf_program: "persistence",
+  linux_netfilter_rule: "network",
+  linux_lsof_entry: "execution",
+  network_http2_stream: "network",
+  network_tunnel_detected: "network",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
@@ -11627,6 +11636,8 @@ const CORR_LABELS = {
   ios_sysdiagnose_exploit_chain: "iOS / macOS sysdiagnose crash to network chain",
   collab_delivery_to_execution_chain: "Collaboration (Teams/Slack) delivery to host execution chain",
   vss_tamper_to_ransomware_chain: "VSS shadow-copy tampering to ransomware/exfil chain",
+  linux_ebpf_or_deleted_implant_chain: "Linux eBPF / deleted binary implant to socket/firewall chain",
+  network_object_to_host_or_memory_chain: "Network payload/tunnel to host execution or memory artifact chain",
 };
 
 // renderCorrelationsTab splits correlations into activity chains (a

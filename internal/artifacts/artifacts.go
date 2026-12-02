@@ -761,6 +761,16 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Reveals Personal vs Business account binding, synced library scopes, upload/download volume telemetry, and synced file inventory for cloud exfiltration investigations.",
 		note: "Reads SyncDiagnostics.log, UTF-16LE/UTF-8 settings/*.ini, SyncEngineDatabase.db (read-only scratch copy), and EBFGONED .odl/.odlgz logs.",
 	},
+	model.ArtifactLinuxShellHistory: {
+		label: "Linux Shell & SSH Client Artifacts (Fish / SSH Config / Known Hosts)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Recovers Fish shell YAML history with UTC epoch timestamps, SSH client ProxyCommand/DynamicForward/LocalForward SOCKS tunnels, and outbound known_hosts lateral movement targets.",
+		note: "Complements bashhistory@1 without colliding with .bash_history/.zsh_history; redacts secrets via cmdsem.Redact and never reads private keys.",
+	},
+	model.ArtifactLinuxBPFFirewall: {
+		label: "Linux eBPF, Netfilter Firewall & LSOF Live Triage", family: FamilyLog, priority: PriorityCritical,
+		why:  "Surfaces loaded eBPF rootkit/hook programs (bpftool prog show), covert iptables/nftables NAT/REDIRECT backdoor rules, and lsof (deleted) or /memfd:* active binaries with open sockets.",
+		note: "Strictly content-confirmed live-response parser covering bpftool JSON/text, iptables-save, nftables.conf, and lsof -nP.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

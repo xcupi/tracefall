@@ -51,6 +51,7 @@ type msg struct {
 	contentLen           int64
 	hasher               hash.Hash
 	size                 uint64
+	hist                 [256]uint64
 	sniff                []byte
 	complete             bool
 	incomplete           string
@@ -67,6 +68,9 @@ func (m *msg) bodyWrite(p []byte) {
 	m.hasher.Write(p)
 	if len(m.sniff) < 64 {
 		m.sniff = append(m.sniff, p[:min(len(p), 64-len(m.sniff))]...)
+	}
+	for _, b := range p {
+		m.hist[b]++
 	}
 	m.size += uint64(len(p))
 }
@@ -448,6 +452,16 @@ func (a *analyzer) emitResponse(f *flow, m *msg, t time.Time) {
 		tx.BodySHA256 = m.bodyHex()
 	}
 	a.an.HTTP = append(a.an.HTTP, tx)
+	a.recordHTTPObject(tx, m.hist)
+	if strings.Contains(strings.ToLower(tx.URI), "/dns-query") || strings.Contains(strings.ToLower(tx.ContentType), "application/dns-message") || isKnownDoHHost(tx.Host) {
+		a.recordTunnel(TunnelRecord{
+			Time: tx.RequestAt, Proto: ProtoTCP,
+			Client: tx.Client, Server: tx.Server,
+			ClientPort: tx.ClientPort, ServerPort: tx.ServerPort,
+			Protocol: "doh", Target: tx.Host + tx.URI,
+			Detail: "DNS-over-HTTPS (DoH) request observed over HTTP",
+		})
+	}
 	if !m.date.IsZero() && len(a.an.Clock) < a.lim.MaxClock {
 		a.an.Clock = append(a.an.Clock, ClockObservation{
 			Source: "http_date", Role: "server", Subject: f.server.ip, Peer: f.client.ip,

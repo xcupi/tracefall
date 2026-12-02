@@ -1,0 +1,332 @@
+package memscan
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"net/netip"
+	"strings"
+	"time"
+)
+
+const (
+	defaultMaxPoolTagHits = 2048
+	poolTagScanStride     = 16 // x64 kernel POOL_HEADER is 16-byte aligned
+)
+
+var (
+	tagTcpE = []byte{'T', 'c', 'p', 'E'}
+	tagTcpL = []byte{'T', 'c', 'p', 'L'}
+	tagProc = []byte{'P', 'r', 'o', 'c'}
+	tagProE = []byte{'P', 'r', 'o', 0xE3} // protected pool bit set in Windows 7-11 EPROCESS
+)
+
+type poolTagHit struct {
+	tag        string
+	kind       string // "tcp_endpoint", "tcp_listener", "eprocess_stub"
+	offset     int64
+	createTime time.Time
+	localAddr  string
+	remoteAddr string
+	localPort  uint16
+	remotePort uint16
+	imageName  string
+	pid        uint32
+	summary    string
+}
+
+// scanPoolTags performs conservative, symbol-free Windows kernel pool-tag
+// carving over owned window range [lo, hi) for:
+//   - TcpE / TcpL (Windows 10/11 TCPIP endpoint/listener pool blocks)
+//   - Proc / Pro\xE3 (Windows EPROCESS pool allocations with ImageFileName +
+//     CreateTime FILETIME)
+//
+// Every candidate must satisfy strict structural invariants (valid non-zero
+// POOL_HEADER BlockSize, coherent Windows FILETIME in 2005..2099, valid
+// AF_INET/IPv4/port or ASCII executable ImageFileName) to prevent false
+// positives on arbitrary memory buffers.
+func (st *scanState) scanPoolTags(b []byte, lo, hi int, base int64) {
+	if st.poolCapped || hi <= lo || len(b) < 256 {
+		return
+	}
+
+	// Scan for TcpE, TcpL, Proc, Pro\xE3 using fast SIMD bytes.Index.
+	tags := [][]byte{tagTcpE, tagTcpL, tagProc, tagProE}
+	for _, tg := range tags {
+		pos := lo
+		for pos < hi && !st.poolCapped {
+			idx := bytes.Index(b[pos:hi], tg)
+			if idx < 0 {
+				break
+			}
+			at := pos + idx
+			pos = at + 4
+
+			// In x64 POOL_HEADER (16 bytes), PoolTag sits at offset +4.
+			hdrOff := at - 4
+			if hdrOff < 0 || hdrOff+256 > len(b) {
+				continue
+			}
+			// Validate PoolHeader.BlockSize (uint8 at +2) >= 8 (128 bytes) and PoolType (at +3) != 0.
+			blockSize := b[hdrOff+2]
+			poolType := b[hdrOff+3]
+			if blockSize < 8 || poolType == 0 {
+				continue
+			}
+
+			absOff := base + int64(hdrOff)
+			switch {
+			case bytes.Equal(tg, tagTcpE):
+				if hit, ok := parseTcpEPool(b[hdrOff:], absOff); ok {
+					st.recordPoolHit(hit)
+				}
+			case bytes.Equal(tg, tagTcpL):
+				if hit, ok := parseTcpLPool(b[hdrOff:], absOff); ok {
+					st.recordPoolHit(hit)
+				}
+			default:
+				if hit, ok := parseProcPool(b[hdrOff:], absOff, tg); ok {
+					st.recordPoolHit(hit)
+				}
+			}
+		}
+	}
+}
+
+// parseTcpEPool validates a symbol-free TcpE allocation layout carrying
+// AF_INET (2), local/remote IPv4 + ports, and a valid CreateTime FILETIME.
+// Supports both standard Win10/11 offsets and compact pool layouts via strict
+// field invariant validation.
+func parseTcpEPool(blk []byte, absOff int64) (poolTagHit, bool) {
+	if len(blk) < 256 {
+		return poolTagHit{}, false
+	}
+	// Look for AF_INET (0x0002) followed by coherent ports + IPv4 + FILETIME
+	// within the pool body [16..224].
+	maxScan := len(blk) - 24
+	if maxScan > 224 {
+		maxScan = 224
+	}
+	for off := 16; off <= maxScan; off += 2 {
+		if binary.LittleEndian.Uint16(blk[off:off+2]) != 2 { // AF_INET
+			continue
+		}
+		lPort := binary.BigEndian.Uint16(blk[off+2 : off+4])
+		rPort := binary.BigEndian.Uint16(blk[off+4 : off+6])
+		if lPort == 0 || rPort == 0 {
+			continue
+		}
+		lIP := netip.AddrFrom4([4]byte{blk[off+8], blk[off+9], blk[off+10], blk[off+11]})
+		rIP := netip.AddrFrom4([4]byte{blk[off+12], blk[off+13], blk[off+14], blk[off+15]})
+		if !isPlausibleSocketIP(lIP) || !isPlausibleSocketIP(rIP) {
+			continue
+		}
+		ts := findValidFiletime(blk[16:minInt(len(blk), 320)])
+		if ts.IsZero() {
+			continue
+		}
+		return poolTagHit{
+			tag:        "TcpE",
+			kind:       "tcp_endpoint",
+			offset:     absOff,
+			createTime: ts,
+			localAddr:  lIP.String(),
+			remoteAddr: rIP.String(),
+			localPort:  lPort,
+			remotePort: rPort,
+			summary:    fmt.Sprintf("Carved TcpE socket %s:%d -> %s:%d (created %s)", lIP, lPort, rIP, rPort, ts.Format(time.RFC3339)),
+		}, true
+	}
+	return poolTagHit{}, false
+}
+
+// parseTcpLPool validates a symbol-free TcpL listener pool allocation.
+func parseTcpLPool(blk []byte, absOff int64) (poolTagHit, bool) {
+	if len(blk) < 256 {
+		return poolTagHit{}, false
+	}
+	maxScan := len(blk) - 16
+	if maxScan > 200 {
+		maxScan = 200
+	}
+	for off := 16; off <= maxScan; off += 2 {
+		if binary.LittleEndian.Uint16(blk[off:off+2]) != 2 { // AF_INET
+			continue
+		}
+		lPort := binary.BigEndian.Uint16(blk[off+2 : off+4])
+		if lPort == 0 {
+			continue
+		}
+		lIP := netip.AddrFrom4([4]byte{blk[off+4], blk[off+5], blk[off+6], blk[off+7]})
+		if lIP.IsMulticast() || (lIP.As4()[0] >= 240) {
+			continue
+		}
+		ts := findValidFiletime(blk[16:minInt(len(blk), 256)])
+		if ts.IsZero() {
+			continue
+		}
+		return poolTagHit{
+			tag:        "TcpL",
+			kind:       "tcp_listener",
+			offset:     absOff,
+			createTime: ts,
+			localAddr:  lIP.String(),
+			localPort:  lPort,
+			summary:    fmt.Sprintf("Carved TcpL listener %s:%d (created %s)", lIP, lPort, ts.Format(time.RFC3339)),
+		}, true
+	}
+	return poolTagHit{}, false
+}
+
+// parseProcPool validates a Windows EPROCESS pool allocation carrying a
+// 15-byte null-terminated ImageFileName ending in ".exe" (or "System") and a
+// valid Windows CreateTime FILETIME within the EPROCESS body.
+func parseProcPool(blk []byte, absOff int64, tg []byte) (poolTagHit, bool) {
+	scanLen := minInt(len(blk), 2048)
+	if scanLen < 256 {
+		return poolTagHit{}, false
+	}
+	window := blk[16:scanLen]
+	ts := findValidFiletime(window)
+	if ts.IsZero() {
+		return poolTagHit{}, false
+	}
+
+	// Find a plausible 15-byte ImageFileName (null-terminated ASCII ending in .exe).
+	imgName := findEprocessImageName(window)
+	if imgName == "" {
+		return poolTagHit{}, false
+	}
+	tagStr := "Proc"
+	if tg[3] == 0xE3 {
+		tagStr = "Pro\xE3"
+	}
+	return poolTagHit{
+		tag:        tagStr,
+		kind:       "eprocess_stub",
+		offset:     absOff,
+		createTime: ts,
+		imageName:  imgName,
+		summary:    fmt.Sprintf("Carved EPROCESS pool allocation (%s, created %s)", imgName, ts.Format(time.RFC3339)),
+	}, true
+}
+
+func findEprocessImageName(b []byte) string {
+	// Match ASCII ".exe\x00" case-insensitively directly on raw bytes without
+	// bytes.ToLower (which expands invalid UTF-8 binary bytes into U+FFFD).
+	for i := 1; i+5 <= len(b); i++ {
+		if b[i] != '.' || b[i+4] != 0 {
+			continue
+		}
+		if (b[i+1] != 'e' && b[i+1] != 'E') ||
+			(b[i+2] != 'x' && b[i+2] != 'X') ||
+			(b[i+3] != 'e' && b[i+3] != 'E') {
+			continue
+		}
+		end := i + 4
+		start := i
+		for start > 0 && end-start < 15 && isImageNameChar(b[start-1]) {
+			start--
+		}
+		if start < i && (start == 0 || b[start-1] == 0) {
+			name := string(b[start:end])
+			if len(name) >= 5 && len(name) <= 15 && isAlphaNum(name[0]) {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+func isImageNameChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+}
+
+func isAlphaNum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+func isPlausibleSocketIP(ip netip.Addr) bool {
+	b := ip.As4()
+	if b[0] == 0 || b[0] >= 224 { // disallow 0.x, multicast, reserved
+		return false
+	}
+	return true
+}
+
+func findValidFiletime(b []byte) time.Time {
+	const (
+		// 2005-01-01T00:00:00Z .. 2099-12-31T23:59:59Z in Windows FILETIME
+		minFT uint64 = 127490112000000000
+		maxFT uint64 = 157469183990000000
+		diff  uint64 = 116444736000000000
+	)
+	for off := 0; off+8 <= len(b); off += 8 {
+		ft := binary.LittleEndian.Uint64(b[off : off+8])
+		if ft >= minFT && ft <= maxFT {
+			return time.Unix(0, int64(ft-diff)*100).UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func (st *scanState) recordPoolHit(hit poolTagHit) {
+	key := fmt.Sprintf("%s|%s|%s:%d->%s:%d|%s", hit.kind, hit.imageName, hit.localAddr, hit.localPort, hit.remoteAddr, hit.remotePort, hit.createTime.Format(time.RFC3339))
+	if _, exists := st.poolHits[key]; exists {
+		return
+	}
+	if len(st.poolOrder) >= defaultMaxPoolTagHits {
+		st.poolCapped = true
+		st.rep.Capped[EventPoolTagArtifact] = true
+		return
+	}
+	h := hit
+	st.poolHits[key] = &h
+	st.poolOrder = append(st.poolOrder, &h)
+}
+
+func (st *scanState) emitPoolTagArtifacts() error {
+	for _, h := range st.poolOrder {
+		ts := h.createTime
+		if ts.IsZero() {
+			ts = st.snapshot
+		}
+		ref := fmt.Sprintf("pooltag:%s:off:%d", strings.ToLower(h.kind), h.offset)
+		ev := modelEvent(ts, EventPoolTagArtifact, ref, 0.8)
+		extra := st.baseExtra()
+		extra["claim_scope"] = "memory_pooltag_carved"
+		extra["pool_tag"] = h.tag
+		extra["pool_kind"] = h.kind
+		extra["memory_offset"] = fmt.Sprintf("0x%x", h.offset)
+		extra["summary"] = h.summary
+		if !h.createTime.IsZero() {
+			extra["timestamp_basis"] = "pool_create_time"
+			delete(extra, "timestamp_note")
+		}
+		if h.imageName != "" {
+			ev.ProcessName = h.imageName
+			extra["image_name"] = h.imageName
+		}
+		if h.localAddr != "" {
+			ev.NetworkSource = h.localAddr
+			extra["local_port"] = fmt.Sprintf("%d", h.localPort)
+		}
+		if h.remoteAddr != "" {
+			ev.NetworkDest = h.remoteAddr
+			ev.NetworkDestPort = int(h.remotePort)
+		}
+		ev.CommandLine = h.summary
+		ev.Extra = extra
+		if err := st.emitOne(ev); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

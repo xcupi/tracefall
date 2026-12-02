@@ -46,6 +46,11 @@ var registry = map[string]Technique{
 		Tactic: "Credential Access",
 		URL:    "https://attack.mitre.org/techniques/T1110/",
 	},
+	"T1090.001": {
+		ID: "T1090.001", Name: "Proxy: Internal Proxy",
+		Tactic: "Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1090/001/",
+	},
 	"T1105": {
 		ID: "T1105", Name: "Ingress Tool Transfer",
 		Tactic: "Command and Control",
@@ -75,6 +80,16 @@ var registry = map[string]Technique{
 		ID: "T1566.001", Name: "Phishing: Spearphishing Attachment",
 		Tactic: "Initial Access",
 		URL:    "https://attack.mitre.org/techniques/T1566/001/",
+	},
+	"T1205": {
+		ID: "T1205", Name: "Traffic Signaling",
+		Tactic: "Defense Evasion, Persistence, Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1205/",
+	},
+	"T1205.002": {
+		ID: "T1205.002", Name: "Traffic Signaling: Socket Filters",
+		Tactic: "Defense Evasion, Persistence, Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1205/002/",
 	},
 	"T1204.002": {
 		ID: "T1204.002", Name: "User Execution: Malicious File",

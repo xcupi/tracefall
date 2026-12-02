@@ -955,6 +955,17 @@ const (
 	// (SyncDiagnostics.log, Business/Personal *.ini sync scope configs,
 	// SyncEngineDatabase.db, and *.odl diagnostic logs).
 	ArtifactOneDrive = "onedrive"
+
+	// ArtifactLinuxShellHistory covers non-bash Linux interactive shell and
+	// REPL command histories: Zsh extended history (.zsh_history with epoch
+	// timestamps), Fish shell YAML history (fish_history), and Python/MySQL/
+	// PostgreSQL REPL histories (.python_history, .mysql_history, .psql_history).
+	ArtifactLinuxShellHistory = "linux_shell_history"
+
+	// ArtifactLinuxBPFFirewall covers Linux eBPF, Netfilter firewall, and open
+	// file/socket live-response triage exports (bpftool prog/map show JSON or
+	// text, iptables-save / iptables -L, nft list ruleset, and lsof -nP).
+	ArtifactLinuxBPFFirewall = "linux_bpf_firewall"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1863,6 +1874,36 @@ const (
 	// EventCloudSyncActivity records a OneDrive desktop client file upload,
 	// download, share, or sync state observation.
 	EventCloudSyncActivity = "cloud_sync_activity"
+
+	// EventMemoryPoolTagArtifact records a symbol-free carved Windows kernel
+	// pool-tag structure (TcpE/TcpL network socket or Proc/Pro\xE3 EPROCESS stub).
+	EventMemoryPoolTagArtifact = "memory_pooltag_artifact"
+
+	// EventLinuxShellCommand records a command recovered from Zsh extended
+	// history, Fish YAML history, or Python/MySQL/psql REPL history.
+	EventLinuxShellCommand = "linux_shell_command"
+
+	// EventLinuxBPFProgram records a loaded Linux eBPF program or map recovered
+	// from bpftool prog/map show triage output.
+	EventLinuxBPFProgram = "linux_bpf_program"
+
+	// EventLinuxNetfilterRule records a Linux iptables or nftables firewall rule
+	// or chain policy recovered from iptables-save, iptables -L, or nft ruleset.
+	EventLinuxNetfilterRule = "linux_netfilter_rule"
+
+	// EventLinuxLSOFEntry records an open executable, deleted binary, memfd
+	// mapping, or network socket recovered from lsof live-response triage.
+	EventLinuxLSOFEntry = "linux_lsof_entry"
+
+	// EventNetworkHTTP2 records a dissected HTTP/2 stream (h2c or TLS-decrypted
+	// HTTP/2) carrying decoded HPACK pseudo-headers (:method, :path, :authority,
+	// :status) and DATA frame byte volume.
+	EventNetworkHTTP2 = "network_http2_stream"
+
+	// EventNetworkTunnel records a covert pivot or VPN/DoH tunnel protocol
+	// fingerprinted on the wire (SOCKS4/SOCKS5 proxy, WireGuard handshake, or
+	// DNS-over-HTTPS endpoint).
+	EventNetworkTunnel = "network_tunnel_detected"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

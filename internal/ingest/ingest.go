@@ -70,10 +70,12 @@ import (
 	"tracefall/internal/parsers/k8saudit"
 	"tracefall/internal/parsers/kdump"
 	"tracefall/internal/parsers/linuxaudit"
+	"tracefall/internal/parsers/linuxbpf"
 	"tracefall/internal/parsers/linuxconfig"
 	"tracefall/internal/parsers/linuxlive"
 	"tracefall/internal/parsers/linuxlogins"
 	"tracefall/internal/parsers/linuxpersist"
+	"tracefall/internal/parsers/linuxshell"
 	lnkparser "tracefall/internal/parsers/lnk"
 	"tracefall/internal/parsers/logfile"
 	"tracefall/internal/parsers/m365ual"
@@ -195,6 +197,8 @@ func Registry() []parsers.ArtifactParser {
 		linuxpersist.New(),
 		linuxconfig.New(),
 		linuxlive.New(),
+		linuxshell.New(),
+		linuxbpf.New(),
 		elftriage.New(),
 		mongodblog.New(),
 		postgreslog.New(),
