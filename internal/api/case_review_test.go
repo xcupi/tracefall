@@ -259,7 +259,7 @@ func TestCaseReview_CancelAndProviderLease(t *testing.T) {
 	if active != 1 {
 		t.Fatalf("lease %d", active)
 	}
-	if rec := doJSON(t, mux, "PUT", "/api/admin/integrations/llm", map[string]string{"base_url": "https://api.deepseek.com", "model": "deepseek-chat", "api_key": "synthetic-key"}, nil); rec.Code != 409 {
+	if rec := doJSON(t, mux, "PUT", "/api/admin/integrations/llm", map[string]string{"base_url": "https://api.openai.com/v1", "model": "gemini-4-neon", "api_key": "synthetic-key"}, nil); rec.Code != 409 {
 		t.Fatalf("LLM configuration update was not lease-guarded: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := doJSON(t, mux, "POST", "/api/cases/"+id+"/enrich/case-review/cancel", map[string]any{}, nil); rec.Code != 204 {

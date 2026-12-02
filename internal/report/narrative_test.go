@@ -135,8 +135,8 @@ func TestAppendixE_OmittedWhenNoAdditionalInsight(t *testing.T) {
 		Usable:              false,
 		NoAdditionalInsight: true,
 		RequestedAt:         "2026-03-14T10:00:00Z",
-		Destination:         "api.deepseek.com",
-		Model:               "deepseek-chat",
+		Destination:         "api.openai.com",
+		Model:               "gemini-4-neon",
 		Error:               "AI analysis had no additional insight beyond deterministic findings",
 		PayloadSHA256:       strings.Repeat("cd", 32),
 	}

@@ -46,7 +46,7 @@ func (s *Store) SaveCaseReview(r CaseReview) error {
 }
 func (s *Store) LatestCaseReview(caseID string) (CaseReview, bool, error) {
 	var raw string
-	err := s.db.QueryRow(`SELECT record_json FROM case_reviews WHERE case_id=? ORDER BY created_at DESC,id DESC LIMIT 1`, caseID).Scan(&raw)
+	err := s.db.QueryRow(`SELECT record_json FROM case_reviews WHERE case_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1`, caseID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CaseReview{}, false, nil
 	}

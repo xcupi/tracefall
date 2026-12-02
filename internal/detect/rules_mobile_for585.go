@@ -116,7 +116,11 @@ func (r mobileIOSHiddenProcessDataExfil) Evaluate(events []model.Event) []model.
 		if reasonsByHost[h] == nil {
 			reasonsByHost[h] = map[string]bool{}
 		}
-		reasonsByHost[h][fmt.Sprintf("unbundled process %q transmitted %d MiB outbound (%d MiB WWAN)", proc, totalOut>>20, wwanOut>>20)] = true
+		if bundle == "" {
+			reasonsByHost[h][fmt.Sprintf("unbundled process %q transmitted %d MiB outbound (%d MiB WWAN)", proc, totalOut>>20, wwanOut>>20)] = true
+		} else {
+			reasonsByHost[h][fmt.Sprintf("process %q (bundle %q) transmitted %d MiB outbound (%d MiB WWAN)", proc, bundle, totalOut>>20, wwanOut>>20)] = true
+		}
 		if bundle == "" && totalOut >= 20<<20 {
 			critHost[h] = true
 		}

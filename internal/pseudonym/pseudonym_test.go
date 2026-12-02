@@ -224,6 +224,7 @@ func TestLeaks_FindsWhatIsStillThereAndNeverReportsValues(t *testing.T) {
 		{"talking about host01 here", "a name learned from the case (HOST)"},
 		{"from 203.0.113.9", "an IPv4 address"},
 		{"mail x@y.example", "an e-mail address"},
+		{"sms from +6281200009999", "a phone number"},
 		{"S-1-5-21-111111111-222222222-333333333-1104", "a domain security identifier"},
 		{"44d88612fea8a8f36de82e1278abb02f", "a hash"},
 		{"-password Hunter2xyz", "a secret"},
@@ -251,6 +252,27 @@ func TestApply_EmptyAndNilSafe(t *testing.T) {
 	p := New()
 	if p.Apply("") != "" || p.Restore("") != "" || len(p.Leaks("")) != 0 {
 		t.Errorf("empty input")
+	}
+}
+
+func TestPhoneNumberPseudonymizedAndRestored(t *testing.T) {
+	p := New()
+	in := `SMS from +6281200009999 to user="+14155552671" at 2026-03-14T09:08:00+07:00`
+	got := p.Apply(in)
+	if strings.Contains(got, "+6281200009999") || strings.Contains(got, "+14155552671") {
+		t.Fatalf("phone numbers leaked after Apply: %q", got)
+	}
+	if !strings.Contains(got, "[PHONE_1]") || !strings.Contains(got, "[PHONE_2]") {
+		t.Fatalf("expected PHONE tokens in %q", got)
+	}
+	if !strings.Contains(got, "+07:00") {
+		t.Fatalf("timezone offset was wrongly modified: %q", got)
+	}
+	if leaks := p.Leaks(got); len(leaks) != 0 {
+		t.Fatalf("applied text still leaks %v: %q", leaks, got)
+	}
+	if back := p.Restore(got); back != in {
+		t.Fatalf("Restore = %q, want %q", back, in)
 	}
 }
 

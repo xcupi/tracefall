@@ -337,7 +337,7 @@ func main() {
 	// settings and make the UI read-only.
 	//
 	//	TRACEFALL_LLM_PROVIDER          "" | "openai-compatible" | "none"
-	//	TRACEFALL_LLM_BASE_URL          OpenAI-compatible endpoint (default https://api.deepseek.com)
+	//	TRACEFALL_LLM_BASE_URL          OpenAI-compatible endpoint (default https://api.openai.com/v1)
 	//	TRACEFALL_LLM_API_KEY           API key (never stored, logged, or echoed)
 	//	TRACEFALL_LLM_MODEL             Model identifier
 	//	TRACEFALL_LLM_REASONING_EFFORT  "" | "auto" | "none" | "low" | "medium" | "high" | "max"

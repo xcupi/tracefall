@@ -216,6 +216,7 @@ func NewRouterWithAuth(svc *Service, logger *slog.Logger, maxUploadBytes int64, 
 	mux.HandleFunc("GET /api/cases/{id}/enrich/narrative/payload", h.getNarrativePayload)
 	mux.HandleFunc("POST /api/cases/{id}/enrich/narrative", h.startNarrative)
 	mux.HandleFunc("POST /api/cases/{id}/enrich/narrative/cancel", h.cancelNarrative)
+	mux.HandleFunc("POST /api/cases/{id}/enrich/ask", h.askAI)
 	mux.HandleFunc("POST /api/cases/{id}/analyze", h.analyzeCase)
 	mux.HandleFunc("GET /api/cases/{id}/timeline", h.timeline)
 	mux.HandleFunc("GET /api/cases/{id}/findings", h.findings)

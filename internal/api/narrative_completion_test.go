@@ -119,7 +119,7 @@ func checkNarrativeCompletion(t *testing.T, outcome string) {
 		method, path string
 		body         any
 	}{
-		{"PUT", "", map[string]any{"base_url": "https://api.deepseek.com", "model": "deepseek-chat", "api_key": "synthetic-key"}},
+		{"PUT", "", map[string]any{"base_url": "https://api.openai.com/v1", "model": "gemini-4-neon", "api_key": "synthetic-key"}},
 		{"DELETE", "", nil},
 		{"POST", "/test", map[string]any{"acknowledge": true}},
 	} {

@@ -32,11 +32,11 @@ func TestLLMIntegration_SaveUpdateRemoveAndRestartPersistence(t *testing.T) {
 
 	const secretKey = "sk-synthetic-api-key-never-echo-987654321"
 	rec = doJSON(t, mux, "PUT", "/api/admin/integrations/llm", map[string]any{
-		"base_url": "https://api.deepseek.com/",
-		"model":    "deepseek-chat",
+		"base_url": "https://api.openai.com/v1/",
+		"model":    "gpt-4o-mini",
 		"api_key":  secretKey,
 	}, &st)
-	if rec.Code != 200 || !st.Configured || st.Source != "saved" || !st.Editable || st.BaseURL != "https://api.deepseek.com" || st.Model != "deepseek-chat" || st.Destination != "api.deepseek.com" || st.Local {
+	if rec.Code != 200 || !st.Configured || st.Source != "saved" || !st.Editable || st.BaseURL != "https://api.openai.com/v1" || st.Model != "gpt-4o-mini" || st.Destination != "api.openai.com" || st.Local {
 		t.Fatalf("PUT save: %d %+v body=%s", rec.Code, st, rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), secretKey) || strings.Contains(rec.Body.String(), "sk-synthetic") || strings.Contains(rec.Body.String(), "987654321") {
@@ -110,7 +110,7 @@ func TestLLMIntegration_EnvPrecedenceAndRejectsOAuthProviders(t *testing.T) {
 
 	// TRACEFALL_LLM_PROVIDER=none disables LLM and makes UI read-only.
 	muxNone, svcNone := newTestRouterWithService(t)
-	if err := svcNone.ConfigureLLMStorage(t.TempDir(), "none", "https://api.deepseek.com", "synthetic-ignored-key", "deepseek-chat", ""); err != nil {
+	if err := svcNone.ConfigureLLMStorage(t.TempDir(), "none", "https://api.openai.com/v1", "synthetic-ignored-key", "gpt-4o-mini", ""); err != nil {
 		t.Fatal(err)
 	}
 	var st llmIntegrationInfo
@@ -118,24 +118,24 @@ func TestLLMIntegration_EnvPrecedenceAndRejectsOAuthProviders(t *testing.T) {
 	if st.Configured || st.Source != "environment" || st.Editable {
 		t.Fatalf("provider=none status: %+v", st)
 	}
-	if rec := doJSON(t, muxNone, "PUT", "/api/admin/integrations/llm", map[string]any{"base_url": "https://api.deepseek.com", "model": "m", "api_key": "k"}, nil); rec.Code != 409 {
+	if rec := doJSON(t, muxNone, "PUT", "/api/admin/integrations/llm", map[string]any{"base_url": "https://api.openai.com/v1", "model": "m", "api_key": "k"}, nil); rec.Code != 409 {
 		t.Fatalf("env none should refuse PUT: %d", rec.Code)
 	}
 
 	// Env vars take precedence over saved UI config and make UI read-only.
 	dataDir := t.TempDir()
 	muxEnv, svcEnv := newTestRouterWithService(t)
-	if err := svcEnv.ConfigureLLMStorage(dataDir, "openai-compatible", "", "synthetic-env-key-value", "deepseek-4.1-flash", ""); err != nil {
+	if err := svcEnv.ConfigureLLMStorage(dataDir, "openai-compatible", "", "synthetic-env-key-value", "gemini-4-neon", ""); err != nil {
 		t.Fatal(err)
 	}
 	doJSON(t, muxEnv, "GET", "/api/admin/integrations/llm", nil, &st)
-	if !st.Configured || st.Source != "environment" || st.Editable || st.BaseURL != "https://api.deepseek.com" || st.Model != "deepseek-4.1-flash" || st.ReasoningEffort != "auto" || st.EffectiveReasoningEffort != "max" {
+	if !st.Configured || st.Source != "environment" || st.Editable || st.BaseURL != "https://api.openai.com/v1" || st.Model != "gemini-4-neon" || st.ReasoningEffort != "auto" || st.EffectiveReasoningEffort != "high" {
 		t.Fatalf("env status: %+v", st)
 	}
 	for _, method := range []string{"PUT", "DELETE"} {
 		var body any
 		if method == "PUT" {
-			body = map[string]any{"base_url": "https://api.deepseek.com", "model": "other", "api_key": "other-key"}
+			body = map[string]any{"base_url": "https://api.openai.com/v1", "model": "other", "api_key": "other-key"}
 		}
 		if rec := doJSON(t, muxEnv, method, "/api/admin/integrations/llm", body, nil); rec.Code != 409 {
 			t.Fatalf("env override allowed %s: %d %s", method, rec.Code, rec.Body.String())
@@ -234,7 +234,7 @@ func TestLLMIntegration_ValidationSymlinkAndAdminGuards(t *testing.T) {
 		body         any
 	}{
 		{"GET", "/api/admin/integrations/llm", nil},
-		{"PUT", "/api/admin/integrations/llm", map[string]any{"base_url": "https://api.deepseek.com", "model": "m", "api_key": "k"}},
+		{"PUT", "/api/admin/integrations/llm", map[string]any{"base_url": "https://api.openai.com/v1", "model": "m", "api_key": "k"}},
 		{"DELETE", "/api/admin/integrations/llm", nil},
 		{"POST", "/api/admin/integrations/llm/test", map[string]any{"acknowledge": true}},
 		{"POST", "/api/admin/integrations/llm/models", map[string]any{}},
@@ -246,7 +246,7 @@ func TestLLMIntegration_ValidationSymlinkAndAdminGuards(t *testing.T) {
 
 	// Foreign Origin is blocked.
 	for _, origin := range []string{"https://foreign.invalid", "null"} {
-		req := httptest.NewRequest("PUT", "http://127.0.0.1/api/admin/integrations/llm", strings.NewReader(`{"base_url":"https://api.deepseek.com","model":"m","api_key":"k"}`))
+		req := httptest.NewRequest("PUT", "http://127.0.0.1/api/admin/integrations/llm", strings.NewReader(`{"base_url":"https://api.openai.com/v1","model":"m","api_key":"k"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Origin", origin)
 		req.Header.Set("X-Tracefall-Client", "dashboard")
@@ -437,7 +437,7 @@ func TestLLMIntegration_ReasoningEffortPersistenceAutoAndManualOverride(t *testi
 			seenEffort = ""
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"combo/deepseek-4.1-flash","choices":[{"message":{"role":"assistant","content":"TRACEFALL_TEST_OK"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n"))
+		_, _ = w.Write([]byte(`{"model":"combo/gemini-4-neon","choices":[{"message":{"role":"assistant","content":"TRACEFALL_TEST_OK"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n"))
 	}))
 	defer routerSrv.Close()
 
@@ -447,28 +447,28 @@ func TestLLMIntegration_ReasoningEffortPersistenceAutoAndManualOverride(t *testi
 		t.Fatal(err)
 	}
 
-	// 1. Save with auto effort on deepseek-4.1-flash -> effective "max".
+	// 1. Save with auto effort on gemini-4-neon -> effective "high".
 	var st llmIntegrationInfo
 	rec := doJSON(t, mux, "PUT", "/api/admin/integrations/llm", map[string]any{
 		"base_url":         routerSrv.URL,
-		"model":            "combo/deepseek-4.1-flash",
+		"model":            "combo/gemini-4-neon",
 		"api_key":          "synthetic-effort-key-1",
 		"reasoning_effort": "auto",
 	}, &st)
-	if rec.Code != 200 || st.ReasoningEffort != "auto" || st.EffectiveReasoningEffort != "max" {
+	if rec.Code != 200 || st.ReasoningEffort != "auto" || st.EffectiveReasoningEffort != "high" {
 		t.Fatalf("PUT auto: %d %+v %s", rec.Code, st, rec.Body.String())
 	}
 	if rec := doJSON(t, mux, "POST", "/api/admin/integrations/llm/test", map[string]any{"acknowledge": true}, nil); rec.Code != 200 {
 		t.Fatalf("POST test auto: %d %s", rec.Code, rec.Body.String())
 	}
-	if !sawEffortKey || seenEffort != "max" {
-		t.Fatalf("auto effort sent key=%v val=%q, want max", sawEffortKey, seenEffort)
+	if !sawEffortKey || seenEffort != "high" {
+		t.Fatalf("auto effort sent key=%v val=%q, want high", sawEffortKey, seenEffort)
 	}
 
 	// 2. Override to "low" without re-sending api_key and verify restart persistence.
 	rec = doJSON(t, mux, "PUT", "/api/admin/integrations/llm", map[string]any{
 		"base_url":         routerSrv.URL,
-		"model":            "combo/deepseek-4.1-flash",
+		"model":            "combo/gemini-4-neon",
 		"reasoning_effort": "low",
 	}, &st)
 	if rec.Code != 200 || st.ReasoningEffort != "low" || st.EffectiveReasoningEffort != "low" {
@@ -493,7 +493,7 @@ func TestLLMIntegration_ReasoningEffortPersistenceAutoAndManualOverride(t *testi
 	// 3. Explicit "none" omits reasoning_effort from request body.
 	rec = doJSON(t, mux, "PUT", "/api/admin/integrations/llm", map[string]any{
 		"base_url":         routerSrv.URL,
-		"model":            "combo/deepseek-4.1-flash",
+		"model":            "combo/gemini-4-neon",
 		"reasoning_effort": "none",
 	}, &st)
 	if rec.Code != 200 || st.ReasoningEffort != "none" || st.EffectiveReasoningEffort != "" {
@@ -535,7 +535,7 @@ func TestLLMIntegration_ModelsDiscoveryEndpointSavedEnvAndOverrides(t *testing.T
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"combo/deepseek-4.1-flash"},{"id":"gpt-6.1-terra"},{"id":"claude-sonnet-5.5"},{"id":"plain-model"}]}`))
+		_, _ = w.Write([]byte(`{"data":[{"id":"combo/gemini-4-neon"},{"id":"gpt-6.1-terra"},{"id":"claude-sonnet-5.5"},{"id":"plain-model"}]}`))
 	}))
 	defer modelsSrv.Close()
 
@@ -571,7 +571,7 @@ func TestLLMIntegration_ModelsDiscoveryEndpointSavedEnvAndOverrides(t *testing.T
 	if strings.Contains(rec.Body.String(), expectedKey) {
 		t.Fatalf("API key leaked in /models response: %s", rec.Body.String())
 	}
-	if resp.Models[0].ID != "combo/deepseek-4.1-flash" || resp.Models[0].DefaultReasoningEffort != "max" ||
+	if resp.Models[0].ID != "combo/gemini-4-neon" || resp.Models[0].DefaultReasoningEffort != "high" ||
 		resp.Models[1].ID != "gpt-6.1-terra" || resp.Models[1].DefaultReasoningEffort != "high" ||
 		resp.Models[2].ID != "claude-sonnet-5.5" || resp.Models[2].DefaultReasoningEffort != "medium" ||
 		resp.Models[3].ID != "plain-model" || resp.Models[3].DefaultReasoningEffort != "" {

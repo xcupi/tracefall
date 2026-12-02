@@ -177,8 +177,8 @@ func TestDestination_SaysWhereTextGoesAndWhetherThatIsThisMachine(t *testing.T) 
 		host  string
 		local bool
 	}{
-		{"https://api.deepseek.com", "api.deepseek.com", false},
-		{"https://api.deepseek.com/v1", "api.deepseek.com", false},
+		{"https://api.openai.com/v1", "api.openai.com", false},
+		{"https://router.example.invalid/v1", "router.example.invalid", false},
 		{"http://127.0.0.1:8080", "127.0.0.1", true},
 		{"http://localhost:8080/v1", "localhost", true},
 		{"http://[::1]:8080", "::1", true},
@@ -190,7 +190,7 @@ func TestDestination_SaysWhereTextGoesAndWhetherThatIsThisMachine(t *testing.T) 
 			t.Errorf("%s -> %q local=%v, want %q local=%v", tc.base, h, l, tc.host, tc.local)
 		}
 	}
-	if h, _ := New("", "k", "m").Destination(); h != "api.deepseek.com" {
+	if h, _ := New("", "k", "m").Destination(); h != "api.openai.com" {
 		t.Errorf("default = %q", h)
 	}
 	if h, l := (*Client)(nil).Destination(); h != "" || l {
@@ -233,25 +233,22 @@ func TestReasoningEffort_NormalizationDefaultsAndOverrides(t *testing.T) {
 	}
 
 	for model, want := range map[string]string{
-		"deepseek-4.1-flash":          "max",
-		"combo/deepseek-4.1-flash":    "max",
-		"COMBO/DeepSeek-4.1-Flash":    "max",
+		"gemini-4-neon":               "high",
+		"combo/gemini-4-neon":         "high",
+		"COMBO/Gemini-4-Neon":         "high",
+		"gemini-4-hydrogen":           "high",
 		"gpt-6.1-terra":               "high",
 		"openai/gpt-6.1-terra":        "high",
 		"claude-sonnet-5.5":           "medium",
 		"anthropic/claude-sonnet-5.5": "medium",
 		"claude-opus-5.5":             "medium",
-		"gemini-4-hydrogen":           "medium",
-		"gemini-4-neon":               "medium",
 		"gpt-6.2-sol":                 "medium",
-		"deepseek-reasoner":           "medium",
 		"o1":                          "medium",
 		"o1-preview":                  "medium",
 		"o3":                          "medium",
 		"o3-mini":                     "medium",
 		"o4-mini":                     "medium",
 		"o4-mini-high":                "medium",
-		"deepseek-chat":               "",
 		"gpt-4o-mini":                 "",
 		"llama3.1":                    "",
 		"":                            "",
@@ -267,7 +264,7 @@ func TestReasoningEffort_NormalizationDefaultsAndOverrides(t *testing.T) {
 
 	// Auto mode sends model default for known reasoning models.
 	c, s := serve(t, 200, okBody, nil)
-	c.Model = "combo/deepseek-4.1-flash"
+	c.Model = "combo/gemini-4-neon"
 	c.ReasoningEffort = "auto"
 	if _, err := c.Chat(context.Background(), []Message{{"user", "facts"}}); err != nil {
 		t.Fatal(err)
@@ -276,8 +273,8 @@ func TestReasoningEffort_NormalizationDefaultsAndOverrides(t *testing.T) {
 	if err := json.Unmarshal(s.body, &sent); err != nil {
 		t.Fatal(err)
 	}
-	if sent["reasoning_effort"] != "max" {
-		t.Fatalf("auto deepseek-4.1-flash sent reasoning_effort=%v, want max", sent["reasoning_effort"])
+	if sent["reasoning_effort"] != "high" {
+		t.Fatalf("auto gemini-4-neon sent reasoning_effort=%v, want high", sent["reasoning_effort"])
 	}
 
 	// Manual override replaces model default.
@@ -373,9 +370,9 @@ func TestChat_RouterCompatTrailingDoneAndSSEChunkReassembly(t *testing.T) {
 
 func TestListModels_DiscoveryDeduplicationAuthAndRedirects(t *testing.T) {
 	body := `{"object":"list","data":[
-		{"id":"combo/deepseek-4.1-flash"},
+		{"id":"combo/gemini-4-neon"},
 		{"id":"gpt-6.1-terra"},
-		{"id":"combo/deepseek-4.1-flash"},
+		{"id":"combo/gemini-4-neon"},
 		{"id":"  "},
 		{"id":"claude-sonnet-5.5"},
 		{"id":"custom-fast-model"}
@@ -391,7 +388,7 @@ func TestListModels_DiscoveryDeduplicationAuthAndRedirects(t *testing.T) {
 		t.Fatalf("request: %s %s auth=%q", s.method, s.path, s.auth)
 	}
 	want := []ModelInfo{
-		{ID: "combo/deepseek-4.1-flash", DefaultReasoningEffort: "max"},
+		{ID: "combo/gemini-4-neon", DefaultReasoningEffort: "high"},
 		{ID: "gpt-6.1-terra", DefaultReasoningEffort: "high"},
 		{ID: "claude-sonnet-5.5", DefaultReasoningEffort: "medium"},
 		{ID: "custom-fast-model", DefaultReasoningEffort: ""},

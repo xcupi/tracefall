@@ -114,6 +114,7 @@ const reportHTML = `{{define "observation"}}
   .sev-low { background: #e6f4ea; border-color: #1a7f37; color: #0f4a22; }
   .sev-none { background: var(--soft); color: var(--muted); border-color: var(--line); }
   .warn { border: 2px solid #9a6700; background: #fff8e1; padding: 10px 14px; margin: 14px 0; }
+  .ai-callout { border: 1px solid #8c959f; border-left: 4px solid #0969da; background: #f6f8fa; padding: 10px 14px; margin: 14px 0; }
   .finding { border: 1px solid var(--line); padding: 4px 16px 10px; margin: 16px 0; }
   .finding h3 { margin-top: 12px; }
   .overview-chart { margin: 14px 0 18px; break-inside: avoid; }
@@ -201,6 +202,14 @@ const reportHTML = `{{define "observation"}}
   {{end}}
 </table>
 {{if .IOCsOmitted}}<p class="small muted">and {{.IOCsOmitted}} more indicator(s) not shown here; export the complete list (CSV, STIX 2.1, or TXT) from the case Export menu.</p>{{end}}
+{{end}}
+{{if or (and .Narrative.Usable (not .Narrative.NoAdditionalInsight)) (and .CaseReview.Usable (not .CaseReview.NoAdditionalInsight))}}
+<div class="ai-callout">
+  <strong>AI-assisted commentary available (draft &mdash; not evidence)</strong>
+  <p class="small">Optional language-model analysis was requested for this case and is kept strictly separate from deterministic findings:
+    {{if and .Narrative.Usable (not .Narrative.NoAdditionalInsight)}}see <strong>Appendix E</strong> for the cited executive narrative draft ({{.Narrative.Model}}){{end}}{{if and (and .Narrative.Usable (not .Narrative.NoAdditionalInsight)) (and .CaseReview.Usable (not .CaseReview.NoAdditionalInsight))}} and {{end}}{{if and .CaseReview.Usable (not .CaseReview.NoAdditionalInsight)}}see <strong>Appendix F</strong> for the bounded AI case review ({{.CaseReview.Model}}){{end}}.
+    Deterministic evidence, findings, and scores above were produced without AI.</p>
+</div>
 {{end}}
 
 <h2>2. Evidence inventory</h2>

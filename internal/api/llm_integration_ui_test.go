@@ -36,9 +36,9 @@ console.log(renderLLMIntegrationForm({
   configured: true,
   source: 'saved',
   editable: true,
-  base_url: 'https://api.deepseek.com/"><script>alert(1)</script>',
-  model: 'deepseek-chat<img src=x>',
-  destination: 'api.deepseek.com<b>',
+  base_url: 'https://api.openai.com/v1/"><script>alert(1)</script>',
+  model: 'gemini-4-neon<img src=x>',
+  destination: 'api.openai.com<b>',
   local: false
 }));`
 	out, err := exec.Command(requireNode(t), "-e", js).CombinedOutput()
@@ -58,12 +58,10 @@ console.log(renderLLMIntegrationForm({
 		`id="llm-test-ack"`,
 		`id="llm-test"`,
 		"Custom OpenAI-compatible",
-		"DeepSeek",
 		"OpenAI",
 		"Google Gemini (OpenAI-compat)",
 		"OpenRouter",
 		"Local Ollama",
-		"https://api.deepseek.com",
 		"https://api.openai.com/v1",
 		"https://generativelanguage.googleapis.com/v1beta/openai",
 		"https://openrouter.ai/api/v1",
@@ -79,9 +77,9 @@ console.log(renderLLMIntegrationForm({
 			t.Errorf("rendered LLM integration form missing %q\n%s", want, html)
 		}
 	}
-	for _, bad := range []string{"<script>", "<img src=x>", "<b>", "localStorage"} {
+	for _, bad := range []string{"<script>", "<img src=x>", "<b>", "localStorage", "DeepSeek", "api.deepseek.com"} {
 		if strings.Contains(html, bad) {
-			t.Errorf("unsafe output %q in rendered LLM integration form", bad)
+			t.Errorf("unsafe or removed output %q in rendered LLM integration form", bad)
 		}
 	}
 }
@@ -105,8 +103,8 @@ while ((m = optRe.exec(html)) !== null) {
     getAttribute(k) { return this.attrs[k] || ''; },
   });
 }
-if (options.length !== 6) {
-  throw new Error('expected 6 provider presets, got ' + options.length);
+if (options.length !== 5) {
+  throw new Error('expected 5 provider presets, got ' + options.length);
 }
 const selectEl = { options, selectedIndex: 0 };
 const baseInput = { value: '' };
@@ -114,7 +112,6 @@ const modelInput = { value: '', placeholder: '' };
 const keyInput = { value: 'sk-user-entered-secret-value' };
 
 const expect = [
-  ['deepseek', 'https://api.deepseek.com', 'deepseek-chat'],
   ['openai', 'https://api.openai.com/v1', 'gpt-4o-mini'],
   ['gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-2.5-flash'],
   ['openrouter', 'https://openrouter.ai/api/v1', 'anthropic/claude-sonnet-4'],
@@ -135,10 +132,10 @@ for (const [id, wantURL, wantModel] of expect) {
 }
 
 // Switching from one preset directly to another replaces the previous preset default model cleanly.
-selectEl.selectedIndex = options.findIndex(o => o.value === 'deepseek');
+selectEl.selectedIndex = options.findIndex(o => o.value === 'openai');
 modelInput.value = '';
 applyLLMProviderPreset(selectEl, baseInput, modelInput);
-if (modelInput.value !== 'deepseek-chat') throw new Error('expected deepseek-chat after deepseek preset');
+if (modelInput.value !== 'gpt-4o-mini') throw new Error('expected gpt-4o-mini after openai preset');
 selectEl.selectedIndex = options.findIndex(o => o.value === 'gemini');
 applyLLMProviderPreset(selectEl, baseInput, modelInput);
 if (baseInput.value !== 'https://generativelanguage.googleapis.com/v1beta/openai') throw new Error('expected gemini URL');
@@ -194,22 +191,19 @@ function defaultReasoningEffortForModel(` + functionBody(t, src, "function defau
 function renderLLMIntegrationForm(` + functionBody(t, src, "function renderLLMIntegrationForm(") + `
 
 const cases = [
-  ['deepseek-4.1-flash', 'max'],
-  ['combo/deepseek-4.1-flash', 'max'],
+  ['gemini-4-neon', 'high'],
+  ['combo/gemini-4-neon', 'high'],
+  ['gemini-4-hydrogen', 'high'],
   ['gpt-6.1-terra', 'high'],
   ['claude-sonnet-5.5', 'medium'],
   ['claude-opus-5.5', 'medium'],
-  ['gemini-4-hydrogen', 'medium'],
-  ['gemini-4-neon', 'medium'],
   ['gpt-6.2-sol', 'medium'],
-  ['deepseek-reasoner', 'medium'],
   ['o1', 'medium'],
   ['o1-mini', 'medium'],
   ['o3', 'medium'],
   ['o3-mini', 'medium'],
   ['o4-mini', 'medium'],
   ['o4-mini-high', 'medium'],
-  ['deepseek-chat', ''],
   ['gpt-4o-mini', ''],
   ['llama3.1', ''],
   ['', ''],
@@ -219,14 +213,14 @@ for (const [m, want] of cases) {
   if (got !== want) throw new Error('defaultReasoningEffortForModel(' + m + ')=' + got + ' want ' + want);
 }
 
-const autoMaxHTML = renderLLMIntegrationForm({
+const autoHighHTML = renderLLMIntegrationForm({
   configured: true,
   source: 'saved',
   editable: true,
   base_url: 'https://api.example.invalid/v1',
-  model: 'combo/deepseek-4.1-flash',
+  model: 'combo/gemini-4-neon',
   reasoning_effort: 'auto',
-  effective_reasoning_effort: 'max',
+  effective_reasoning_effort: 'high',
 });
 for (const want of [
   'id="llm-reasoning-effort"',
@@ -239,9 +233,9 @@ for (const want of [
   '<option value="high">High</option>',
   '<option value="max">Max</option>',
   '<option value="none">Off</option>',
-  'Model default: max',
+  'Model default: high',
 ]) {
-  if (!autoMaxHTML.includes(want)) throw new Error('missing in autoMaxHTML: ' + want);
+  if (!autoHighHTML.includes(want)) throw new Error('missing in autoHighHTML: ' + want);
 }
 
 const overrideHTML = renderLLMIntegrationForm({
