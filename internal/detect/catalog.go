@@ -1886,6 +1886,57 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Routine HTTP/2 GET requests to named domains on ports 80/443 are excluded. Modern C2 frameworks increasingly leverage HTTP/2 multiplexing to blend with legitimate web traffic.",
 		Techniques: []string{"T1071.001", "T1041"},
 	},
+	"mobile-ios-shutdown-log-spyware-anomaly": {
+		Title:        "Anomalous iOS shutdown.log process path (spyware persistence indicator)",
+		Detects:      "iOS diagnostics shutdown.log records reporting lingering pre-shutdown processes executing from non-standard staging directories (/private/var/db/, /private/var/tmp/, /private/var/root/, /tmp/, or Mobile/Library/Caches).",
+		BaseSeverity: "critical", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Basis:      "Standard Apple /usr/libexec, /System/Library, /usr/sbin, and App Store bundle paths are excluded. Persistent processes surviving SIGTERM from staging paths in shutdown.log are an established Pegasus/Reign mobile spyware indicator.",
+		Techniques: []string{"T1628", "T1406"},
+	},
+	"mobile-ios-hidden-process-data-exfil": {
+		Title:        "Anomalous iOS process high outbound data usage (covert exfiltration)",
+		Detects:      "iOS DataUsage.sqlite or netusage.sqlite records where a non-Apple, non-standard, or unbundled process transmitted >= 10 MiB outbound over cellular (WWAN) or Wi-Fi.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"Unbundled process transmitting >= 20 MiB outbound (severity to critical)"},
+		Basis:      "Standard Apple system daemons (com.apple.*, cloudd, apsd) and mainstream messaging/media apps are excluded. Covert iOS implants routinely expose themselves through unbundled DataUsage.sqlite egress spikes.",
+		Techniques: []string{"T1646", "T1041"},
+	},
+	"mobile-android-stalkerware-or-accessibility-abuse": {
+		Title:        "Android stalkerware or sideloaded surveillance APK permissions",
+		Detects:      "Android packages.xml or dumpsys_package entries identifying known stalkerware package names or sideloaded non-Play-Store APKs granted high-risk surveillance permissions (BIND_ACCESSIBILITY_SERVICE, BIND_DEVICE_ADMIN, READ_SMS, RECORD_AUDIO, ACCESS_FINE_LOCATION).",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"Known stalkerware package name or sideloaded APK holding Accessibility/DeviceAdmin alongside additional surveillance permissions (severity to critical)"},
+		Basis:      "System partition (/system, /vendor, /product) and Google Play Store / Samsung Galaxy Store installed apps with routine permissions are excluded.",
+		Techniques: []string{"T1429", "T1417", "T1626"},
+	},
+	"mobile-adb-backup-or-unauthorized-debugging": {
+		Title:        "Android ADB debugging authorization or unencrypted backup",
+		Detects:      "Unencrypted Android ADB backup (.ab) containers (encryption=none) or authorized ADB RSA debugging host keys recorded in data/misc/adb/adb_keys.",
+		BaseSeverity: "medium", BaseConfidence: "high", MaxSeverity: "medium", MaxConfidence: "high",
+		Basis:      "AES-256 encrypted Android backups are excluded. Authorized ADB keys and unencrypted backups enable silent APK sideloading and full application-data extraction.",
+		Techniques: []string{"T1533", "T1630"},
+	},
+	"mobile-smishing-or-spyware-delivery-link": {
+		Title:        "Smishing or mobile payload delivery link in messaging app",
+		Detects:      "Android SMS/MMS, iOS SMS/iMessage, WhatsApp, Telegram, or Signal messages carrying links to .apk/.mobileconfig/.ipa payloads, tunneling domains (trycloudflare, ngrok, lhr.life), or bare IPv4 hosts.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Routine conversational messages and standard web URLs are excluded. Mobile phishing and one-click/zero-click spyware delivery predominantly arrive via SMS, iMessage, WhatsApp, and Telegram.",
+		Techniques: []string{"T1660", "T1566.002"},
+	},
+	"mobile-evidence-destruction-or-ephemeral-chat": {
+		Title:        "Mobile evidence destruction or ephemeral chat activity",
+		Detects:      "Bursts of revoked/deleted WhatsApp message placeholders (>= 3) or ephemeral/disappearing-message timers enabled in Signal or secure chat databases.",
+		BaseSeverity: "medium", BaseConfidence: "high", MaxSeverity: "medium", MaxConfidence: "high",
+		Basis:      "Isolated single deleted messages without ephemeral timers are excluded. Bulk message revocation and disappearing-message timers are core FOR585.4 indicators of deliberate evidence destruction.",
+		Techniques: []string{"T1630.002", "T1070.004"},
+	},
+	"mobile-android-sideloaded-apk-download": {
+		Title:        "Android sideloaded APK or native payload downloaded outside Play Store",
+		Detects:      "Android downloads.db entries downloading .apk, .xapk, .apks, .dex, .so, or application/vnd.android.package-archive payloads from URLs outside Google Play.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Google Play Store downloads and routine non-executable media/documents are excluded. Sideloaded APK downloads are the primary delivery vector for Android spyware and banking trojans.",
+		Techniques: []string{"T1475", "T1105"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

@@ -572,6 +572,56 @@ var registry = map[string]Technique{
 		Tactic: "Defense Evasion",
 		URL:    "https://attack.mitre.org/techniques/T1406/",
 	},
+	"T1417": {
+		ID: "T1417", Name: "Input Capture (Mobile)",
+		Tactic: "Collection, Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1417/",
+	},
+	"T1429": {
+		ID: "T1429", Name: "Audio Capture (Mobile)",
+		Tactic: "Collection",
+		URL:    "https://attack.mitre.org/techniques/T1429/",
+	},
+	"T1475": {
+		ID: "T1475", Name: "Deliver Malicious App via Authorized App Store or Sideloading",
+		Tactic: "Initial Access",
+		URL:    "https://attack.mitre.org/techniques/T1475/",
+	},
+	"T1533": {
+		ID: "T1533", Name: "Data from Local System (Mobile)",
+		Tactic: "Collection",
+		URL:    "https://attack.mitre.org/techniques/T1533/",
+	},
+	"T1626": {
+		ID: "T1626", Name: "Abuse Elevation Control Mechanism (Mobile)",
+		Tactic: "Privilege Escalation, Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1626/",
+	},
+	"T1628": {
+		ID: "T1628", Name: "Hide Artifacts (Mobile)",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1628/",
+	},
+	"T1630": {
+		ID: "T1630", Name: "Indicator Removal on Host (Mobile)",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1630/",
+	},
+	"T1630.002": {
+		ID: "T1630.002", Name: "Indicator Removal on Host: File Deletion (Mobile)",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1630/002/",
+	},
+	"T1646": {
+		ID: "T1646", Name: "Exfiltration Over C2 Channel (Mobile)",
+		Tactic: "Exfiltration",
+		URL:    "https://attack.mitre.org/techniques/T1646/",
+	},
+	"T1660": {
+		ID: "T1660", Name: "Phishing (Mobile)",
+		Tactic: "Initial Access",
+		URL:    "https://attack.mitre.org/techniques/T1660/",
+	},
 	"T1484": {
 		ID: "T1484", Name: "Domain or Tenant Policy Modification",
 		Tactic: "Defense Evasion, Privilege Escalation",

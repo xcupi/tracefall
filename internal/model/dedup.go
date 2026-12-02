@@ -407,6 +407,8 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.SourceReference, e.Extra["shell_kind"], e.CommandLine)
 	case ArtifactLinuxBPFFirewall:
 		parts = append(parts, e.SourceReference, e.Extra["triage_kind"], e.Extra["bpf_id"], e.Extra["bpf_name"], e.Extra["bpf_tag"], e.Extra["rule_table"], e.Extra["rule_chain"], e.CommandLine)
+	case ArtifactAndroidSystem, ArtifactAndroidDatabase, ArtifactIOSCore, ArtifactMobileMessaging:
+		parts = append(parts, e.SourceReference, e.Extra["platform"], e.Extra["app"], e.Extra["record_kind"], e.Extra["package_name"], e.Extra["peer"], e.Extra["url"], e.CommandLine)
 	}
 	if e.EventType == EventNetworkHTTP2 {
 		parts = append(parts, e.SourceReference, e.NetworkSource, e.NetworkDest, e.Extra["http2_stream_id"], e.Extra["method"], e.Extra["authority"], e.Extra["path"])

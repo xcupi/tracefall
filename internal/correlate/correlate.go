@@ -190,6 +190,13 @@ var typedInputTypes = []string{
 	model.EventNetworkFileTransfer,
 	model.EventNetworkTunnel,
 	model.EventNetworkHTTP2,
+	// Smartphone Forensics (FOR585) event types.
+	model.EventMobileMessage,
+	model.EventMobileCall,
+	model.EventMobilePackage,
+	model.EventMobileDownload,
+	model.EventMobileNetworkUsage,
+	model.EventMobileSystemLifecycle,
 }
 
 // NeedsExtra requests identity metadata even for non-typed observations.
@@ -279,6 +286,7 @@ func RunFrom(caseID string, src model.EventSource) ([]model.Correlation, error) 
 	out = append(out, BuildAppleCorrelationChains(caseID, typed, reg)...)
 	out = append(out, BuildWindowsFOR508Chains(caseID, typed, reg)...)
 	out = append(out, BuildFOR526FOR577FOR572Chains(caseID, typed, reg)...)
+	out = append(out, BuildMobileFOR585Chains(caseID, typed, reg)...)
 
 	// Web objects seen in a capture, and the host events that later name the
 	// same file. Both loads are narrow: only capture requests, and only host
