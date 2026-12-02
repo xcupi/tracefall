@@ -966,6 +966,27 @@ const (
 	// file/socket live-response triage exports (bpftool prog/map show JSON or
 	// text, iptables-save / iptables -L, nft list ruleset, and lsof -nP).
 	ArtifactLinuxBPFFirewall = "linux_bpf_firewall"
+
+	// ArtifactAndroidSystem covers Android ADB backup (.ab) headers/tar
+	// inventories, packages.xml / packages.list, adb_keys, UsageStats XML,
+	// and bugreport / dumpsys triage outputs (FOR585.1 & FOR585.2).
+	ArtifactAndroidSystem = "android_system"
+
+	// ArtifactAndroidDatabase covers core Android SQLite and Wi-Fi artifacts:
+	// mmssms.db, calllog.db / contacts2.db, downloads.db, app_usage /
+	// Digital Wellbeing databases, and WifiConfigStore.xml / wpa_supplicant.conf.
+	ArtifactAndroidDatabase = "android_database"
+
+	// ArtifactIOSCore covers core iOS evidentiary databases and spyware triage
+	// artifacts: sms.db, CallHistory.storedata, interactionC.db,
+	// DataUsage.sqlite / netusage.sqlite, CurrentPowerlog.PLSQL, and shutdown.log
+	// (FOR585.3 & FOR585.4).
+	ArtifactIOSCore = "ios_core_artifact"
+
+	// ArtifactMobileMessaging covers third-party mobile messaging & secure chat
+	// databases and exports: WhatsApp (msgstore.db / ChatStorage.sqlite),
+	// Telegram (cache4.db / result.json), and Signal/secure chat exports (FOR585.5).
+	ArtifactMobileMessaging = "mobile_messaging"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1904,6 +1925,32 @@ const (
 	// fingerprinted on the wire (SOCKS4/SOCKS5 proxy, WireGuard handshake, or
 	// DNS-over-HTTPS endpoint).
 	EventNetworkTunnel = "network_tunnel_detected"
+
+	// EventMobileMessage records an SMS, MMS, iMessage, WhatsApp, Telegram, or
+	// Signal/secure-chat message (including revoked/deleted placeholders and
+	// disappearing-message timers) from Android or iOS artifacts (FOR585).
+	EventMobileMessage = "mobile_message"
+
+	// EventMobileCall records a cellular, FaceTime, or VoIP call log record
+	// recovered from Android calllog.db/contacts2.db or iOS CallHistory.storedata.
+	EventMobileCall = "mobile_call"
+
+	// EventMobilePackage records an installed Android APK package, installer
+	// provenance, granted high-risk permissions, or ADB backup inventory entry.
+	EventMobilePackage = "mobile_package"
+
+	// EventMobileDownload records a file downloaded on a mobile device
+	// (e.g., Android downloads.db) with source URL, local path, and MIME type.
+	EventMobileDownload = "mobile_download"
+
+	// EventMobileNetworkUsage records per-process cellular/Wi-Fi data usage
+	// counters from iOS DataUsage.sqlite / netusage.sqlite or Android netstats.
+	EventMobileNetworkUsage = "mobile_network_usage"
+
+	// EventMobileSystemLifecycle records mobile device lifecycle, reboot,
+	// shutdown.log lingering client, ADB key authorization, Powerlog/UsageStats
+	// app activity, or Wi-Fi network history records.
+	EventMobileSystemLifecycle = "mobile_system_lifecycle"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

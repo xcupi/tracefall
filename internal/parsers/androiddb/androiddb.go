@@ -1,0 +1,411 @@
+// Package androiddb parses core Android evidentiary SQLite databases and Wi-Fi
+// configuration files (SANS FOR585.2 §2.4–2.5):
+//   - mmssms.db: SMS/MMS messages (address, body, timestamp UTC, direction)
+//   - calllog.db / contacts2.db: call logs (number, duration, direction, UTC)
+//   - downloads.db: Android DownloadManager history (URI, local path, MIME, APK)
+//   - WifiConfigStore.xml / wpa_supplicant.conf: saved Wi-Fi SSIDs with PSK redaction
+//
+// All SQLite files are copied to a private scratch directory and opened
+// read-only (?mode=ro&immutable=1); evidence files are never modified.
+package androiddb
+
+import (
+	"bufio"
+	"database/sql"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"tracefall/internal/model"
+	"tracefall/internal/parsers"
+)
+
+const (
+	parserName      = "androiddb@1"
+	sqliteMagic     = "SQLite format 3\x00"
+	maxFileBytes    = 256 << 20
+	maxEventsPerRun = 10000
+)
+
+var urlRe = regexp.MustCompile(`https?://[^\s"'<>]+`)
+
+// Parser implements parsers.ArtifactParser, parsers.ContextualParser, and
+// parsers.ContentConfirmer.
+type Parser struct{}
+
+func New() *Parser { return &Parser{} }
+
+func (p *Parser) Name() string         { return parserName }
+func (p *Parser) ArtifactType() string { return model.ArtifactAndroidDatabase }
+
+func (p *Parser) Detect(relPath string) bool {
+	base := strings.ToLower(path.Base(strings.ReplaceAll(relPath, "\\", "/")))
+	switch base {
+	case "mmssms.db", "calllog.db", "contacts2.db", "downloads.db", "wificonfigstore.xml", "wpa_supplicant.conf":
+		return true
+	}
+	return false
+}
+
+func (p *Parser) ConfirmContent(header []byte) bool {
+	if len(header) >= 16 && string(header[:16]) == sqliteMagic {
+		return true
+	}
+	s := strings.ToLower(string(header))
+	return strings.Contains(s, "<wificonfigstoredata") || strings.Contains(s, "network={") || strings.Contains(s, "ctrl_interface=")
+}
+
+func (p *Parser) Parse(absPath string) (parsers.ParseResult, error) {
+	return p.ParseWithContext(absPath, parsers.ParseContext{})
+}
+
+func (p *Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (parsers.ParseResult, error) {
+	st, err := os.Stat(absPath)
+	if err != nil {
+		return parsers.ParseResult{}, err
+	}
+	if st.Size() > maxFileBytes {
+		return parsers.ParseResult{}, fmt.Errorf("androiddb: file %d bytes exceeds limit", st.Size())
+	}
+	evPath := ctx.EvidencePath
+	if evPath == "" {
+		evPath = path.Base(strings.ReplaceAll(absPath, "\\", "/"))
+	}
+	base := strings.ToLower(path.Base(strings.ReplaceAll(evPath, "\\", "/")))
+
+	switch base {
+	case "wificonfigstore.xml":
+		return p.parseWifiConfigXML(absPath, evPath)
+	case "wpa_supplicant.conf":
+		return p.parseWPASupplicant(absPath, evPath)
+	case "mmssms.db":
+		return p.parseMMSSMS(absPath, evPath)
+	case "calllog.db", "contacts2.db":
+		return p.parseCallLog(absPath, evPath)
+	case "downloads.db":
+		return p.parseDownloads(absPath, evPath)
+	default:
+		return parsers.ParseResult{}, nil
+	}
+}
+
+func openSQLiteRO(absPath string) (*sql.DB, func(), error) {
+	tmpDir, err := os.MkdirTemp("", "tracefall-androiddb-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	dst := filepath.Join(tmpDir, "db.sqlite")
+	in, err := os.Open(absPath)
+	if err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return nil, nil, err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		in.Close()
+		_ = os.RemoveAll(tmpDir)
+		return nil, nil, err
+	}
+	_, cpErr := io.Copy(out, in)
+	in.Close()
+	out.Close()
+	if cpErr != nil {
+		_ = os.RemoveAll(tmpDir)
+		return nil, nil, cpErr
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dst)+"?mode=ro&immutable=1")
+	if err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return nil, nil, err
+	}
+	cleanup := func() {
+		_ = db.Close()
+		_ = os.RemoveAll(tmpDir)
+	}
+	return db, cleanup, nil
+}
+
+func tableExists(db *sql.DB, name string) bool {
+	var got string
+	return db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&got) == nil && got == name
+}
+
+func (p *Parser) parseMMSSMS(absPath, evPath string) (parsers.ParseResult, error) {
+	db, cleanup, err := openSQLiteRO(absPath)
+	if err != nil {
+		return parsers.ParseResult{}, err
+	}
+	defer cleanup()
+	if !tableExists(db, "sms") {
+		return parsers.ParseResult{}, nil
+	}
+	rows, err := db.Query(fmt.Sprintf(`SELECT _id, COALESCE(address,''), COALESCE(date,0), COALESCE(type,0), COALESCE(body,'') FROM sms LIMIT %d`, maxEventsPerRun))
+	if err != nil {
+		return parsers.ParseResult{}, err
+	}
+	defer rows.Close()
+
+	var res parsers.ParseResult
+	for rows.Next() {
+		var id, dateMs int64
+		var msgType int
+		var addr, body string
+		if err := rows.Scan(&id, &addr, &dateMs, &msgType, &body); err != nil {
+			continue
+		}
+		var ts time.Time
+		if dateMs > 1e11 {
+			ts = time.UnixMilli(dateMs).UTC()
+		} else if dateMs > 1e8 {
+			ts = time.Unix(dateMs, 0).UTC()
+		}
+		dir := "received"
+		if msgType == 2 {
+			dir = "sent"
+		}
+		foundURL := urlRe.FindString(body)
+		if len(body) > 500 {
+			body = body[:500]
+		}
+		ref := fmt.Sprintf("sms:%d", id)
+		res.Events = append(res.Events, model.Event{
+			Timestamp:       ts,
+			ArtifactType:    model.ArtifactAndroidDatabase,
+			EventType:       model.EventMobileMessage,
+			FilePath:        evPath,
+			CommandLine:     fmt.Sprintf("Android SMS (%s) peer=%s: %s", dir, addr, body),
+			SourceReference: ref,
+			Parser:          parserName,
+			Confidence:      0.95,
+			Extra: map[string]string{
+				"platform":    "android",
+				"app":         "android_sms",
+				"record_kind": "sms",
+				"direction":   dir,
+				"peer":        addr,
+				"url":         foundURL,
+				"body":        body,
+			},
+		})
+		res.Raw = append(res.Raw, model.RawEvidence{SourceReference: ref, Raw: fmt.Sprintf("id=%d dir=%s peer=%q body=%q", id, dir, addr, body)})
+	}
+	return res, nil
+}
+
+func (p *Parser) parseCallLog(absPath, evPath string) (parsers.ParseResult, error) {
+	db, cleanup, err := openSQLiteRO(absPath)
+	if err != nil {
+		return parsers.ParseResult{}, err
+	}
+	defer cleanup()
+	if !tableExists(db, "calls") {
+		return parsers.ParseResult{}, nil
+	}
+	rows, err := db.Query(fmt.Sprintf(`SELECT _id, COALESCE(number,''), COALESCE(date,0), COALESCE(duration,0), COALESCE(type,0) FROM calls LIMIT %d`, maxEventsPerRun))
+	if err != nil {
+		return parsers.ParseResult{}, err
+	}
+	defer rows.Close()
+
+	var res parsers.ParseResult
+	for rows.Next() {
+		var id, dateMs, dur int64
+		var ctype int
+		var num string
+		if err := rows.Scan(&id, &num, &dateMs, &dur, &ctype); err != nil {
+			continue
+		}
+		var ts time.Time
+		if dateMs > 1e11 {
+			ts = time.UnixMilli(dateMs).UTC()
+		}
+		dir := map[int]string{1: "incoming", 2: "outgoing", 3: "missed", 5: "rejected"}[ctype]
+		if dir == "" {
+			dir = strconv.Itoa(ctype)
+		}
+		ref := fmt.Sprintf("call:%d", id)
+		summary := fmt.Sprintf("Android call (%s) peer=%s duration=%ds", dir, num, dur)
+		res.Events = append(res.Events, model.Event{
+			Timestamp:       ts,
+			ArtifactType:    model.ArtifactAndroidDatabase,
+			EventType:       model.EventMobileCall,
+			FilePath:        evPath,
+			CommandLine:     summary,
+			SourceReference: ref,
+			Parser:          parserName,
+			Confidence:      0.95,
+			Extra: map[string]string{
+				"platform":    "android",
+				"app":         "android_telephony",
+				"record_kind": "call_log",
+				"direction":   dir,
+				"peer":        num,
+				"duration_s":  strconv.FormatInt(dur, 10),
+			},
+		})
+		res.Raw = append(res.Raw, model.RawEvidence{SourceReference: ref, Raw: summary})
+	}
+	return res, nil
+}
+
+func (p *Parser) parseDownloads(absPath, evPath string) (parsers.ParseResult, error) {
+	db, cleanup, err := openSQLiteRO(absPath)
+	if err != nil {
+		return parsers.ParseResult{}, err
+	}
+	defer cleanup()
+	if !tableExists(db, "downloads") {
+		return parsers.ParseResult{}, nil
+	}
+	rows, err := db.Query(fmt.Sprintf(`SELECT _id, COALESCE(uri,''), COALESCE(_data,''), COALESCE(mimetype,''), COALESCE(total_bytes,0), COALESCE(lastmod,0), COALESCE(notificationpackage,'') FROM downloads LIMIT %d`, maxEventsPerRun))
+	if err != nil {
+		return parsers.ParseResult{}, err
+	}
+	defer rows.Close()
+
+	var res parsers.ParseResult
+	for rows.Next() {
+		var id, totalBytes, lastMod int64
+		var uri, dataPath, mime, pkg string
+		if err := rows.Scan(&id, &uri, &dataPath, &mime, &totalBytes, &lastMod, &pkg); err != nil {
+			continue
+		}
+		var ts time.Time
+		if lastMod > 1e11 {
+			ts = time.UnixMilli(lastMod).UTC()
+		}
+		fname := path.Base(strings.ReplaceAll(dataPath, "\\", "/"))
+		if fname == "" || fname == "." {
+			fname = path.Base(strings.SplitN(uri, "?", 2)[0])
+		}
+		ref := fmt.Sprintf("download:%d", id)
+		summary := fmt.Sprintf("Android download %q from %s (mime=%s, pkg=%s, %d bytes)", fname, uri, mime, pkg, totalBytes)
+		res.Events = append(res.Events, model.Event{
+			Timestamp:       ts,
+			ArtifactType:    model.ArtifactAndroidDatabase,
+			EventType:       model.EventMobileDownload,
+			FilePath:        dataPath,
+			CommandLine:     summary,
+			SourceReference: ref,
+			Parser:          parserName,
+			Confidence:      0.95,
+			Extra: map[string]string{
+				"platform":     "android",
+				"app":          "android_downloads",
+				"record_kind":  "download",
+				"filename":     fname,
+				"url":          uri,
+				"mime_type":    mime,
+				"byte_size":    strconv.FormatInt(totalBytes, 10),
+				"package_name": pkg,
+			},
+		})
+		res.Raw = append(res.Raw, model.RawEvidence{SourceReference: ref, Raw: summary})
+	}
+	return res, nil
+}
+
+func (p *Parser) parseWifiConfigXML(absPath, evPath string) (parsers.ParseResult, error) {
+	raw, err := os.ReadFile(absPath)
+	if err != nil {
+		return parsers.ParseResult{}, err
+	}
+	dec := xml.NewDecoder(strings.NewReader(string(raw)))
+	var res parsers.ParseResult
+	idx := 0
+	for {
+		tok, err := dec.Token()
+		if err != nil || len(res.Events) >= maxEventsPerRun {
+			break
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok || !strings.EqualFold(se.Name.Local, "string") {
+			continue
+		}
+		var nameAttr string
+		for _, a := range se.Attr {
+			if a.Name.Local == "name" {
+				nameAttr = a.Value
+			}
+		}
+		if nameAttr != "SSID" {
+			continue
+		}
+		var val string
+		if err := dec.DecodeElement(&val, &se); err != nil {
+			continue
+		}
+		ssid := strings.Trim(strings.TrimSpace(val), `"`)
+		if ssid == "" {
+			continue
+		}
+		idx++
+		ref := fmt.Sprintf("wifi_xml:%d", idx)
+		summary := fmt.Sprintf("Android saved Wi-Fi SSID=%q (credentials redacted)", ssid)
+		res.Events = append(res.Events, model.Event{
+			ArtifactType:    model.ArtifactAndroidDatabase,
+			EventType:       model.EventMobileSystemLifecycle,
+			FilePath:        evPath,
+			CommandLine:     summary,
+			SourceReference: ref,
+			Parser:          parserName,
+			Confidence:      0.9,
+			Extra: map[string]string{
+				"platform":    "android",
+				"record_kind": "wifi_network",
+				"ssid":        ssid,
+			},
+		})
+		res.Raw = append(res.Raw, model.RawEvidence{SourceReference: ref, Raw: summary})
+	}
+	return res, nil
+}
+
+func (p *Parser) parseWPASupplicant(absPath, evPath string) (parsers.ParseResult, error) {
+	f, err := os.Open(absPath)
+	if err != nil {
+		return parsers.ParseResult{}, err
+	}
+	defer f.Close()
+
+	var res parsers.ParseResult
+	sc := bufio.NewScanner(f)
+	lineNo := 0
+	for sc.Scan() {
+		lineNo++
+		line := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(line, "ssid=") {
+			ssid := strings.Trim(strings.TrimPrefix(line, "ssid="), `"`)
+			if ssid == "" {
+				continue
+			}
+			ref := fmt.Sprintf("wpa:line:%d", lineNo)
+			summary := fmt.Sprintf("Android wpa_supplicant Wi-Fi SSID=%q (psk redacted)", ssid)
+			res.Events = append(res.Events, model.Event{
+				ArtifactType:    model.ArtifactAndroidDatabase,
+				EventType:       model.EventMobileSystemLifecycle,
+				FilePath:        evPath,
+				CommandLine:     summary,
+				SourceReference: ref,
+				Parser:          parserName,
+				Confidence:      0.9,
+				Extra: map[string]string{
+					"platform":    "android",
+					"record_kind": "wifi_network",
+					"ssid":        ssid,
+				},
+			})
+			res.Raw = append(res.Raw, model.RawEvidence{SourceReference: ref, Raw: summary})
+		}
+	}
+	return res, sc.Err()
+}

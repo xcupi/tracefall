@@ -771,6 +771,26 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Surfaces loaded eBPF rootkit/hook programs (bpftool prog show), covert iptables/nftables NAT/REDIRECT backdoor rules, and lsof (deleted) or /memfd:* active binaries with open sockets.",
 		note: "Strictly content-confirmed live-response parser covering bpftool JSON/text, iptables-save, nftables.conf, and lsof -nP.",
 	},
+	model.ArtifactAndroidSystem: {
+		label: "Android System, Backups, Packages & UsageStats (FOR585)", family: FamilyExecution, priority: PriorityCritical,
+		why:  "Inspects Android ADB backups (.ab), packages.xml/packages.list/dumpsys_package for sideloaded stalkerware & Accessibility/DeviceAdmin permissions, adb_keys, and UsageStats XML.",
+		note: "Flags unencrypted vs AES-256 .ab headers, redacts ADB RSA public key blobs, and preserves exact install/activity UTC timestamps.",
+	},
+	model.ArtifactAndroidDatabase: {
+		label: "Android Core Evidentiary Databases (SMS, Calls, Downloads, Wi-Fi)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Recovers Android SMS/MMS (mmssms.db), call logs (calllog.db/contacts2.db), sideloaded APK downloads (downloads.db), and saved Wi-Fi SSIDs (WifiConfigStore.xml / wpa_supplicant.conf).",
+		note: "Reads SQLite databases read-only via a private scratch copy and redacts Wi-Fi PSKs/credentials.",
+	},
+	model.ArtifactIOSCore: {
+		label: "iOS Core Forensics & Spyware Triage (SMS, Calls, DataUsage, Shutdown.log)", family: FamilyLog, priority: PriorityCritical,
+		why:  "Parses iOS sms.db, CallHistory.storedata, interactionC.db, DataUsage.sqlite/netusage.sqlite (covert exfil), CurrentPowerlog.PLSQL, and shutdown.log (Pegasus/MVT lingering-client detection).",
+		note: "Supports both logical/full filesystem names and iTunes backup SHA-1 hashes; converts Mac Absolute Time (ns/s) to UTC.",
+	},
+	model.ArtifactMobileMessaging: {
+		label: "Mobile Third-Party & Secure Chat Apps (WhatsApp, Telegram, Signal)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Extracts WhatsApp (Android msgstore.db / iOS ChatStorage.sqlite), Telegram (result.json), and Signal SQLite messages including revoked/deleted placeholders and disappearing-message timers.",
+		note: "Surfaces smishing/APK delivery links and FOR585.4 evidence-destruction indicators (revoked messages, ephemeral timers) read-only.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

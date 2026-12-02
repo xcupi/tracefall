@@ -1008,6 +1008,10 @@ const ARTIFACT_TYPE_LABELS = {
   onedrive: "Microsoft OneDrive Sync Client (Logs, INI, DB & ODL)",
   linux_shell_history: "Linux Shell & SSH Client Artifacts (Fish / SSH Config / Known Hosts)",
   linux_bpf_firewall: "Linux eBPF, Netfilter Firewall & LSOF Live Triage",
+  android_system: "Android System, Backups, Packages & UsageStats (FOR585)",
+  android_database: "Android Core Evidentiary Databases (SMS, Calls, Downloads, Wi-Fi)",
+  ios_core_artifact: "iOS Core Forensics & Spyware Triage (SMS, Calls, DataUsage, Shutdown.log)",
+  mobile_messaging: "Mobile Third-Party & Secure Chat Apps (WhatsApp, Telegram, Signal)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1440,6 +1444,12 @@ const EVENT_CATEGORIES = {
   linux_lsof_entry: "execution",
   network_http2_stream: "network",
   network_tunnel_detected: "network",
+  mobile_message: "user_activity",
+  mobile_call: "user_activity",
+  mobile_package: "persistence",
+  mobile_download: "browser_download",
+  mobile_network_usage: "network",
+  mobile_system_lifecycle: "system",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",
@@ -11638,6 +11648,8 @@ const CORR_LABELS = {
   vss_tamper_to_ransomware_chain: "VSS shadow-copy tampering to ransomware/exfil chain",
   linux_ebpf_or_deleted_implant_chain: "Linux eBPF / deleted binary implant to socket/firewall chain",
   network_object_to_host_or_memory_chain: "Network payload/tunnel to host execution or memory artifact chain",
+  mobile_smishing_to_spyware_or_download_chain: "Mobile smishing link to APK download, install, or spyware chain",
+  mobile_spyware_persistence_to_exfil_chain: "Mobile spyware persistence to DataUsage exfil or evidence destruction chain",
 };
 
 // renderCorrelationsTab splits correlations into activity chains (a

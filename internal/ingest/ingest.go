@@ -31,6 +31,8 @@ import (
 	"tracefall/internal/model"
 	"tracefall/internal/parsers"
 	"tracefall/internal/parsers/activitiescache"
+	"tracefall/internal/parsers/androidbackup"
+	"tracefall/internal/parsers/androiddb"
 	"tracefall/internal/parsers/appcompatsdb"
 	"tracefall/internal/parsers/appledmg"
 	"tracefall/internal/parsers/applesysdiagnose"
@@ -65,6 +67,7 @@ import (
 	"tracefall/internal/parsers/iislog"
 	imageparser "tracefall/internal/parsers/image"
 	"tracefall/internal/parsers/iosbackup"
+	"tracefall/internal/parsers/ioscore"
 	"tracefall/internal/parsers/journal"
 	jumplistparser "tracefall/internal/parsers/jumplist"
 	"tracefall/internal/parsers/k8saudit"
@@ -92,6 +95,7 @@ import (
 	"tracefall/internal/parsers/memprocfs"
 	"tracefall/internal/parsers/mft"
 	"tracefall/internal/parsers/minidump"
+	"tracefall/internal/parsers/mobilechat"
 	"tracefall/internal/parsers/mongodblog"
 	"tracefall/internal/parsers/msdb"
 	"tracefall/internal/parsers/mssql"
@@ -286,6 +290,14 @@ func Registry() []parsers.ArtifactParser {
 		macosbiome.New(),
 		macossafari.New(),
 		iosbackup.New(),
+		// Smartphone Forensics (FOR585): Android backups/packages/ADB/UsageStats,
+		// Android core SQLite DBs (SMS/Calls/Downloads/WiFi), iOS core DBs &
+		// shutdown.log/DataUsage spyware triage, and third-party messaging
+		// (WhatsApp/Telegram/Signal). Registered before generic SQLite sniffers.
+		androidbackup.New(),
+		androiddb.New(),
+		ioscore.New(),
+		mobilechat.New(),
 		applesysdiagnose.New(),
 		appledmg.New(),
 		// Roadmap item 4: the combined Volatility output for a memory
