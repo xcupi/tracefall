@@ -1,7 +1,7 @@
 # LLM API Integration
 
 Tracefall supports **API-key-only** OpenAI-compatible language model endpoints
-(such as OpenAI, DeepSeek, Gemini's OpenAI-compatible endpoint, OpenRouter, or
+(such as OpenAI, Gemini's OpenAI-compatible endpoint, OpenRouter, custom OpenAI-compatible routers, or
 local Ollama / llama.cpp servers). OAuth / device-login flows and CLI
 integrations are intentionally **not** supported.
 
@@ -48,8 +48,8 @@ Before any case facts are transmitted to an LLM endpoint:
 | Variable | Meaning |
 | --- | --- |
 | `TRACEFALL_LLM_API_KEY` | Provider API key (never persisted, logged, or returned by the API) |
-| `TRACEFALL_LLM_MODEL` | Model identifier (for example `deepseek-chat`, `gpt-4o-mini`, `llama3.1`) |
-| `TRACEFALL_LLM_BASE_URL` | OpenAI-compatible base URL (defaults to `https://api.deepseek.com`) |
+| `TRACEFALL_LLM_MODEL` | Model identifier (for example `gemini-4-neon`, `gpt-4o-mini`, `llama3.1`) |
+| `TRACEFALL_LLM_BASE_URL` | OpenAI-compatible base URL (defaults to `https://api.openai.com/v1`) |
 | `TRACEFALL_LLM_PROVIDER` | Optional: `""`, `"openai-compatible"`, or `"none"`. OAuth/CLI values are rejected. |
 | `TRACEFALL_LLM_REASONING_EFFORT` | Optional: `""`, `"auto"` (model default), `"none"`, `"low"`, `"medium"`, `"high"`, or `"max"`. |
 

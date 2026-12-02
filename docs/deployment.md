@@ -388,8 +388,8 @@ proxy (or native `-tls-cert`/`-tls-key`) and `TRACEFALL_AUTH=on`.
    # TRACEFALL_VOLATILITY_SYMBOLS=/var/lib/tracefall/vol-symbols
    # TRACEFALL_VOLATILITY_CACHE=/var/lib/tracefall/vol-cache
    # Optional: API-key-only LLM integration
-   # TRACEFALL_LLM_BASE_URL=https://api.deepseek.com
-   # TRACEFALL_LLM_MODEL=deepseek-chat
+   # TRACEFALL_LLM_BASE_URL=https://api.openai.com/v1
+   # TRACEFALL_LLM_MODEL=gemini-4-neon
    # TRACEFALL_LLM_API_KEY=your-provider-api-key
    ```
 

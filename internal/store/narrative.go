@@ -40,7 +40,7 @@ func (s *Store) LatestNarrative(caseID string) (model.Narrative, bool, error) {
 	var local int
 	err := s.db.QueryRow(`SELECT id, case_id, status, error, created_at, destination, local, model, payload_system, payload_user,
 		payload_sha256, raw_answer, sentences_json, rejected, reasons_json, finding_ids, prompt_tokens, completion_tokens, requested_by
-		FROM narratives WHERE case_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, caseID).Scan(
+		FROM narratives WHERE case_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, caseID).Scan(
 		&n.ID, &n.CaseID, &n.Status, &n.Error, &ts, &n.Destination, &local, &n.Model, &n.PayloadSystem, &n.PayloadUser,
 		&n.PayloadSHA256, &n.RawAnswer, &n.SentencesJSON, &n.Rejected, &n.ReasonsJSON, &ids, &n.PromptTokens, &n.CompletionTokens, &n.RequestedBy)
 	if errors.Is(err, sql.ErrNoRows) {

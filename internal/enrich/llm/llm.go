@@ -1,8 +1,8 @@
 // Package llm is a client for an OpenAI-compatible chat completions endpoint.
 //
-// That one shape is spoken by DeepSeek, OpenAI, Gemini's compatibility
-// endpoint, OpenRouter and local servers such as llama.cpp, so choosing a
-// provider is configuration, not code.
+// That one shape is spoken by OpenAI, Gemini's compatibility endpoint,
+// OpenRouter, custom OpenAI-compatible routers, and local servers such as
+// Ollama/llama.cpp, so choosing a provider is configuration, not code.
 //
 // The client only transports text. What may be put in that text is decided
 // before it gets here (internal/pseudonym, internal/narrative, and the egress
@@ -27,10 +27,11 @@ import (
 )
 
 const (
-	// DefaultBaseURL is DeepSeek's. A model name has no safe default: names
-	// change, and asking for one that no longer exists should be an error the
-	// operator sees, not something guessed here.
-	DefaultBaseURL = "https://api.deepseek.com"
+	// DefaultBaseURL is a standard OpenAI-compatible endpoint fallback when no
+	// custom router or base URL is specified. A model name has no safe default:
+	// names change, and asking for one that no longer exists should be an error
+	// the operator sees, not something guessed here.
+	DefaultBaseURL = "https://api.openai.com/v1"
 	maxBody        = 4 << 20
 	maxModelsBody  = 2 << 20
 	maxModelsCount = 250
@@ -149,16 +150,13 @@ func DefaultReasoningEffortForModel(model string) string {
 		m = m[idx+1:]
 	}
 	switch m {
-	case "deepseek-4.1-flash":
-		return "max"
-	case "gpt-6.1-terra":
+	case "gemini-4-neon",
+		"gemini-4-hydrogen",
+		"gpt-6.1-terra":
 		return "high"
 	case "claude-sonnet-5.5",
 		"claude-opus-5.5",
-		"gemini-4-hydrogen",
-		"gemini-4-neon",
-		"gpt-6.2-sol",
-		"deepseek-reasoner":
+		"gpt-6.2-sol":
 		return "medium"
 	}
 	if m == "o1" || strings.HasPrefix(m, "o1-") ||

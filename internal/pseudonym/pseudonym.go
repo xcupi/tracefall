@@ -50,6 +50,7 @@ const (
 	IPPub  Kind = "IP_PUB"
 	SID    Kind = "SIDDOM"
 	Email  Kind = "EMAIL"
+	Phone  Kind = "PHONE"
 	Hash   Kind = "HASH"
 	Blob   Kind = "BLOB"
 )
@@ -59,12 +60,12 @@ const (
 const Redacted = "[REDACTED]"
 
 // tokenRe matches a token this package produces (or a lookalike).
-var tokenRe = regexp.MustCompile(`\[(?:HOST|USER|DOMAIN|IP_PRIV|IP_PUB|SIDDOM|EMAIL|HASH|BLOB)_\d+(?:\.\d+)?\]|\[REDACTED\]`)
+var tokenRe = regexp.MustCompile(`\[(?:HOST|USER|DOMAIN|IP_PRIV|IP_PUB|SIDDOM|EMAIL|PHONE|HASH|BLOB)_\d+(?:\.\d+)?\]|\[REDACTED\]`)
 
 // lookalikeRe matches text that already looks like a token, so that it can be
 // neutralised before real tokens are inserted: otherwise Restore could put a
 // value where the evidence merely contained text that resembled a token.
-var lookalikeRe = regexp.MustCompile(`\[((?:HOST|USER|DOMAIN|IP_PRIV|IP_PUB|SIDDOM|EMAIL|HASH|BLOB)_\d+|REDACTED)\]`)
+var lookalikeRe = regexp.MustCompile(`\[((?:HOST|USER|DOMAIN|IP_PRIV|IP_PUB|SIDDOM|EMAIL|PHONE|HASH|BLOB)_\d+|REDACTED)\]`)
 
 // notIdentifying are names that say nothing about whose system it is.
 // Tokenizing them would only hide the account kind from the reader.
@@ -186,6 +187,7 @@ var (
 	urlHostRe    = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]{1,15}://)((?:[^\s/@:"']+(?::[^\s/@"']*)?@)?)(\[[0-9a-f:]+\]|[a-z0-9][a-z0-9.-]*[a-z0-9])`)
 	uncRe        = regexp.MustCompile(`(^|[\s"'=(,;])(\\\\)([A-Za-z0-9][A-Za-z0-9._-]*)([\\/]|\b)`)
 	emailRe      = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
+	phoneRe      = regexp.MustCompile(`(^|[\s"'=(,:;\[{<])(\+[1-9]\d{7,14})(\b|[^0-9])`)
 	sidRe        = regexp.MustCompile(`\bS-1-5-21-(\d{3,10})-(\d{3,10})-(\d{3,10})(-\d{1,10})?`)
 	ipv4Re       = regexp.MustCompile(`\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b`)
 	ipv6Re       = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b|\b(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4})?\b`)
@@ -267,6 +269,10 @@ func (p *Pseudonymizer) Apply(s string) string {
 			return sub[1] + sub[2] + p.token(Host, name) + sub[4]
 		})
 		seg = emailRe.ReplaceAllStringFunc(seg, func(m string) string { return p.token(Email, m) })
+		seg = phoneRe.ReplaceAllStringFunc(seg, func(m string) string {
+			sub := phoneRe.FindStringSubmatch(m)
+			return sub[1] + p.token(Phone, sub[2]) + sub[3]
+		})
 		seg = sidRe.ReplaceAllStringFunc(seg, func(m string) string {
 			sub := sidRe.FindStringSubmatch(m)
 			dom := sub[1] + "-" + sub[2] + "-" + sub[3]
@@ -446,6 +452,9 @@ func (p *Pseudonymizer) Leaks(s string) []string {
 		}
 		if emailRe.MatchString(seg) {
 			found["an e-mail address"] = true
+		}
+		if phoneRe.MatchString(seg) {
+			found["a phone number"] = true
 		}
 		if sidRe.MatchString(seg) {
 			found["a domain security identifier"] = true

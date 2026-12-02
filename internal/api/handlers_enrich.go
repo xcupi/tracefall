@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"tracefall/internal/egress"
+	"tracefall/internal/narrative"
 )
 
 // egressInfo is what GET /egress reports.
@@ -155,4 +156,38 @@ func (h *handlers) cancelNarrative(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// askAI runs an interactive, evidence-cited Q&A against the case's bounded
+// pseudonymized parsed-case packet.
+func (h *handlers) askAI(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Question    string `json:"question"`
+		Acknowledge bool   `json:"acknowledge"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	resp, err := h.as(r).AskCaseAI(r.PathValue("id"), body.Question, body.Acknowledge)
+	switch {
+	case errors.Is(err, narrative.ErrEmptyQuestion), errors.Is(err, narrative.ErrQuestionTooLong):
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	case errors.Is(err, ErrNarrativeEgress), errors.Is(err, ErrNarrativeNeedsAck):
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	case errors.Is(err, ErrNarrativeNotConfigured):
+		writeError(w, http.StatusNotImplemented, err.Error())
+		return
+	case errors.Is(err, errLLMConfigurationBusy):
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	case errors.Is(err, errReviewEmpty), errors.Is(err, ErrNarrativeRefused):
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if h.fail(w, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

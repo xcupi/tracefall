@@ -4072,15 +4072,11 @@ function defaultReasoningEffortForModel(model) {
   if (!m) return "";
   const slash = m.lastIndexOf("/");
   if (slash >= 0) m = m.slice(slash + 1);
-  if (m === "deepseek-4.1-flash") return "max";
-  if (m === "gpt-6.1-terra") return "high";
+  if (m === "gemini-4-neon" || m === "gemini-4-hydrogen" || m === "gpt-6.1-terra") return "high";
   if (
     m === "claude-sonnet-5.5" ||
     m === "claude-opus-5.5" ||
-    m === "gemini-4-hydrogen" ||
-    m === "gemini-4-neon" ||
     m === "gpt-6.2-sol" ||
-    m === "deepseek-reasoner" ||
     m === "o1" || m.startsWith("o1-") ||
     m === "o3" || m.startsWith("o3-") ||
     m === "o4-mini" || m.startsWith("o4-mini-")
@@ -4096,8 +4092,7 @@ function renderLLMIntegrationForm(st) {
     ? ` · ${esc(st.destination)} (${st.local ? "local" : "external"})`
     : "";
   const presets = [
-    { id: "custom", label: "Custom OpenAI-compatible", base_url: "", model_placeholder: "e.g. deepseek-chat, gpt-4o-mini, llama3.1" },
-    { id: "deepseek", label: "DeepSeek", base_url: "https://api.deepseek.com", model_placeholder: "deepseek-chat" },
+    { id: "custom", label: "Custom OpenAI-compatible", base_url: "", model_placeholder: "e.g. gemini-4-neon, gpt-4o-mini, llama3.1" },
     { id: "openai", label: "OpenAI", base_url: "https://api.openai.com/v1", model_placeholder: "gpt-4o-mini" },
     { id: "gemini", label: "Google Gemini (OpenAI-compat)", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", model_placeholder: "gemini-2.5-flash" },
     { id: "openrouter", label: "OpenRouter", base_url: "https://openrouter.ai/api/v1", model_placeholder: "anthropic/claude-sonnet-4" },
@@ -4130,7 +4125,7 @@ function renderLLMIntegrationForm(st) {
   return `<section class="panel integration-settings" aria-labelledby="llm-integration-title">
     <h2 id="llm-integration-title">LLM API Integration</h2>
     <p id="llm-state" role="status"><strong>${st.configured ? "Configured" : "Not configured"}</strong> · ${managed ? "Managed by server environment" : st.configured ? "Saved on this server" : "No API key saved"}${destNote}</p>
-    <p class="small muted">API-key-only OpenAI-compatible provider (OpenAI, DeepSeek, Gemini OpenAI-compatible endpoint, OpenRouter, or local Ollama/llama.cpp). Used strictly for optional report narrative and supplementary forensic analysis when it adds insight beyond deterministic findings.</p>
+    <p class="small muted">API-key-only OpenAI-compatible provider (OpenAI, Gemini OpenAI-compatible endpoint, OpenRouter, custom OpenAI-compatible router, or local Ollama/llama.cpp). Powers optional executive narrative synthesis, deep case review, and interactive evidence-cited Q&amp;A beyond deterministic findings.</p>
     <p class="small" id="llm-privacy-note"><strong>Mandatory pseudonymization:</strong> All case data (hostnames, usernames, domains, emails, IPs, SIDs, hashes, and paths) is pseudonymized before sending and secrets are removed. Each external case request still requires case egress level <code>pseudonymized</code> and explicit analyst acknowledgement.</p>
     ${managed ? `<p class="external-notice">Active LLM settings are managed by server environment variables (<code>TRACEFALL_LLM_API_KEY</code>, <code>TRACEFALL_LLM_MODEL</code>, <code>TRACEFALL_LLM_BASE_URL</code>, <code>TRACEFALL_LLM_PROVIDER</code>, <code>TRACEFALL_LLM_REASONING_EFFORT</code>). Change or remove them in the server environment and restart to edit here.</p>` : ""}
     <form id="llm-settings-form" autocomplete="off">
@@ -4145,7 +4140,7 @@ function renderLLMIntegrationForm(st) {
       <div class="row" style="align-items:flex-start;margin-top:8px">
         <div style="flex:1 1 220px;min-width:200px">
           <label for="llm-base-url">Base URL</label>
-          <input type="url" id="llm-base-url" spellcheck="false" autocapitalize="off" placeholder="https://api.deepseek.com" value="${esc(st.base_url || "")}" ${st.editable ? "" : "disabled"} />
+          <input type="url" id="llm-base-url" spellcheck="false" autocapitalize="off" placeholder="https://api.openai.com/v1" value="${esc(st.base_url || "")}" ${st.editable ? "" : "disabled"} />
         </div>
         <div style="flex:1.2 1 240px;min-width:220px">
           <label for="llm-model">Model</label>
@@ -5565,6 +5560,14 @@ function renderOverviewTab(content, caseId) {
       <div class="investigation-summary">${buildInvestigationSummary(c, summary, findings, attackTechniques)}</div>
     </div>
 
+    <div class="panel ai-overview-card" id="overview-ai-synthesis">
+      <div class="row between">
+        <h2>AI-Assisted Executive Synthesis <span class="external-optional">Optional &middot; Draft, not evidence</span></h2>
+        <a class="small" href="#/cases/${caseId}/external">Open AI &amp; Ask AI &rarr;</a>
+      </div>
+      <p class="muted small">Checking optional AI synthesis status...</p>
+    </div>
+
     <div class="panel">
       <h2>Analyst Notes &amp; Tags</h2>
       <p class="muted small">Free-text observations and labels an analyst adds -- never generated by Tracefall, never affecting the deterministic findings/investigations above.</p>
@@ -5619,6 +5622,64 @@ function renderOverviewTab(content, caseId) {
   wireMemoryWatchForm(caseId, document.getElementById("memory-watch-panel"), watchListEl);
   renderNotesSection(document.getElementById("case-notes"), caseId, "case", caseId);
   renderTagsSection(document.getElementById("case-tags"), caseId, "case", caseId);
+  renderOverviewAISynthesis(document.getElementById("overview-ai-synthesis"), caseId);
+}
+
+async function renderOverviewAISynthesis(box, caseId) {
+  if (!box) return;
+  try {
+    const [nv, rv] = await Promise.all([
+      api(`/cases/${caseId}/enrich/narrative`),
+      api(`/cases/${caseId}/enrich/case-review`),
+    ]);
+    if (!box.isConnected) return;
+    const nvOk = nv?.latest && nv.latest.status === "ok" && (nv.latest.sentences || []).length > 0;
+    const rvOk = rv?.latest && rv.latest.status === "ok" && (rv.latest.sentences || []).length > 0;
+    if (!nvOk && !rvOk) {
+      const configured = nv?.configured || rv?.configured;
+      box.innerHTML = `
+        <div class="row between">
+          <h2>AI-Assisted Executive Synthesis <span class="external-optional">Optional &middot; Not yet requested</span></h2>
+          <a class="btn-secondary small" href="#/cases/${caseId}/external">${configured ? "Generate AI Synthesis or Ask AI &rarr;" : "Configure LLM / Outside services &rarr;"}</a>
+        </div>
+        <p class="muted small">Deterministic analysis above is complete and never depends on AI. When needed, use <strong>Outside services</strong> to generate a pseudonymized kill-chain synthesis, bounded case review, or interactive evidence-cited Q&amp;A (Ask Tracefall AI).</p>`;
+      return;
+    }
+    const primary = nvOk ? nv.latest : rv.latest;
+    const label = nvOk ? "AI Executive Narrative" : "AI Bounded Case Review";
+    const items = (primary.sentences || [])
+      .slice(0, 6)
+      .map((x) => {
+        const allCites = x.cites || [];
+        const shownCites = allCites.slice(0, 4).map((c) => externalCitation(c.kind, c.id)).join(" ");
+        const extraCites =
+          allCites.length > 4
+            ? ` <details style="display:inline-block"><summary class="small">+${allCites.length - 4} more</summary>${allCites.slice(4).map((c) => externalCitation(c.kind, c.id)).join(" ")}</details>`
+            : "";
+        return `<li>${x.kind ? `<span class="badge">${esc(x.kind)}</span> ` : ""}${esc(x.text)} <span class="source-links">${shownCites}${extraCites}</span></li>`;
+      })
+      .join("");
+    const extraCount = Math.max(0, (primary.sentences || []).length - 6);
+    const rvBadge = nvOk && rvOk ? ` &middot; +${rv.latest.sentences.length} bounded review insight(s)` : "";
+    box.innerHTML = `
+      <div class="row between">
+        <h2>AI-Assisted Executive Synthesis <span class="external-optional">${esc(label)} &middot; Draft, not evidence</span></h2>
+        <a class="small" href="#/cases/${caseId}/external">Full AI Analysis &amp; Ask AI &rarr;</a>
+      </div>
+      <p class="small muted">Model: <span class="mono">${esc(primary.model || "")}</span> &middot; ${esc(fmtTime(primary.created_at))}${primary.prompt_tokens || primary.completion_tokens ? ` &middot; ${primary.prompt_tokens} in / ${primary.completion_tokens} out tokens` : ""}${rvBadge}</p>
+      ${primary.stale ? `<p class="small"><strong>Note:</strong> Case evidence changed after this draft was written; regenerate under Outside services.</p>` : ""}
+      <ol>${items}</ol>
+      ${extraCount ? `<p class="small muted">+${extraCount} more cited point(s) in <a href="#/cases/${caseId}/external">Outside services</a>.</p>` : ""}`;
+    wireExternalCitations(box, caseId);
+  } catch {
+    if (!box.isConnected) return;
+    box.innerHTML = `
+      <div class="row between">
+        <h2>AI-Assisted Executive Synthesis <span class="external-optional">Optional</span></h2>
+        <a class="small" href="#/cases/${caseId}/external">Open Outside services &rarr;</a>
+      </div>
+      <p class="muted small">AI synthesis status unavailable. Deterministic findings above are unaffected.</p>`;
+  }
 }
 
 // renderTabContent renders exactly one tab into #tab-content. Split out
@@ -7422,6 +7483,138 @@ function wireNarrativeSection(content, caseId, nv, say) {
     });
 }
 
+const ASK_AI_QUICK_PROMPTS = [
+  {
+    label: "Attack Chain & Root Cause",
+    prompt: "Synthesize the end-to-end attack chain, likely initial access vector, and pivot timeline across the cited findings and events.",
+  },
+  {
+    label: "False Positive Triage",
+    prompt: "Which findings could plausibly be benign or authorized administrative activity, and what additional evidence would disambiguate them?",
+  },
+  {
+    label: "Containment & Next Steps",
+    prompt: "What are the highest-priority containment actions and next forensic checks based on these findings?",
+  },
+  {
+    label: "Ringkasan Eksekutif (ID)",
+    prompt: "Berikan ringkasan eksekutif insiden ini dalam Bahasa Indonesia: kronologi singkat, dampak utama, titik buta bukti, dan langkah mitigasi prioritas.",
+  },
+];
+
+const askAIHistory = {};
+
+function renderAskAIExchange(item) {
+  const sentences = (item.sentences || [])
+    .map((x) => {
+      const cites = (x.cites || []).map((c) => externalCitation(c.kind, c.id)).join(" ");
+      return `<li>${x.kind ? `<span class="badge">${esc(x.kind)}</span> ` : ""}${esc(x.text)} <span class="source-links">${cites}</span></li>`;
+    })
+    .join("");
+  const dur = item.duration_ms ? `${(item.duration_ms / 1000).toFixed(1)}s` : "";
+  const tokens = item.prompt_tokens || item.completion_tokens ? `${item.prompt_tokens} in / ${item.completion_tokens} out tokens` : "";
+  const meta = [item.model, item.local ? "local" : item.destination, tokens, dur].filter(Boolean).join(" · ");
+  const dropped = item.rejected ? ` · ${item.rejected} line(s) dropped by citation check` : "";
+  return `
+    <div class="ask-ai-exchange">
+      <p class="small"><strong>Q:</strong> ${esc(item.question)}</p>
+      <p class="small muted">${esc(meta)}${esc(dropped)}</p>
+      <ol>${sentences}</ol>
+      <p class="small mono muted" style="word-break:break-all">SHA-256: ${esc(item.payload_sha256 || "")}</p>
+    </div>`;
+}
+
+function renderAskAISection(caseId, rv) {
+  let why = "";
+  if (!rv.configured) why = "No language model is configured. Open Settings → Integrations or set server environment variables.";
+  else if (!rv.allowed) why = "This case's level does not allow facts to be sent to another machine. Choose \"pseudonymized\" above.";
+  else if (!rv.events) why = "No parsed events are available in this case yet.";
+
+  const chips = ASK_AI_QUICK_PROMPTS.map(
+    (p, idx) => `<button type="button" class="ask-ai-chip" data-ask-preset="${idx}">${esc(p.label)}</button>`
+  ).join("");
+  const history = (askAIHistory[caseId] || []).map(renderAskAIExchange).join("");
+  return `
+    <h3>Ask Tracefall AI <span class="external-optional">Optional &middot; Interactive Evidence-Cited Q&amp;A</span></h3>
+    <p class="small muted">Ask targeted DFIR questions (English or Bahasa Indonesia) against this case's bounded pseudonymized facts.
+      Your question is pseudonymized with the case dictionary before leaving this server, every answer line must cite real findings/events/correlations, and every request is written to the audit log. Draft commentary only &mdash; never evidence.</p>
+    <div class="ask-ai-presets" aria-label="Quick DFIR prompts">${chips}</div>
+    <div class="ask-ai-input-row">
+      <textarea id="ask-question" maxlength="1200" placeholder="Ask a question about attack chain, root cause, false positives, evidence gaps, or containment (EN / ID)..."></textarea>
+    </div>
+    ${
+      rv.configured && !rv.local
+        ? `<p class="small"><label><input type="checkbox" id="ask-ack"> I authorize sending this pseudonymized question and bounded case facts to <span class="mono">${esc(rv.destination || "")}</span> (${esc(rv.model || "")}).</label></p>`
+        : ""
+    }
+    <p>
+      <button type="button" class="btn-primary" id="ask-submit" disabled>Ask AI</button>
+      ${why ? `<span class="muted small" style="margin-left:var(--space-2)">${esc(why)}</span>` : ""}
+    </p>
+    <p id="ask-msg" class="small" role="status"></p>
+    <div id="ask-results">${history || `<p class="empty">No questions asked in this session yet. Pick a quick prompt above or type your own question.</p>`}</div>`;
+}
+
+function wireAskAISection(root, caseId, rv, say) {
+  const card = root.querySelector("#external-ask-ai");
+  if (!card) return;
+  const input = card.querySelector("#ask-question");
+  const ack = card.querySelector("#ask-ack");
+  const btn = card.querySelector("#ask-submit");
+  const results = card.querySelector("#ask-results");
+  let busy = false;
+  const ready = () =>
+    !busy &&
+    rv.configured &&
+    rv.allowed &&
+    rv.events > 0 &&
+    (rv.local || (ack && ack.checked)) &&
+    input &&
+    input.value.trim().length > 0;
+  const sync = () => {
+    if (btn) btn.disabled = !ready();
+  };
+  sync();
+  if (input) input.addEventListener("input", sync);
+  if (ack) ack.addEventListener("change", sync);
+  card.querySelectorAll("[data-ask-preset]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const idx = Number(chip.dataset.askPreset);
+      const preset = ASK_AI_QUICK_PROMPTS[idx];
+      if (preset && input) {
+        input.value = preset.prompt;
+        input.focus();
+        sync();
+      }
+    });
+  });
+  if (btn) {
+    btn.addEventListener("click", async () => {
+      if (!ready()) return;
+      busy = true;
+      sync();
+      const q = input.value.trim();
+      say("ask-msg", `Querying ${rv.model || "LLM"} with pseudonymized case facts...`, false);
+      try {
+        const resp = await api(`/cases/${caseId}/enrich/ask`, {
+          method: "POST",
+          body: JSON.stringify({ question: q, acknowledge: !!(ack && ack.checked) }),
+        });
+        if (!card.isConnected) return;
+        askAIHistory[caseId] = [resp, ...(askAIHistory[caseId] || [])].slice(0, 10);
+        results.innerHTML = askAIHistory[caseId].map(renderAskAIExchange).join("");
+        wireExternalCitations(results, caseId);
+        say("ask-msg", `Answered in ${(resp.duration_ms / 1000).toFixed(1)}s with ${resp.sentences.length} cited point(s).`, false);
+      } catch (e) {
+        if (card.isConnected) say("ask-msg", e.message || String(e), true);
+      } finally {
+        busy = false;
+        sync();
+      }
+    });
+  }
+}
+
 // Capture at response time, not request time: the analyst may interact while
 // status is loading. Consent never follows a different provider or policy.
 function captureExternalState(root, consentKey) {
@@ -7434,6 +7627,8 @@ function captureExternalState(root, consentKey) {
   return {
     review: review ? { privacyContract: review.dataset.privacyContract, privacyText: review.querySelector("#rv-privacy-status")?.textContent, ack: !!root.querySelector("#rv-ack")?.checked, hash: review.dataset.previewHash, fingerprint: review.dataset.fingerprint, preview: reviewPreview && !reviewPreview.hidden ? reviewPreview.textContent : null, plan: root.querySelector("#rv-plan")?.textContent, payload: reviewPayload && !reviewPayload.hidden ? {hash:reviewPayload.dataset.hash,text:reviewPayload.textContent,scrollTop:reviewPayload.scrollTop} : null, scrollTop:reviewPreview?.scrollTop } : null,
     ack: !!root.querySelector("#nv-ack")?.checked,
+    askAck: !!root.querySelector("#ask-ack")?.checked,
+    askQuestion: root.querySelector("#ask-question")?.value || "",
     openDetails: Array.from(root.querySelectorAll("details[id]")).filter((d) => d.open).map((d) => d.id),
     payload: box && !box.hidden ? { hash: box.dataset.hash, text: box.textContent, scrollTop: box.scrollTop } : null,
     focusId: root.contains(active) ? active.id : "",
@@ -7445,6 +7640,10 @@ function restoreExternalState(root, state) {
   if (!state) return;
   const ack = root.querySelector("#nv-ack");
   if (ack) { ack.checked = state.ack; ack.dispatchEvent(new Event("change")); }
+  const askQ = root.querySelector("#ask-question");
+  if (askQ && state.askQuestion) { askQ.value = state.askQuestion; askQ.dispatchEvent(new Event("input")); }
+  const askAck = root.querySelector("#ask-ack");
+  if (askAck) { askAck.checked = !!state.askAck; askAck.dispatchEvent(new Event("change")); }
   root.querySelectorAll("details[id]").forEach((d) => { d.open = state.openDetails.includes(d.id); });
   const box = root.querySelector("#nv-payload-box");
   if (box && state.payload && box.dataset.hash === state.payload.hash) {
@@ -7596,6 +7795,9 @@ async function renderExternalTab(content, caseId, refresh) {
       <section class="panel external-card" id="external-review" aria-label="AI Case Review">
       ${renderCaseReviewSection(rv)}
       </section>
+      <section class="panel external-card" id="external-ask-ai" aria-label="Ask Tracefall AI">
+      ${renderAskAISection(caseId, rv)}
+      </section>
       </div>
     </div>`;
 
@@ -7646,6 +7848,7 @@ async function renderExternalTab(content, caseId, refresh) {
 
   wireNarrativeSection(content, caseId, nv, say);
   wireCaseReviewSection(content, caseId, rv, say);
+  wireAskAISection(root, caseId, rv, say);
   wireExternalCitations(root, caseId);
   restoreExternalState(root, state);
   const batchCard = root.querySelector("#external-review");

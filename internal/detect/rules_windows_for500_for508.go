@@ -566,9 +566,9 @@ func formatEventsSpan(evs []model.Event) string {
 		}
 	}
 	if !hasDated {
-		return formatEventSpan(evs[0], evs[len(evs)-1])
+		return strings.TrimSpace(formatEventSpan(evs[0], evs[len(evs)-1]))
 	}
-	return formatEventSpan(first, last)
+	return strings.TrimSpace(formatEventSpan(first, last))
 }
 
 func dedupEventsByID(in []model.Event) []model.Event {

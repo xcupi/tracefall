@@ -194,8 +194,8 @@ func TestAppendixF_AdditionalAICaseReviewRenderedOnlyWhenUsableAndValueAdd(t *te
 			Usable:              false,
 			NoAdditionalInsight: true,
 			RequestedAt:         "2026-10-02T10:00:00Z",
-			Destination:         "api.deepseek.com",
-			Model:               "deepseek-chat",
+			Destination:         "api.openai.com",
+			Model:               "gemini-4-neon",
 			PayloadSHA256:       strings.Repeat("ab", 32),
 		}
 		html := render(t, d)
