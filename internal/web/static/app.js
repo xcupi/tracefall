@@ -1012,6 +1012,9 @@ const ARTIFACT_TYPE_LABELS = {
   android_database: "Android Core Evidentiary Databases (SMS, Calls, Downloads, Wi-Fi)",
   ios_core_artifact: "iOS Core Forensics & Spyware Triage (SMS, Calls, DataUsage, Shutdown.log)",
   mobile_messaging: "Mobile Third-Party & Secure Chat Apps (WhatsApp, Telegram, Signal)",
+  gnome_tracker: "GNOME Tracker3 File Indexer DB / WAL",
+  archive_triage: "Archive Threat Triage (RAR5/RAR4/ZIP ADS & Traversal)",
+  disk_image_triage: "Disk Image Container Triage (VHDX/VHD/VMDK/E01)",
 };
 
 // artifactLabel names an artifact type for display.

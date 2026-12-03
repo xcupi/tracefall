@@ -987,6 +987,18 @@ const (
 	// databases and exports: WhatsApp (msgstore.db / ChatStorage.sqlite),
 	// Telegram (cache4.db / result.json), and Signal/secure chat exports (FOR585.5).
 	ArtifactMobileMessaging = "mobile_messaging"
+
+	// ArtifactGnomeTracker covers GNOME Tracker3 file-indexer SQLite databases
+	// and WAL files (~/.cache/tracker3/files/*.db*) retaining deleted/moved URIs.
+	ArtifactGnomeTracker = "gnome_tracker"
+
+	// ArtifactArchiveTriage covers RAR5/RAR4/ZIP archive header threat triage
+	// (path traversal, NTFS Alternate Data Streams / CVE-2025-8088, high-risk drops).
+	ArtifactArchiveTriage = "archive_triage"
+
+	// ArtifactDiskImageTriage covers direct virtual/raw disk image container
+	// triage (.vhdx, .vhd, .vmdk, .e01, .raw, .dd, .img).
+	ArtifactDiskImageTriage = "disk_image_triage"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,

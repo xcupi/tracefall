@@ -957,6 +957,46 @@ var registry = map[string]Technique{
 		Tactic: "Credential Access",
 		URL:    "https://attack.mitre.org/techniques/T1621/",
 	},
+	"T1053": {
+		ID: "T1053", Name: "Scheduled Task/Job",
+		Tactic: "Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1053/",
+	},
+	"T1074.001": {
+		ID: "T1074.001", Name: "Data Staged: Local Data Staging",
+		Tactic: "Collection",
+		URL:    "https://attack.mitre.org/techniques/T1074/001/",
+	},
+	"T1102": {
+		ID: "T1102", Name: "Web Service",
+		Tactic: "Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1102/",
+	},
+	"T1140": {
+		ID: "T1140", Name: "Deobfuscate/Decode Files or Information",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1140/",
+	},
+	"T1204.004": {
+		ID: "T1204.004", Name: "User Execution: Malicious Copy and Paste",
+		Tactic: "Execution",
+		URL:    "https://attack.mitre.org/techniques/T1204/004/",
+	},
+	"T1218.010": {
+		ID: "T1218.010", Name: "System Binary Proxy Execution: Regsvr32",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1218/010/",
+	},
+	"T1550.004": {
+		ID: "T1550.004", Name: "Use Alternate Authentication Material: Web Session Cookie",
+		Tactic: "Lateral Movement",
+		URL:    "https://attack.mitre.org/techniques/T1550/004/",
+	},
+	"T1560": {
+		ID: "T1560", Name: "Archive Collected Data",
+		Tactic: "Collection",
+		URL:    "https://attack.mitre.org/techniques/T1560/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.

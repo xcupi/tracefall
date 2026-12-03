@@ -52,6 +52,8 @@ import (
 
 const parserName = "netcapture@1"
 
+const eventTCPReverseShell = "tcp_reverse_shell"
+
 const maxFileBytes = 8 << 30
 
 // maxConversationEvents bounds the conversation events of a scan-heavy
@@ -232,6 +234,9 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		"http_streams_abandoned": strconv.Itoa(an.Stats.HTTPBroken),
 		"timestamps_are":         "the capturing machine's clock; not corrected and not the clock of any host in the capture",
 	}
+	if len(an.ReverseShells) > 0 {
+		sum["reverse_shells"] = strconv.Itoa(len(an.ReverseShells))
+	}
 	if omitted > 0 {
 		sum["conversations_omitted"] = strconv.Itoa(omitted)
 	}
@@ -358,6 +363,15 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			ex["request_body_size"] = strconv.FormatUint(h.RequestBodySize, 10)
 			set("request_body_sha256", h.RequestBodySHA256)
 		}
+		set("http_request_body", h.RequestBodyPreview)
+		if h.FlaskSession {
+			ex["http_flask_session"] = "true"
+			set("cookie_name", h.FlaskCookieName)
+			ex["cookie_compressed"] = strconv.FormatBool(h.FlaskCookieCompressed)
+			set("cookie_user_id", h.CookieUserID)
+			set("cookie_payload_preview", h.CookiePayloadPreview)
+		}
+		set("cve_hint", h.CVEHint)
 		switch {
 		case h.ResponseAbsent:
 			ex["reassembly"] = "no_response"
@@ -760,16 +774,57 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		set("tds_database", td.Database)
 		set("tds_proc_name", td.ProcName)
 		set("tds_statement", td.Statement)
+		set("tds_sql_query", td.Statement)
+		if td.XPCmdshell {
+			ex["mssql_xp_cmdshell"] = "true"
+		}
+		set("mssql_xp_cmdshell_cmd", td.XPCmdshellCmd)
+		if len(td.AttackPatterns) > 0 {
+			ex["mssql_attack_patterns"] = strings.Join(td.AttackPatterns, ",")
+		}
+		cmdLine := td.XPCmdshellCmd
+		if cmdLine == "" && len(td.AttackPatterns) > 0 {
+			cmdLine = td.Statement
+		}
 		b.add(model.Event{
 			Timestamp:       td.Time.UTC(),
 			User:            td.User,
 			EventType:       model.EventNetworkConnection,
+			CommandLine:     cmdLine,
 			NetworkSource:   td.Client.String(),
 			NetworkDest:     td.Server.String(),
 			NetworkDestPort: int(td.ServerPort),
 			Extra:           ex,
 		}, fmt.Sprintf("tds:%d", i+1),
 			fmt.Sprintf("tds %s %s:%d -> %s:%d user=%s proc=%s stmt=%q", td.PacketType, td.Client, td.ClientPort, td.Server, td.ServerPort, td.User, td.ProcName, td.Statement))
+	}
+
+	// ---- Cleartext interactive reverse-shell TCP sessions
+	for i, rs := range an.ReverseShells {
+		ex := map[string]string{
+			"protocol":                "tcp",
+			"application":             "cleartext_shell_session",
+			"cleartext_reverse_shell": "true",
+			"shell_os_hint":           rs.OSHint,
+			"client_port":             port(rs.ClientPort),
+			"server_port":             port(rs.ServerPort),
+		}
+		if rs.Banner != "" {
+			ex["shell_banner"] = rs.Banner
+		}
+		if rs.CommandsSample != "" {
+			ex["shell_commands_sample"] = rs.CommandsSample
+		}
+		b.add(model.Event{
+			Timestamp:       rs.Time.UTC(),
+			EventType:       eventTCPReverseShell,
+			CommandLine:     rs.CommandsSample,
+			NetworkSource:   rs.Client.String(),
+			NetworkDest:     rs.Server.String(),
+			NetworkDestPort: int(rs.ServerPort),
+			Extra:           ex,
+		}, fmt.Sprintf("revshell:%d", i+1),
+			fmt.Sprintf("tcp_reverse_shell os=%s %s:%d -> %s:%d banner=%q cmds=%q", rs.OSHint, rs.Client, rs.ClientPort, rs.Server, rs.ServerPort, rs.Banner, rs.CommandsSample))
 	}
 
 	// ---- clocks

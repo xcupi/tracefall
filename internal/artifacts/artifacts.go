@@ -791,6 +791,21 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Extracts WhatsApp (Android msgstore.db / iOS ChatStorage.sqlite), Telegram (result.json), and Signal SQLite messages including revoked/deleted placeholders and disappearing-message timers.",
 		note: "Surfaces smishing/APK delivery links and FOR585.4 evidence-destruction indicators (revoked messages, ephemeral timers) read-only.",
 	},
+	model.ArtifactGnomeTracker: {
+		label: "GNOME Tracker3 File Indexer DB / WAL", family: FamilyFileSystem, priority: PriorityHigh,
+		why:  "Retains indexed file:/// URIs from user home directories across SQLite pages and WAL frames even after attackers delete staging archives or move binaries into system paths.",
+		note: "Parsed directly at the SQLite page/WAL level without opening virtual FTS views, surfacing deleted or relocated staging archives and binaries safely.",
+	},
+	model.ArtifactArchiveTriage: {
+		label: "Archive Threat Triage (RAR5/RAR4/ZIP ADS & Traversal)", family: FamilyFileSystem, priority: PriorityHigh,
+		why:  "Inspects RAR5, RAR4, and ZIP archive headers for directory traversal (ZipSlip) and embedded NTFS Alternate Data Streams (STM blocks such as CVE-2025-8088).",
+		note: "Pure-Go read-only header inspection; flags traversal, ADS, and high-risk drop targets without extracting untrusted archive contents to disk.",
+	},
+	model.ArtifactDiskImageTriage: {
+		label: "Disk Image Container Triage (VHDX/VHD/VMDK/E01)", family: FamilyFileSystem, priority: PriorityHigh,
+		why:  "Enumerates partitions, filesystems, and high-value DFIR artifacts directly inside virtual and raw disk image containers including KAPE VHDX volumes.",
+		note: "Read-only block-level container inspection supporting 512B/4K sector geometries, GPT/MBR, and bare NTFS capture volumes.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

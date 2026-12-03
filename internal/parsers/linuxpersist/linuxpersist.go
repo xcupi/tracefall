@@ -64,6 +64,7 @@ const (
 	kindXinetd
 	kindSystemdGenerator
 	kindSSHRC
+	kindAPTHook
 )
 
 var (
@@ -98,6 +99,7 @@ type Parser struct{}
 var (
 	_ parsers.ArtifactParser          = Parser{}
 	_ parsers.ContextualParser        = Parser{}
+	_ parsers.ContentDetector         = Parser{}
 	_ parsers.ContentConfirmer        = Parser{}
 	_ parsers.EventArtifactTypeSource = Parser{}
 )
@@ -120,6 +122,15 @@ func (Parser) EventArtifactTypes() []string {
 // colliding with unrelated .ini files, scripts, or generic text documents.
 func (Parser) Detect(relPath string) bool {
 	return classifyPath(relPath) != kindUnknown
+}
+
+// DetectContent matches standalone or renamed APT configuration files that
+// declare DPkg/APT hook directives (e.g. DPkg::Post-Invoke).
+func (p Parser) DetectContent(header []byte) bool {
+	if !p.ConfirmContent(header) {
+		return false
+	}
+	return looksLikeAPTHookConfig(header)
 }
 
 // ConfirmContent rejects binary or invalid UTF-8 files that happen to live
@@ -202,7 +213,18 @@ func classifyPath(relPath string) artifactKind {
 		return kindRCLocal
 	}
 
-	// 5. Wave 2 advanced persistence mechanisms (PAM, udev, ld.so.preload,
+	// 5. APT hook configuration files (/etc/apt/apt.conf and /etc/apt/apt.conf.d/*).
+	if strings.HasSuffix(p, "/etc/apt/apt.conf") {
+		return kindAPTHook
+	}
+	if strings.Contains(p, "/etc/apt/apt.conf.d/") {
+		if isIgnoredConfigName(base) {
+			return kindUnknown
+		}
+		return kindAPTHook
+	}
+
+	// 6. Wave 2 advanced persistence mechanisms (PAM, udev, ld.so.preload,
 	// shell profiles, xinetd/inetd, systemd generators, SSH rc).
 	return classifyWave2Path(p, base)
 }
@@ -223,9 +245,6 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 	if kind == kindUnknown {
 		kind = classifyPath(absPath)
 	}
-	if kind == kindUnknown {
-		return parsers.ParseResult{}, fmt.Errorf("linuxpersist: unrecognized persistence path %q", sourcePath)
-	}
 
 	f, err := os.Open(absPath)
 	if err != nil {
@@ -239,6 +258,23 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 	}
 	if st.Size() > maxFileBytes {
 		return parsers.ParseResult{}, fmt.Errorf("%w: %d bytes", ErrTooLarge, st.Size())
+	}
+
+	if kind == kindUnknown {
+		var sniff [4096]byte
+		n, readErr := f.Read(sniff[:])
+		if readErr != nil && readErr != io.EOF {
+			return parsers.ParseResult{}, readErr
+		}
+		if p.DetectContent(sniff[:n]) {
+			kind = kindAPTHook
+		}
+		if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+			return parsers.ParseResult{}, seekErr
+		}
+	}
+	if kind == kindUnknown {
+		return parsers.ParseResult{}, fmt.Errorf("linuxpersist: unrecognized persistence path %q", sourcePath)
 	}
 
 	switch kind {
@@ -268,6 +304,8 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 		return parseSystemdGenerator(f, sourcePath)
 	case kindSSHRC:
 		return parseSSHRC(f, sourcePath)
+	case kindAPTHook:
+		return parseAPTHookConfig(f, sourcePath)
 	default:
 		return parsers.ParseResult{}, fmt.Errorf("linuxpersist: unsupported kind for %q", sourcePath)
 	}
