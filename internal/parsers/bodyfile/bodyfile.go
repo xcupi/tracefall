@@ -164,6 +164,7 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pctx parsers.Pa
 	emitted := 0
 	skippedStatic := 0
 	capped := 0
+	bursts := newBurstTracker()
 
 	for {
 		if ctx.Err() != nil {
@@ -189,6 +190,7 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pctx parsers.Pa
 			continue
 		}
 		cov.RecordsRead++
+		bursts.observe(line)
 
 		if emitted >= maxEv {
 			capped++
@@ -230,6 +232,19 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pctx parsers.Pa
 		}
 		if readErr == io.EOF {
 			break
+		}
+	}
+
+	burstEvents, burstRaws := bursts.buildSummaryEvents()
+	for idx := range burstEvents {
+		batch.Events = append(batch.Events, burstEvents[idx])
+		batch.Raw = append(batch.Raw, burstRaws[idx])
+		cov.RecordsRead++
+		cov.Mapped++
+		if len(batch.Events) >= streamBatchSize {
+			if err := flush(); err != nil {
+				return cov, err
+			}
 		}
 	}
 

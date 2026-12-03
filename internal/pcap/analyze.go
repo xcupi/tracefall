@@ -31,6 +31,7 @@ type Limits struct {
 	MaxHTTP2         int
 	MaxTunnels       int
 	MaxObjects       int
+	MaxReverseShells int
 	KeyLog           *KeyLog // optional read-only SSLKEYLOGFILE secrets
 }
 
@@ -42,6 +43,7 @@ func DefaultLimits() Limits {
 		MaxFTP: defaultMaxFTP, MaxSMTP: defaultMaxSMTP, MaxKerberos: defaultMaxKerberos,
 		MaxDCERPC: defaultMaxDCERPC, MaxDHCP: defaultMaxDHCP, MaxARP: defaultMaxARP, MaxICMP: defaultMaxICMP,
 		MaxTDS: defaultMaxTDS, MaxHTTP2: defaultMaxHTTP2, MaxTunnels: defaultMaxTunnels, MaxObjects: defaultMaxObjects,
+		MaxReverseShells: defaultMaxRevShells,
 	}
 }
 
@@ -115,6 +117,9 @@ func (a *analyzer) recordSession(f *flow) {
 	if f.isHTTP2 {
 		a.flushHTTP2(f)
 	}
+	if f.revShell != nil {
+		a.flushRevShell(f)
+	}
 	if f.tlsRec != nil {
 		if isKnownDoHHost(f.tlsRec.ServerName) {
 			a.recordTunnel(TunnelRecord{
@@ -178,6 +183,14 @@ type HTTPTransaction struct {
 	Method, URI, Host, UserAgent, Referrer string
 	RequestBodySize                        uint64
 	RequestBodySHA256                      string
+	RequestBodyPreview                     string // printable text/JSON/form-urlencoded preview for POST/PUT/PATCH (<= 1024 bytes)
+
+	FlaskSession          bool   // true when a Flask/Werkzeug/itsdangerous signed session cookie was decoded
+	FlaskCookieName       string // cookie name (e.g. "session")
+	FlaskCookieCompressed bool   // true when leading "." zlib-compressed itsdangerous format was used
+	CookieUserID          string // user_id / _user_id / username extracted from Flask session JSON
+	CookiePayloadPreview  string // decoded Flask session JSON preview (<= 512 bytes)
+	CVEHint               string // vulnerability hint (e.g. CVE-2023-27524 for Apache Superset/Flask session forgery)
 
 	Status          int
 	ContentType     string
@@ -247,6 +260,7 @@ type Analysis struct {
 	HTTP2         []HTTP2Record
 	Tunnels       []TunnelRecord
 	Objects       []ExtractedObject
+	ReverseShells []ReverseShellRecord
 	Clock         []ClockObservation
 	Notes         []string
 	Err           error // set when the read ended early; everything before it is valid
@@ -315,9 +329,14 @@ type flow struct {
 	rpcCtx            map[uint16]rpcBoundIface
 	rpcSeen           map[string]bool
 	isTDS             bool
+	tdsBuf            []byte
+	tdsMsgBuf         []byte
+	tdsMsgType        byte
+	tdsMsgTime        time.Time
 	isHTTP2           bool
 	h2ClientBuf       []byte
 	h2ServerBuf       []byte
+	revShell          *revShellState
 	socks5Greeted     bool
 	socks5Confirmed   bool
 	openWireProbes    int
@@ -584,6 +603,7 @@ func (a *analyzer) finish() {
 	sort.SliceStable(a.an.HTTP2, func(i, j int) bool { return a.an.HTTP2[i].Time.Before(a.an.HTTP2[j].Time) })
 	sort.SliceStable(a.an.Tunnels, func(i, j int) bool { return a.an.Tunnels[i].Time.Before(a.an.Tunnels[j].Time) })
 	sort.SliceStable(a.an.Objects, func(i, j int) bool { return a.an.Objects[i].Time.Before(a.an.Objects[j].Time) })
+	sort.SliceStable(a.an.ReverseShells, func(i, j int) bool { return a.an.ReverseShells[i].Time.Before(a.an.ReverseShells[j].Time) })
 	sort.SliceStable(a.an.ICMP, func(i, j int) bool {
 		if !a.an.ICMP[i].First.Equal(a.an.ICMP[j].First) {
 			return a.an.ICMP[i].First.Before(a.an.ICMP[j].First)

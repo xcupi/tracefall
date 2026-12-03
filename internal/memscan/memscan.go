@@ -144,6 +144,12 @@ type Options struct {
 	ExtraYaraLiteRules []YaraLiteRule
 	// DisableYaraLite disables the YARA-lite signature pass completely.
 	DisableYaraLite bool
+
+	// MaxDeepCarvePerKind caps each deep-carving artifact kind (RAT configs,
+	// Discord messages, scripts, credentials); 0 uses 512.
+	MaxDeepCarvePerKind int
+	// DisableDeepCarve disables the deep-carving pass completely.
+	DisableDeepCarve bool
 }
 
 func (o Options) withDefaults() Options {
@@ -170,6 +176,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxYaraMatches <= 0 {
 		o.MaxYaraMatches = defaultMaxYaraMatches
+	}
+	if o.MaxDeepCarvePerKind <= 0 {
+		o.MaxDeepCarvePerKind = defaultMaxDeepCarvePerKind
 	}
 	return o
 }
@@ -225,6 +234,8 @@ type scanState struct {
 	poolOrder  []*poolTagHit
 	poolCapped bool
 
+	deep deepCarveState
+
 	evtxCRCok      int
 	evtxCRCFailed  int
 	evtxChunksSeen int
@@ -271,6 +282,7 @@ func (s *Scanner) ScanImage(ctx context.Context, img io.ReaderAt, size int64, sp
 		yaraRules:   s.yaraRules,
 		yaraMatches: map[string]*yaraMatch{},
 		poolHits:    map[string]*poolTagHit{},
+		deep:        newDeepCarveState(s.opts.MaxDeepCarvePerKind),
 		notes:       map[string]bool{},
 	}
 	chunk, overlap := s.opts.ChunkSize, s.opts.Overlap
@@ -387,6 +399,9 @@ func (s *Scanner) ScanImage(ctx context.Context, img io.ReaderAt, size int64, sp
 	if err := st.emitPoolTagArtifacts(); err != nil {
 		return rep, err
 	}
+	if err := st.emitDeepCarveArtifacts(); err != nil {
+		return rep, err
+	}
 	st.addScanNotes(elapsed)
 	if err := st.emitCoverage(size, len(extents), len(spans), elapsed); err != nil {
 		return rep, err
@@ -405,6 +420,7 @@ func (st *scanState) scanWindow(b []byte, lo, hi int, base int64) {
 	st.scanPEHeaders(b, lo, hi, base)
 	st.scanYaraLite(b, lo, hi, base)
 	st.scanPoolTags(b, lo, hi, base)
+	st.scanDeepCarve(b, lo, hi, base)
 }
 
 // ---------------------------------------------------------------------------
@@ -632,6 +648,10 @@ func (st *scanState) emitCoverage(size int64, usedExtents, suppliedExtents int, 
 	extra["command_fragments"] = strconv.Itoa(st.rep.Counts[EventCommandFragment])
 	extra["evtx_records"] = strconv.Itoa(st.rep.Counts[EventEVTXRecord])
 	extra["yara_matches"] = strconv.Itoa(st.rep.Counts[EventYaraMatch])
+	extra["rat_configs"] = strconv.Itoa(st.rep.Counts[EventRATConfig])
+	extra["discord_messages"] = strconv.Itoa(st.rep.Counts[EventDiscordMessage])
+	extra["carved_scripts"] = strconv.Itoa(st.rep.Counts[EventCarvedScript])
+	extra["carved_credentials"] = strconv.Itoa(st.rep.Counts[EventCarvedCredential])
 	extra["scan_note"] = "the scan covers the supplied extents only; partial means bytes were never read, not that they are empty"
 	if len(st.rep.Notes) > 0 {
 		extra["coverage_notes"] = clip(strings.Join(st.rep.Notes, " | "), 2000)

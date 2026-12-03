@@ -2,25 +2,34 @@ package pcap
 
 import (
 	"bytes"
+	"compress/zlib"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"hash"
+	"io"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"tracefall/internal/payload"
 )
 
 const (
-	maxHeaderBytes   = 64 << 10
-	maxPendingReqs   = 64
-	maxReorderSegs   = 32
-	maxReorderBytes  = 256 << 10
-	maxHeaderValue   = 2048
-	httpDateLayout   = "Mon, 02 Jan 2006 15:04:05 GMT"
-	chunkLineMaxSize = 256
+	maxHeaderBytes          = 64 << 10
+	maxPendingReqs          = 64
+	maxReorderSegs          = 32
+	maxReorderBytes         = 256 << 10
+	maxHeaderValue          = 2048
+	maxCookieHeaderBytes    = 8192
+	maxReqBodyPreview       = 1024
+	maxFlaskDecompressed    = 16 << 10
+	maxCookiePayloadPreview = 512
+	httpDateLayout          = "Mon, 02 Jan 2006 15:04:05 GMT"
+	chunkLineMaxSize        = 256
 )
 
 type httpState int
@@ -41,6 +50,9 @@ type msg struct {
 
 	// request
 	method, uri, host, ua, ref string
+	cookie                     string
+	capturePreview             bool
+	reqBodyBuf                 []byte
 
 	// response
 	status               int
@@ -68,6 +80,9 @@ func (m *msg) bodyWrite(p []byte) {
 	m.hasher.Write(p)
 	if len(m.sniff) < 64 {
 		m.sniff = append(m.sniff, p[:min(len(p), 64-len(m.sniff))]...)
+	}
+	if m.capturePreview && len(m.reqBodyBuf) < maxReqBodyPreview {
+		m.reqBodyBuf = append(m.reqBodyBuf, p[:min(len(p), maxReqBodyPreview-len(m.reqBodyBuf))]...)
 	}
 	for _, b := range p {
 		m.hist[b]++
@@ -332,6 +347,14 @@ func (a *analyzer) httpHeaders(f *flow, dir *httpDir, head []byte) bool {
 			m.ua = clipHTTP(val)
 		case "referer":
 			m.ref = clipHTTP(val)
+		case "cookie":
+			if dir.isReq {
+				if m.cookie == "" {
+					m.cookie = clipBounded(val, maxCookieHeaderBytes)
+				} else if len(m.cookie)+2 < maxCookieHeaderBytes {
+					m.cookie = clipBounded(m.cookie+"; "+val, maxCookieHeaderBytes)
+				}
+			}
 		case "content-type":
 			m.ctype = clipHTTP(val)
 		case "content-encoding":
@@ -357,6 +380,10 @@ func (a *analyzer) httpHeaders(f *flow, dir *httpDir, head []byte) bool {
 	dir.cur = m
 
 	if dir.isReq {
+		switch strings.ToUpper(m.method) {
+		case "POST", "PUT", "PATCH":
+			m.capturePreview = true
+		}
 		switch {
 		case m.chunked:
 			dir.state = stChunkSize
@@ -443,6 +470,7 @@ func (a *analyzer) emitResponse(f *flow, m *msg, t time.Time) {
 		tx.RequestAt, tx.Method, tx.URI, tx.Host, tx.UserAgent, tx.Referrer = r.start, r.method, r.uri, r.host, r.ua, r.ref
 		tx.RequestBodySize = r.size
 		tx.RequestBodySHA256 = r.reqBodyHex
+		applyHTTPRequestDeepInspection(&tx, r.cookie, r.reqBodyBuf)
 	} else {
 		tx.RequestAt, tx.RequestAbsent = m.start, true
 	}
@@ -492,12 +520,14 @@ func (a *analyzer) endFlow(f *flow, t time.Time, why string) {
 			break
 		}
 		r := p.m
-		a.an.HTTP = append(a.an.HTTP, HTTPTransaction{
+		tx := HTTPTransaction{
 			RequestAt: r.start, Client: f.client.ip, Server: f.server.ip, ClientPort: f.client.port, ServerPort: f.server.port,
 			Method: r.method, URI: r.uri, Host: r.host, UserAgent: r.ua, Referrer: r.ref,
 			RequestBodySize: r.size, RequestBodySHA256: r.reqBodyHex, ResponseAbsent: true,
 			Incomplete: "no response in the capture",
-		})
+		}
+		applyHTTPRequestDeepInspection(&tx, r.cookie, r.reqBodyBuf)
+		a.an.HTTP = append(a.an.HTTP, tx)
 	}
 	f.reqs = nil
 }
@@ -552,4 +582,288 @@ func isPrintableText(b []byte) bool {
 		b = b[size:]
 	}
 	return hasVisible
+}
+
+func clipBounded(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	// Trim on a valid UTF-8 rune boundary.
+	b := []byte(s[:maxLen])
+	for len(b) > 0 && !utf8.Valid(b) {
+		b = b[:len(b)-1]
+	}
+	return string(b)
+}
+
+func applyHTTPRequestDeepInspection(tx *HTTPTransaction, cookieHeader string, reqBody []byte) {
+	if tx == nil {
+		return
+	}
+	switch strings.ToUpper(tx.Method) {
+	case "POST", "PUT", "PATCH":
+		if len(reqBody) > 0 {
+			tx.RequestBodyPreview = sanitizeHTTPBodyPreview(reqBody, maxReqBodyPreview)
+		}
+	}
+	if cookieHeader != "" {
+		if info, ok := parseFlaskSessionCookies(cookieHeader, tx.URI); ok {
+			tx.FlaskSession = true
+			tx.FlaskCookieName = info.cookieName
+			tx.FlaskCookieCompressed = info.compressed
+			tx.CookieUserID = info.userID
+			tx.CookiePayloadPreview = info.payloadPreview
+			tx.CVEHint = info.cveHint
+		}
+	}
+	if tx.CVEHint == "" {
+		if isSupersetEndpoint(tx.URI) {
+			tx.CVEHint = "CVE-2023-27524 (Apache Superset/Flask endpoint)"
+		}
+	}
+}
+
+// sanitizeHTTPBodyPreview returns a bounded printable UTF-8/ASCII preview of an
+// HTTP request body (JSON, form-urlencoded, SQL/command payloads, scripts),
+// safely truncating before any binary region and rejecting pure binary payloads.
+func sanitizeHTTPBodyPreview(b []byte, limit int) string {
+	if len(b) == 0 || limit <= 0 {
+		return ""
+	}
+	// Reject well-known binary container/executable/image magic prefixes immediately.
+	binaryPrefixes := [][]byte{
+		{0x4d, 0x5a, 0x90},                   // PE MZ
+		{0x7f, 'E', 'L', 'F'},                // ELF
+		{'P', 'K', 0x03, 0x04},               // ZIP
+		{0x1f, 0x8b},                         // GZIP
+		{'R', 'a', 'r', '!'},                 // RAR
+		{'7', 'z', 0xbc, 0xaf, 0x27, 0x1c},   // 7z
+		{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1}, // OLE2
+		{0x89, 'P', 'N', 'G'},                // PNG
+		{0xff, 0xd8, 0xff},                   // JPEG
+		{'G', 'I', 'F', '8'},                 // GIF
+	}
+	for _, pfx := range binaryPrefixes {
+		if bytes.HasPrefix(b, pfx) {
+			return ""
+		}
+	}
+	if len(b) > limit {
+		b = b[:limit]
+	}
+	b = bytes.TrimPrefix(b, []byte{0xef, 0xbb, 0xbf})
+	var out bytes.Buffer
+	out.Grow(len(b))
+	hasVisible := false
+	for len(b) > 0 {
+		r, size := utf8.DecodeRune(b)
+		if r == utf8.RuneError && size == 1 {
+			// Truncated multi-byte UTF-8 sequence at the cap boundary: stop cleanly.
+			break
+		}
+		if r == 0 || r == 0x7f || (r < 0x20 && r != '\t' && r != '\r' && r != '\n') {
+			// Stop cleanly before binary/control bytes.
+			break
+		}
+		if r != '\t' && r != '\r' && r != '\n' && !unicode.IsPrint(r) {
+			break
+		}
+		if r > 0x20 {
+			hasVisible = true
+		}
+		out.WriteRune(r)
+		b = b[size:]
+	}
+	if !hasVisible {
+		return ""
+	}
+	return strings.TrimSpace(out.String())
+}
+
+type flaskSessionInfo struct {
+	cookieName     string
+	compressed     bool
+	userID         string
+	payloadPreview string
+	cveHint        string
+}
+
+// parseFlaskSessionCookies inspects an HTTP Cookie header for Flask / Werkzeug /
+// itsdangerous signed session cookies (uncompressed `eyJ...` or leading-dot
+// zlib-compressed `.eJw...`, 3 dot-separated base64url segments).
+func parseFlaskSessionCookies(cookieHeader, uri string) (flaskSessionInfo, bool) {
+	if cookieHeader == "" {
+		return flaskSessionInfo{}, false
+	}
+	type pair struct{ name, val string }
+	var prioritized, others []pair
+	for _, part := range strings.Split(cookieHeader, ";") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		name := strings.TrimSpace(k)
+		val := strings.Trim(strings.TrimSpace(v), `"`)
+		if name == "" || val == "" {
+			continue
+		}
+		if strings.EqualFold(name, "session") {
+			prioritized = append(prioritized, pair{name, val})
+		} else {
+			others = append(others, pair{name, val})
+		}
+	}
+	for _, c := range append(prioritized, others...) {
+		if info, ok := decodeFlaskItsDangerousToken(c.name, c.val, uri); ok {
+			return info, true
+		}
+	}
+	return flaskSessionInfo{}, false
+}
+
+func decodeBase64URL(seg string) ([]byte, bool) {
+	if seg == "" {
+		return nil, false
+	}
+	if strings.ContainsRune(seg, '=') {
+		b, err := base64.URLEncoding.DecodeString(seg)
+		return b, err == nil
+	}
+	b, err := base64.RawURLEncoding.DecodeString(seg)
+	return b, err == nil
+}
+
+func decodeFlaskItsDangerousToken(name, val, uri string) (flaskSessionInfo, bool) {
+	if len(val) < 16 || len(val) > maxCookieHeaderBytes {
+		return flaskSessionInfo{}, false
+	}
+	compressed := strings.HasPrefix(val, ".")
+	token := val
+	if compressed {
+		token = val[1:]
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return flaskSessionInfo{}, false
+	}
+	payloadSeg, tsSeg, sigSeg := parts[0], parts[1], parts[2]
+	// itsdangerous timestamps are compact big-endian integers (typically 4..8 bytes -> 4..12 b64url chars);
+	// signatures are HMAC digests (typically 27..86 b64url chars). This cleanly excludes JWTs.
+	if len(payloadSeg) < 2 || len(tsSeg) < 4 || len(tsSeg) > 16 || len(sigSeg) < 16 || len(sigSeg) > 128 {
+		return flaskSessionInfo{}, false
+	}
+	tsBytes, ok := decodeBase64URL(tsSeg)
+	if !ok || len(tsBytes) < 3 || len(tsBytes) > 12 || tsBytes[0] == '{' {
+		return flaskSessionInfo{}, false
+	}
+	if _, ok := decodeBase64URL(sigSeg); !ok {
+		return flaskSessionInfo{}, false
+	}
+	rawPayload, ok := decodeBase64URL(payloadSeg)
+	if !ok || len(rawPayload) == 0 {
+		return flaskSessionInfo{}, false
+	}
+
+	var jsonBytes []byte
+	if compressed {
+		zr, err := zlib.NewReader(bytes.NewReader(rawPayload))
+		if err != nil {
+			return flaskSessionInfo{}, false
+		}
+		decompressed, err := io.ReadAll(io.LimitReader(zr, maxFlaskDecompressed+1))
+		_ = zr.Close()
+		if err != nil || len(decompressed) == 0 || len(decompressed) > maxFlaskDecompressed {
+			return flaskSessionInfo{}, false
+		}
+		jsonBytes = decompressed
+	} else {
+		jsonBytes = rawPayload
+	}
+
+	trimmed := bytes.TrimSpace(jsonBytes)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return flaskSessionInfo{}, false
+	}
+	var obj map[string]any
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return flaskSessionInfo{}, false
+	}
+
+	userID := extractFlaskUserID(obj)
+
+	var compact bytes.Buffer
+	previewSrc := trimmed
+	if err := json.Compact(&compact, trimmed); err == nil && compact.Len() > 0 {
+		previewSrc = compact.Bytes()
+	}
+	preview := sanitizeHTTPBodyPreview(previewSrc, maxCookiePayloadPreview)
+
+	cveHint := detectFlaskCVEHint(obj, uri)
+
+	return flaskSessionInfo{
+		cookieName:     name,
+		compressed:     compressed,
+		userID:         userID,
+		payloadPreview: preview,
+		cveHint:        cveHint,
+	}, true
+}
+
+func extractFlaskUserID(obj map[string]any) string {
+	for _, key := range []string{"_user_id", "user_id", "username", "user", "uid", "sub"} {
+		v, ok := obj[key]
+		if !ok || v == nil {
+			continue
+		}
+		switch tv := v.(type) {
+		case string:
+			if s := strings.TrimSpace(tv); s != "" {
+				return clipBounded(s, 128)
+			}
+		case json.Number:
+			if s := strings.TrimSpace(tv.String()); s != "" {
+				return clipBounded(s, 128)
+			}
+		case float64:
+			if tv == float64(int64(tv)) {
+				return strconv.FormatInt(int64(tv), 10)
+			}
+			return strconv.FormatFloat(tv, 'f', -1, 64)
+		}
+	}
+	return ""
+}
+
+func isSupersetEndpoint(uri string) bool {
+	lu := strings.ToLower(uri)
+	for _, p := range []string{
+		"/api/v1/security/login",
+		"/superset/",
+		"/sqllab/",
+		"/api/v1/sqllab",
+		"/api/v1/database",
+		"/api/v1/security/",
+	} {
+		if strings.Contains(lu, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func detectFlaskCVEHint(obj map[string]any, uri string) string {
+	if isSupersetEndpoint(uri) {
+		return "CVE-2023-27524 (Apache Superset/Flask signed session cookie)"
+	}
+	_, hasUnderUID := obj["_user_id"]
+	_, hasUID := obj["user_id"]
+	_, hasCSRF := obj["csrf_token"]
+	_, hasFlaskID := obj["_id"]
+	// Minimal forged Flask/Superset session cookies typically carry _user_id/user_id without csrf_token or _id.
+	if (hasUnderUID || hasUID) && !hasCSRF && !hasFlaskID && len(obj) <= 3 {
+		return "CVE-2023-27524 (Flask/Apache Superset forged session cookie indicator)"
+	}
+	return ""
 }

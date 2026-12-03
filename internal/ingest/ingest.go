@@ -36,6 +36,7 @@ import (
 	"tracefall/internal/parsers/appcompatsdb"
 	"tracefall/internal/parsers/appledmg"
 	"tracefall/internal/parsers/applesysdiagnose"
+	"tracefall/internal/parsers/archivetriage"
 	"tracefall/internal/parsers/authlog"
 	"tracefall/internal/parsers/awscloudtrail"
 	"tracefall/internal/parsers/awsguardduty"
@@ -60,6 +61,7 @@ import (
 	"tracefall/internal/parsers/falconnest"
 	filezillaparser "tracefall/internal/parsers/filezilla"
 	"tracefall/internal/parsers/gcpaudit"
+	"tracefall/internal/parsers/gnometracker"
 	"tracefall/internal/parsers/grafanadb"
 	"tracefall/internal/parsers/grafanalogfile"
 	"tracefall/internal/parsers/gworkspace"
@@ -192,6 +194,7 @@ func Registry() []parsers.ArtifactParser {
 		// Linux shell, login, audit, bodyfile, and persistence records.
 		bashhistory.New(),
 		bodyfile.New(),
+		bodyfile.NewUACSpecialBitsParser(),
 		wtmp.New(),
 		linuxlogins.New(),
 		authlog.New(),
@@ -324,7 +327,10 @@ func Registry() []parsers.ArtifactParser {
 		msteams.New(),
 		slackdesktop.New(),
 		onedrive.New(),
+		gnometracker.New(),
 		sqlitewal.New(),
+		archivetriage.New(),
+		imageparser.NewDiskImage(),
 		browserhistory.New(),
 		// Phase 16: Windows Timeline. Registered AFTER the browser
 		// parsers: its content detector can only see the SQLite

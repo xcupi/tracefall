@@ -97,6 +97,7 @@ func (a *analyzer) tcp(t time.Time, d Decoded) {
 				f.openWireProbes++
 				a.inspectOpenWire(f, d.Payload)
 			}
+			a.feedRevShell(f, toServer, t, d)
 		}
 	}
 	if d.Flags&(FlagFIN|FlagRST) != 0 && f.isHTTP && !toServer {

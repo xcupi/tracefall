@@ -121,16 +121,18 @@ type PEInfo struct {
 
 // Report is everything Inspect learned.
 type Report struct {
-	Type       string      `json:"type"`
-	Size       int64       `json:"size"`
-	MD5        string      `json:"md5"`
-	SHA1       string      `json:"sha1"`
-	SHA256     string      `json:"sha256"`
-	Entropy    float64     `json:"entropy"`
-	PE         *PEInfo     `json:"pe,omitempty"`
-	Strings    StringHits  `json:"strings"`
-	Indicators []Indicator `json:"indicators"`
-	Truncated  bool        `json:"truncated"` // the file is larger than what was inspected
+	Type          string               `json:"type"`
+	Size          int64                `json:"size"`
+	MD5           string               `json:"md5"`
+	SHA1          string               `json:"sha1"`
+	SHA256        string               `json:"sha256"`
+	Entropy       float64              `json:"entropy"`
+	PE            *PEInfo              `json:"pe,omitempty"`
+	Strings       StringHits           `json:"strings"`
+	Deobfuscation *DeobfuscationResult `json:"deobfuscation,omitempty"`
+	ScriptThreats []ScriptThreat       `json:"script_threats,omitempty"`
+	Indicators    []Indicator          `json:"indicators"`
+	Truncated     bool                 `json:"truncated"` // the file is larger than what was inspected
 }
 
 // StringHits are the readable strings that name something an analyst can act
@@ -168,6 +170,19 @@ func Inspect(r io.ReaderAt, size int64) (Report, error) {
 			rep.PE = info
 		} else {
 			rep.Indicators = append(rep.Indicators, Indicator{"malformed_pe", "starts with MZ but is not a well-formed PE: " + err.Error()})
+		}
+	} else if text, ok := isLikelyTextPayload(data); ok {
+		deob := DeobfuscatePowerShell(text)
+		if len(deob.Layers) > 0 || len(deob.XORKeys) > 0 || len(deob.ReconstructedURLs) > 0 {
+			rep.Deobfuscation = &deob
+			mergeUniqueStrings(&rep.Strings.URLs, deob.URLs, maxStrings)
+			mergeUniqueStrings(&rep.Strings.IPv4, deob.IPv4, maxStrings)
+		}
+		if threats := InspectScriptThreat(text); len(threats) > 0 {
+			rep.ScriptThreats = threats
+			for _, th := range threats {
+				mergeUniqueStrings(&rep.Strings.URLs, th.URLs, maxStrings)
+			}
 		}
 	}
 	rep.Indicators = append(rep.Indicators, indicators(&rep)...)
@@ -460,5 +475,35 @@ func indicators(r *Report) []Indicator {
 	if len(r.Strings.URLs)+len(r.Strings.IPv4) > 0 {
 		out = append(out, Indicator{"embedded_network_addresses", fmt.Sprintf("%d URL(s) and %d IPv4 address(es) in readable strings", len(r.Strings.URLs), len(r.Strings.IPv4))})
 	}
+	if r.Deobfuscation != nil {
+		if len(r.Deobfuscation.Layers) > 0 {
+			out = append(out, Indicator{"obfuscated_powershell", fmt.Sprintf("decoded %d obfuscation layer(s) (depth %d)", len(r.Deobfuscation.Layers), r.Deobfuscation.DepthReached)})
+		}
+		if len(r.Deobfuscation.XORKeys) > 0 {
+			out = append(out, Indicator{"xor_loader_key", "single-byte XOR key(s): " + strings.Join(r.Deobfuscation.XORKeys, ", ")})
+		}
+	}
+	for _, th := range r.ScriptThreats {
+		out = append(out, Indicator{"script_threat_" + th.Kind, th.Summary})
+	}
 	return out
+}
+
+func mergeUniqueStrings(dst *[]string, src []string, limit int) {
+	if len(src) == 0 || len(*dst) >= limit {
+		return
+	}
+	seen := make(map[string]bool, len(*dst))
+	for _, s := range *dst {
+		seen[s] = true
+	}
+	for _, s := range src {
+		if len(*dst) >= limit {
+			return
+		}
+		if !seen[s] {
+			seen[s] = true
+			*dst = append(*dst, s)
+		}
+	}
 }

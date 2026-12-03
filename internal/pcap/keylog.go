@@ -375,6 +375,7 @@ func (a *analyzer) flushDecryptedTLS(f *flow) {
 		URI:        parts[1],
 		Decrypted:  true,
 	}
+	var cookieHdr string
 	for _, raw := range strings.Split(string(cPlain[reqLineEnd+2:hdrEnd]), "\r\n") {
 		k, v, ok := strings.Cut(raw, ":")
 		if !ok {
@@ -388,8 +389,24 @@ func (a *analyzer) flushDecryptedTLS(f *flow) {
 			tx.UserAgent = v
 		case "referer":
 			tx.Referrer = v
+		case "cookie":
+			if cookieHdr == "" {
+				cookieHdr = clipBounded(v, maxCookieHeaderBytes)
+			} else if len(cookieHdr)+2 < maxCookieHeaderBytes {
+				cookieHdr = clipBounded(cookieHdr+"; "+v, maxCookieHeaderBytes)
+			}
 		}
 	}
+	var reqBody []byte
+	if hdrEnd+4 <= len(cPlain) {
+		reqBody = cPlain[hdrEnd+4:]
+		tx.RequestBodySize = uint64(len(reqBody))
+		if len(reqBody) > 0 {
+			sum := sha256.Sum256(reqBody)
+			tx.RequestBodySHA256 = hex.EncodeToString(sum[:])
+		}
+	}
+	applyHTTPRequestDeepInspection(&tx, cookieHdr, reqBody)
 
 	if len(sPlain) > 0 && bytes.HasPrefix(sPlain, []byte("HTTP/1.")) {
 		sLineEnd := bytes.Index(sPlain, []byte("\r\n"))
