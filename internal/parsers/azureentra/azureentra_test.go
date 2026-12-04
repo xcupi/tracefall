@@ -487,3 +487,47 @@ func TestStreamingCoverageInvariants(t *testing.T) {
 		t.Fatal("expected error on cancelled context, got nil")
 	}
 }
+
+func TestAzureADSignInJSONArrayWithoutTenantID(t *testing.T) {
+	p := New()
+	if !p.Detect("cloud/azure_ad_signin_log.json") {
+		t.Fatal("Detect(azure_ad_signin_log.json) = false, want true")
+	}
+	payload := `[
+  {
+    "id": "signin-0001",
+    "createdDateTime": "2026-06-15T12:00:00Z",
+    "userPrincipalName": "jdoe@example.org",
+    "appDisplayName": "Microsoft Office 365 Portal",
+    "ipAddress": "198.51.100.42",
+    "conditionalAccessStatus": "success",
+    "status": {"errorCode": 0, "failureReason": "Other."}
+  },
+  {
+    "id": "signin-0002",
+    "createdDateTime": "2026-06-15T12:05:00Z",
+    "userPrincipalName": "jdoe@example.org",
+    "appDisplayName": "Azure Portal",
+    "ipAddress": "203.0.113.88",
+    "conditionalAccessStatus": "failure",
+    "status": {"errorCode": 50074, "failureReason": "Strong Authentication is required."}
+  }
+]`
+	if !p.DetectContent([]byte(payload)) || !p.ConfirmContent([]byte(payload)) {
+		t.Fatal("expected DetectContent and ConfirmContent true for JSON array Graph sign-in export")
+	}
+	fp := writeTempFile(t, "azure_ad_signin_log.json", []byte(payload))
+	res, err := p.Parse(fp)
+	if err != nil {
+		t.Fatalf("Parse error: %v", err)
+	}
+	if len(res.Events) != 2 {
+		t.Fatalf("got %d events, want 2", len(res.Events))
+	}
+	if res.Events[0].User != "jdoe@example.org" || res.Events[0].NetworkSource != "198.51.100.42" || res.Events[0].Extra["result"] != "success" {
+		t.Fatalf("unexpected ev0: %+v", res.Events[0])
+	}
+	if res.Events[1].Extra["error_code"] != "50074" || res.Events[1].Extra["result"] != "failure" {
+		t.Fatalf("unexpected ev1: %+v", res.Events[1])
+	}
+}

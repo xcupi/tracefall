@@ -115,11 +115,23 @@ func (Parser) Detect(relPath string) bool {
 		return true
 	}
 
+	// Remote Utilities (rut_log_*.html, install.log) & Quick Assist WebView2 LevelDB (*.log)
+	if detectRUTOrQuickAssist(relPath) {
+		return true
+	}
+
 	return false
 }
 
-// ConfirmContent rejects binary files and checks for recognized RMM log syntax.
+// ConfirmContent rejects unrelated binary files and checks for recognized RMM log syntax
+// (including binary-framed Quick Assist WebView2 LevelDB logs).
 func (Parser) ConfirmContent(header []byte) bool {
+	if confirmQuickAssistLevelDB(header) {
+		return true
+	}
+	if confirmRUTContent(header) {
+		return true
+	}
 	if len(header) < 8 || bytes.IndexByte(header, 0x00) >= 0 {
 		return false
 	}
@@ -182,6 +194,15 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		evPath = absPath
 	}
 	kind := classifyLogKind(evPath)
+
+	switch kind {
+	case "remote_utilities_html":
+		return parseRUTHTMLFile(absPath, evPath)
+	case "remote_utilities_install":
+		return parseRUTInstallLogFile(absPath, evPath, ctx.TimeBasis)
+	case "quick_assist_leveldb":
+		return parseQuickAssistLevelDBFile(absPath, evPath)
+	}
 
 	var res parsers.ParseResult
 	sc := bufio.NewScanner(f)
@@ -254,6 +275,12 @@ func classifyLogKind(p string) string {
 		return "screenconnect"
 	case strings.Contains(norm, "ninjarmmagent"):
 		return "ninjaone"
+	case isRUTHTMLPath(norm, base):
+		return "remote_utilities_html"
+	case isRUTInstallLogPath(norm, base):
+		return "remote_utilities_install"
+	case isQuickAssistLevelDBPath(norm, base):
+		return "quick_assist_leveldb"
 	default:
 		return "auto"
 	}

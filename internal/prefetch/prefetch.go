@@ -337,12 +337,15 @@ func ParseBytes(data []byte, lim Limits) (Prefetch, error) {
 		UncompressedSize: len(data),
 	}
 
-	layout, ok := layoutFor(p.Version)
+	fi := data[headerSize:]
+	if len(fi) < 36 {
+		return Prefetch{}, fmt.Errorf("%w: file information section is %d bytes, need at least 36", ErrCorrupt, len(fi))
+	}
+	metricsOffset := binary.LittleEndian.Uint32(fi[0:4])
+	layout, ok := layoutFor(p.Version, metricsOffset)
 	if !ok {
 		return Prefetch{}, fmt.Errorf("%w: version %d", ErrUnsupportedVersion, p.Version)
 	}
-
-	fi := data[headerSize:]
 	if len(fi) < layout.minSize {
 		return Prefetch{}, fmt.Errorf("%w: file information section is %d bytes, need %d", ErrCorrupt, len(fi), layout.minSize)
 	}
@@ -353,6 +356,7 @@ func ParseBytes(data []byte, lim Limits) (Prefetch, error) {
 	filenameSize := u32(20)
 	volumesOffset := u32(24)
 	volumeCount := u32(28)
+	volumesSize := u32(32)
 	p.RunCount = u32(layout.runCountOffset)
 
 	// Last run times.
@@ -380,7 +384,7 @@ func ParseBytes(data []byte, lim Limits) (Prefetch, error) {
 	p.Filenames = names
 	p.ExecutablePath = findExecutablePath(p.ExecutableName, names)
 
-	vols, err := readVolumes(data, int(volumesOffset), int(volumeCount), p.Version, lim)
+	vols, err := readVolumes(data, int(volumesOffset), int(volumeCount), int(volumesSize), p.Version, lim)
 	if err != nil {
 		// A damaged volume section must not cost the execution evidence
 		// that has already been read -- run count and last-run times are
@@ -402,23 +406,29 @@ type fileInfoLayout struct {
 
 // layoutFor returns the file-information layout for a format version.
 //
-// Versions 26, 30 and 31 share the same field positions for everything
-// this package reads (eight last-run times at 44, run count at 124), so
-// they share one layout. Version 30 does have a second documented
-// variant whose run count sits at 116 instead; it is NOT distinguished
-// here, because the two cannot be told apart from the version field
-// alone and guessing would risk misreporting how many times a program
-// ran. A file in that variant yields a run count read from the wrong
-// offset -- a known limitation recorded in docs/evidence-triage.md
-// rather than papered over.
-func layoutFor(version uint32) (fileInfoLayout, bool) {
+// In Windows 10 1903+ (v30 variant 2, metricsOffset == 0x128 / 296) and
+// Windows 11 24H2 (v31 / 0x1F, metricsOffset == 0x128 / 296), the file
+// information section is 212 bytes and run_count sits at fi[116] (file offset
+// 0xC8). In Windows 8/8.1 (v26) and Windows 10 pre-1903 (v30 variant 1,
+// metricsOffset == 0x130 / 304), run_count sits at fi[124] (file offset 0xD0).
+func layoutFor(version uint32, metricsOffset uint32) (fileInfoLayout, bool) {
 	switch version {
 	case 17:
 		return fileInfoLayout{minSize: 68, runTimeOffset: 36, runTimeCount: 1, runCountOffset: 60}, true
 	case 23:
 		return fileInfoLayout{minSize: 156, runTimeOffset: 44, runTimeCount: 1, runCountOffset: 68}, true
-	case 26, 30, 31:
+	case 26:
 		return fileInfoLayout{minSize: 212, runTimeOffset: 44, runTimeCount: 8, runCountOffset: 124}, true
+	case 30:
+		if metricsOffset == 0x128 {
+			return fileInfoLayout{minSize: 212, runTimeOffset: 44, runTimeCount: 8, runCountOffset: 116}, true
+		}
+		return fileInfoLayout{minSize: 212, runTimeOffset: 44, runTimeCount: 8, runCountOffset: 124}, true
+	case 31:
+		if metricsOffset == 0x130 {
+			return fileInfoLayout{minSize: 212, runTimeOffset: 44, runTimeCount: 8, runCountOffset: 124}, true
+		}
+		return fileInfoLayout{minSize: 212, runTimeOffset: 44, runTimeCount: 8, runCountOffset: 116}, true
 	default:
 		return fileInfoLayout{}, false
 	}
@@ -441,15 +451,19 @@ func readFilenames(data []byte, offset, size int, lim Limits) ([]string, error) 
 			continue
 		}
 		if i > start {
-			out = append(out, decodeUTF16(section[start:i]))
-			if len(out) > lim.MaxFilenames {
-				return nil, fmt.Errorf("%w: more than %d referenced filenames", ErrLimitExceeded, lim.MaxFilenames)
+			if s := decodeUTF16(section[start:i]); s != "" {
+				out = append(out, s)
+				if len(out) > lim.MaxFilenames {
+					return nil, fmt.Errorf("%w: more than %d referenced filenames", ErrLimitExceeded, lim.MaxFilenames)
+				}
 			}
 		}
 		start = i + 2
 	}
-	if start < len(section) {
-		if s := decodeUTF16(section[start:]); s != "" {
+	// Ignore stray 1-3 byte alignment padding or truncated trailing UTF-16LE
+	// code units after the final NUL-terminated string.
+	if rem := len(section) - start; rem >= 4 {
+		if s := decodeUTF16(section[start : start+(rem&^1)]); len(s) >= 2 {
 			out = append(out, s)
 		}
 	}
@@ -457,7 +471,7 @@ func readFilenames(data []byte, offset, size int, lim Limits) ([]string, error) 
 }
 
 // readVolumes decodes the volume information entries.
-func readVolumes(data []byte, offset, count int, version uint32, lim Limits) ([]Volume, error) {
+func readVolumes(data []byte, offset, count, sectionSize int, version uint32, lim Limits) ([]Volume, error) {
 	if count <= 0 || offset <= 0 {
 		return nil, nil
 	}
@@ -473,6 +487,10 @@ func readVolumes(data []byte, offset, count int, version uint32, lim Limits) ([]
 	}
 	if offset > len(data) {
 		return nil, fmt.Errorf("%w: volume section outside the file", ErrCorrupt)
+	}
+	sectionEnd := len(data)
+	if sectionSize > 0 && offset+sectionSize <= len(data) {
+		sectionEnd = offset + sectionSize
 	}
 
 	out := make([]Volume, 0, count)
@@ -493,8 +511,17 @@ func readVolumes(data []byte, offset, count int, version uint32, lim Limits) ([]
 		if pathChars > 0 && pathChars <= lim.MaxStringChars {
 			s := offset + pathOffset
 			n := pathChars * 2
-			if s >= 0 && s+n <= len(data) {
-				v.DevicePath = decodeUTF16(data[s : s+n])
+			if s >= offset && s < len(data) {
+				end := s + n
+				if end > sectionEnd {
+					end = sectionEnd
+				}
+				if end > len(data) {
+					end = len(data)
+				}
+				if end > s {
+					v.DevicePath = decodeUTF16(data[s:end])
+				}
 			}
 		}
 		out = append(out, v)
@@ -532,7 +559,9 @@ func dedupeTimes(times []time.Time) []time.Time {
 	return out
 }
 
-// decodeUTF16 decodes little-endian UTF-16, stopping at the first NUL.
+// decodeUTF16 decodes little-endian UTF-16, stopping at the first NUL and
+// discarding unpaired surrogates, BOMs, and non-printable control code units
+// that can appear at truncated UTF-16LE string boundaries.
 func decodeUTF16(b []byte) string {
 	n := len(b) &^ 1
 	u := make([]uint16, 0, n/2)
@@ -541,9 +570,27 @@ func decodeUTF16(b []byte) string {
 		if c == 0 {
 			break
 		}
+		// Handle UTF-16 surrogate pairs strictly so unpaired surrogates do not
+		// become U+FFFD replacement characters.
+		if c >= 0xD800 && c <= 0xDBFF {
+			if i+3 < n {
+				lo := binary.LittleEndian.Uint16(b[i+2 : i+4])
+				if lo >= 0xDC00 && lo <= 0xDFFF {
+					u = append(u, c, lo)
+					i += 2
+				}
+			}
+			continue
+		}
+		if c >= 0xDC00 && c <= 0xDFFF {
+			continue
+		}
+		if c < 0x20 || c == 0x7F || c == 0xFEFF || c == 0xFFFD {
+			continue
+		}
 		u = append(u, c)
 	}
-	return string(utf16.Decode(u))
+	return strings.TrimSpace(string(utf16.Decode(u)))
 }
 
 // fileTime converts a Windows FILETIME to a Go time, rejecting values

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
@@ -286,5 +287,80 @@ func TestNestedContainers_CapAndGzipSizeBound(t *testing.T) {
 	_, err = svc.DiscoverEvidenceFromPath(c.ID, oversized)
 	if err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
 		t.Fatalf("expected gzip size cap error, got %v", err)
+	}
+}
+
+func TestUncompressedTar_DirectAndNestedDiscoveryWithSkippedSymlinks(t *testing.T) {
+	svc, c := newImageCase(t)
+
+	writeSyntheticTar := func(dst string, body string) {
+		t.Helper()
+		f, err := os.Create(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tw := tar.NewWriter(f)
+		entries := []struct {
+			hdr  tar.Header
+			data string
+		}{
+			{tar.Header{Name: "[root]/etc/alternatives/awk", Typeflag: tar.TypeSymlink, Linkname: "/usr/bin/gawk"}, ""},
+			{tar.Header{Name: "[root]/root/.bash_history", Typeflag: tar.TypeReg, Mode: 0o644}, body},
+		}
+		for _, e := range entries {
+			h := e.hdr
+			if h.Typeflag == tar.TypeReg {
+				h.Size = int64(len(e.data))
+			}
+			if err := tw.WriteHeader(&h); err != nil {
+				t.Fatal(err)
+			}
+			if len(e.data) > 0 {
+				if _, err := tw.Write([]byte(e.data)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Direct uncompressed .tar local-path discovery.
+	directTar := filepath.Join(t.TempDir(), "uac-collection.tar")
+	writeSyntheticTar(directTar, "id\nuname -a\n")
+	res, err := svc.DiscoverEvidenceFromPath(c.ID, directTar)
+	if err != nil {
+		t.Fatalf("DiscoverEvidenceFromPath(.tar): %v", err)
+	}
+	if res.SupportedCount < 1 || res.ExtractedFiles != 1 {
+		t.Fatalf("unexpected direct .tar discovery result: supported=%d extracted=%d", res.SupportedCount, res.ExtractedFiles)
+	}
+	if res.SkippedSymlinks != 1 {
+		t.Errorf("SkippedSymlinks = %d, want 1", res.SkippedSymlinks)
+	}
+
+	// 2. Nested uncompressed .tar inside an evidence directory.
+	parentDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(parentDir, "notes.txt"), []byte("case notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nestedTar := filepath.Join(parentDir, "triage-host.tar")
+	writeSyntheticTar(nestedTar, "whoami\nhostname\n")
+	parentRes, err := svc.DiscoverEvidenceFromPath(c.ID, parentDir)
+	if err != nil {
+		t.Fatalf("DiscoverEvidenceFromPath(dir with nested .tar): %v", err)
+	}
+	foundNested := false
+	for _, rc := range parentRes.RelatedCollections {
+		if rc.Path == "triage-host.tar" && rc.Status == "discovered" && rc.CollectionID != "" {
+			foundNested = true
+		}
+	}
+	if !foundNested {
+		t.Fatalf("expected nested .tar to be discovered as related collection, got %+v", parentRes.RelatedCollections)
 	}
 }

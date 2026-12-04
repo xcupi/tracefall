@@ -94,6 +94,12 @@ type taskXML struct {
 			RunLevel string `xml:"RunLevel"`
 		} `xml:"Principal"`
 	} `xml:"Principals"`
+	Triggers struct {
+		XML string `xml:",innerxml"`
+	} `xml:"Triggers"`
+	Settings struct {
+		Enabled string `xml:"Enabled"`
+	} `xml:"Settings"`
 	Actions struct {
 		XML  string `xml:",innerxml"`
 		Exec []struct {
@@ -175,6 +181,32 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		// distinct rather than folded into a generic field.
 		"run_level": runLevel,
 		"task_path": taskPathFrom(ctx.EvidencePath, taskName),
+	}
+
+	if strings.TrimSpace(t.Triggers.XML) != "" {
+		extra["task_triggers_xml"] = t.Triggers.XML
+	}
+	trig := parseTaskTriggers(t.Triggers.XML, strings.TrimSpace(t.Settings.Enabled))
+	if trig.TriggerType != "" {
+		extra["trigger_type"] = trig.TriggerType
+	}
+	if trig.StartBoundary != "" {
+		extra["start_boundary"] = trig.StartBoundary
+	}
+	if trig.DaysOfWeek != "" {
+		extra["days_of_week"] = trig.DaysOfWeek
+	}
+	if trig.WeeksInterval != "" {
+		extra["weeks_interval"] = trig.WeeksInterval
+	}
+	if trig.DaysInterval != "" {
+		extra["days_interval"] = trig.DaysInterval
+	}
+	if trig.RepetitionInterval != "" {
+		extra["repetition_interval"] = trig.RepetitionInterval
+	}
+	if trig.Enabled != "" {
+		extra["enabled"] = trig.Enabled
 	}
 
 	extra["timestamp_original"] = t.RegistrationInfo.Date
@@ -289,4 +321,144 @@ func isFileExtension(ext string) bool {
 		}
 	}
 	return true
+}
+
+type triggerSummary struct {
+	TriggerType        string
+	StartBoundary      string
+	DaysOfWeek         string
+	WeeksInterval      string
+	DaysInterval       string
+	RepetitionInterval string
+	Enabled            string
+}
+
+type parsedTrigger struct {
+	Type               string
+	StartBoundary      string
+	DaysOfWeek         []string
+	WeeksInterval      string
+	DaysInterval       string
+	RepetitionInterval string
+	Enabled            string
+}
+
+// parseTaskTriggers extracts schedule/trigger metadata from the raw inner XML
+// of a Windows Task Scheduler <Triggers> element, preserving trigger order and
+// handling CalendarTrigger, TimeTrigger, LogonTrigger, BootTrigger,
+// IdleTrigger, EventTrigger, RegistrationTrigger, and
+// SessionStateChangeTrigger.
+func parseTaskTriggers(innerXML, settingsEnabled string) triggerSummary {
+	trimmed := strings.TrimSpace(innerXML)
+	if trimmed == "" {
+		if settingsEnabled != "" {
+			return triggerSummary{Enabled: strings.ToLower(settingsEnabled)}
+		}
+		return triggerSummary{}
+	}
+
+	wrapped := "<Triggers>" + trimmed + "</Triggers>"
+	dec := xml.NewDecoder(strings.NewReader(wrapped))
+	var triggers []parsedTrigger
+	var stack []string
+	var cur *parsedTrigger
+	var textBuf strings.Builder
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			name := strings.TrimSpace(t.Name.Local)
+			stack = append(stack, name)
+			textBuf.Reset()
+			// Direct child of <Triggers> opens a new trigger definition.
+			if len(stack) == 2 {
+				triggers = append(triggers, parsedTrigger{Type: name})
+				cur = &triggers[len(triggers)-1]
+			} else if cur != nil && len(stack) >= 3 && strings.EqualFold(stack[len(stack)-2], "DaysOfWeek") {
+				if isWeekdayTag(name) {
+					cur.DaysOfWeek = append(cur.DaysOfWeek, name)
+				}
+			}
+		case xml.CharData:
+			textBuf.Write(t)
+		case xml.EndElement:
+			if len(stack) > 0 {
+				name := stack[len(stack)-1]
+				val := strings.TrimSpace(textBuf.String())
+				if cur != nil && val != "" {
+					parent := ""
+					if len(stack) >= 2 {
+						parent = stack[len(stack)-2]
+					}
+					switch {
+					case strings.EqualFold(name, "StartBoundary") && cur.StartBoundary == "":
+						cur.StartBoundary = val
+					case strings.EqualFold(name, "Enabled") && cur.Enabled == "":
+						cur.Enabled = strings.ToLower(val)
+					case strings.EqualFold(name, "WeeksInterval") && cur.WeeksInterval == "":
+						cur.WeeksInterval = val
+					case strings.EqualFold(name, "DaysInterval") && cur.DaysInterval == "":
+						cur.DaysInterval = val
+					case strings.EqualFold(name, "Interval") && strings.EqualFold(parent, "Repetition") && cur.RepetitionInterval == "":
+						cur.RepetitionInterval = val
+					}
+				}
+				if len(stack) == 2 {
+					cur = nil
+				}
+				stack = stack[:len(stack)-1]
+			}
+			textBuf.Reset()
+		}
+	}
+
+	var types, boundaries, days, weeksInts, daysInts, reps, enabledVals []string
+	appendUnique := func(dst []string, v string) []string {
+		if v == "" {
+			return dst
+		}
+		for _, existing := range dst {
+			if existing == v {
+				return dst
+			}
+		}
+		return append(dst, v)
+	}
+	for _, tr := range triggers {
+		types = appendUnique(types, tr.Type)
+		boundaries = appendUnique(boundaries, tr.StartBoundary)
+		for _, d := range tr.DaysOfWeek {
+			days = appendUnique(days, d)
+		}
+		weeksInts = appendUnique(weeksInts, tr.WeeksInterval)
+		daysInts = appendUnique(daysInts, tr.DaysInterval)
+		reps = appendUnique(reps, tr.RepetitionInterval)
+		enabledVals = appendUnique(enabledVals, tr.Enabled)
+	}
+
+	enabled := strings.Join(enabledVals, ", ")
+	if enabled == "" && settingsEnabled != "" {
+		enabled = strings.ToLower(settingsEnabled)
+	}
+	return triggerSummary{
+		TriggerType:        strings.Join(types, ", "),
+		StartBoundary:      strings.Join(boundaries, ", "),
+		DaysOfWeek:         strings.Join(days, ", "),
+		WeeksInterval:      strings.Join(weeksInts, ", "),
+		DaysInterval:       strings.Join(daysInts, ", "),
+		RepetitionInterval: strings.Join(reps, ", "),
+		Enabled:            enabled,
+	}
+}
+
+func isWeekdayTag(name string) bool {
+	switch strings.ToLower(name) {
+	case "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday":
+		return true
+	}
+	return false
 }

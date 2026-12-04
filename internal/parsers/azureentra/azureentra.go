@@ -49,6 +49,11 @@ var (
 	reEntraCategory   = regexp.MustCompile(`"category"\s*:\s*"(?:SignInLogs|NonInteractiveUserSignInLogs|ServicePrincipalSignInLogs|ManagedIdentitySignInLogs|AuditLogs)"`)
 	reUPN             = regexp.MustCompile(`"userPrincipalName"\s*:`)
 	reCondAccess      = regexp.MustCompile(`"conditionalAccessStatus"\s*:`)
+	reAppDisplayName  = regexp.MustCompile(`"appDisplayName"\s*:`)
+	reCreatedDateTime = regexp.MustCompile(`"createdDateTime"\s*:`)
+	reClientAppUsed   = regexp.MustCompile(`"clientAppUsed"\s*:`)
+	reDeviceDetail    = regexp.MustCompile(`"deviceDetail"\s*:`)
+	reRiskLevel       = regexp.MustCompile(`"riskLevel(?:Aggregated|DuringSignIn)"\s*:`)
 	reInitiatedBy     = regexp.MustCompile(`"initiatedBy"\s*:`)
 	reActivityDisplay = regexp.MustCompile(`"activityDisplayName"\s*:`)
 
@@ -125,7 +130,7 @@ func (Parser) Detect(relPath string) bool {
 	if !hasEntraExtension(base) {
 		return false
 	}
-	for _, marker := range []string{"signinlog", "signin_log", "auditlog", "audit_log", "entra", "azuread", "aad"} {
+	for _, marker := range []string{"signinlog", "signin_log", "sign_in", "auditlog", "audit_log", "entra", "azuread", "azure_ad", "aad"} {
 		if strings.Contains(base, marker) {
 			return true
 		}
@@ -182,16 +187,16 @@ func looksLikeEntra(header []byte) bool {
 	if strings.Contains(strings.ToLower(text), "/subscriptions/") {
 		return false
 	}
-	if !reTenantID.MatchString(text) {
-		return false
-	}
 	if reEntraCategory.MatchString(text) {
 		return true
 	}
-	if reUPN.MatchString(text) && reCondAccess.MatchString(text) {
+	if reUPN.MatchString(text) && (reCondAccess.MatchString(text) || reAppDisplayName.MatchString(text) || reCreatedDateTime.MatchString(text) || reClientAppUsed.MatchString(text) || reDeviceDetail.MatchString(text) || reRiskLevel.MatchString(text)) {
 		return true
 	}
 	if reInitiatedBy.MatchString(text) && reActivityDisplay.MatchString(text) {
+		return true
+	}
+	if reTenantID.MatchString(text) && reUPN.MatchString(text) {
 		return true
 	}
 	return false

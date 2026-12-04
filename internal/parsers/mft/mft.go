@@ -334,6 +334,36 @@ func (p Parser) eventsFor(r ntfs.Record, name ntfs.FileName, fullPath string, pa
 	if r.ReferrerURL != "" {
 		base["motw_referrer_url"] = r.ReferrerURL
 	}
+	if r.HasFileAttributes {
+		base["file_attributes_hex"] = fmt.Sprintf("0x%08x", r.FileAttributes)
+		if attrs := ntfs.FormatFileAttributes(r.FileAttributes); len(attrs) > 0 {
+			base["file_attributes"] = strings.Join(attrs, ", ")
+		}
+	}
+	if rp := r.ReparsePoint; rp != nil {
+		base["reparse_attr_offset"] = fmt.Sprintf("0x%x", rp.AttrAbsOffset)
+		if !rp.NonResident {
+			base["reparse_tag"] = fmt.Sprintf("0x%08x", rp.Tag)
+			if rp.TagName != "" {
+				base["reparse_tag_name"] = rp.TagName
+			}
+			if rp.TargetPath != "" {
+				base["reparse_target"] = rp.TargetPath
+			}
+			if d := rp.Dedup; d != nil {
+				base["dedup_major_version"] = strconv.Itoa(int(d.MajorVersion))
+				base["dedup_minor_version"] = strconv.Itoa(int(d.MinorVersion))
+				if d.ChunkStoreGUID != "" {
+					base["dedup_chunk_store_guid"] = d.ChunkStoreGUID
+				}
+				base["dedup_stream_map_container_id"] = fmt.Sprintf("0x%08x", d.StreamMapContainerID)
+				base["dedup_stream_map_offset"] = fmt.Sprintf("0x%x", d.StreamMapOffset)
+				if d.StreamMapLength > 0 {
+					base["dedup_stream_map_length"] = strconv.FormatUint(uint64(d.StreamMapLength), 10)
+				}
+			}
+		}
+	}
 	if len(r.Warnings) > 0 {
 		base["parse_warnings"] = strings.Join(r.Warnings, "; ")
 	}
@@ -416,24 +446,40 @@ type mftRawSize struct {
 	Resident  bool   `json:"resident,omitempty"`
 }
 
+type mftRawReparsePoint struct {
+	AttrAbsOffset        string `json:"attr_abs_offset"`
+	Tag                  string `json:"tag,omitempty"`
+	TagName              string `json:"tag_name,omitempty"`
+	TargetPath           string `json:"target_path,omitempty"`
+	DedupMajorVersion    uint8  `json:"dedup_major_version,omitempty"`
+	DedupMinorVersion    uint8  `json:"dedup_minor_version,omitempty"`
+	DedupChunkStoreGUID  string `json:"dedup_chunk_store_guid,omitempty"`
+	DedupStreamContainer string `json:"dedup_stream_map_container_id,omitempty"`
+	DedupStreamOffset    string `json:"dedup_stream_map_offset,omitempty"`
+	DedupStreamLength    uint32 `json:"dedup_stream_map_length,omitempty"`
+}
+
 type mftRawRecord struct {
-	MFTRecordNumber     uint64           `json:"mft_record_number"`
-	MFTSequenceNumber   uint16           `json:"mft_sequence_number"`
-	EventTimestampField string           `json:"event_timestamp_field"`
-	Path                string           `json:"path"`
-	PathComplete        bool             `json:"path_complete"`
-	InUse               bool             `json:"in_use"`
-	IsDirectory         bool             `json:"is_directory"`
-	HardLinkCount       uint16           `json:"hard_link_count"`
-	BestName            string           `json:"best_name"`
-	StandardInformation mftRawTimes      `json:"standard_information"`
-	FileNames           []mftRawFileName `json:"file_names"`
-	Size                mftRawSize       `json:"size"`
-	ADSStreams          []string         `json:"ads_streams,omitempty"`
-	MotWZoneID          string           `json:"motw_zone_id,omitempty"`
-	MotWHostURL         string           `json:"motw_host_url,omitempty"`
-	MotWReferrerURL     string           `json:"motw_referrer_url,omitempty"`
-	Warnings            []string         `json:"warnings,omitempty"`
+	MFTRecordNumber     uint64              `json:"mft_record_number"`
+	MFTSequenceNumber   uint16              `json:"mft_sequence_number"`
+	EventTimestampField string              `json:"event_timestamp_field"`
+	Path                string              `json:"path"`
+	PathComplete        bool                `json:"path_complete"`
+	InUse               bool                `json:"in_use"`
+	IsDirectory         bool                `json:"is_directory"`
+	HardLinkCount       uint16              `json:"hard_link_count"`
+	BestName            string              `json:"best_name"`
+	StandardInformation mftRawTimes         `json:"standard_information"`
+	FileAttributesHex   string              `json:"file_attributes_hex,omitempty"`
+	FileAttributes      []string            `json:"file_attributes,omitempty"`
+	ReparsePoint        *mftRawReparsePoint `json:"reparse_point,omitempty"`
+	FileNames           []mftRawFileName    `json:"file_names"`
+	Size                mftRawSize          `json:"size"`
+	ADSStreams          []string            `json:"ads_streams,omitempty"`
+	MotWZoneID          string              `json:"motw_zone_id,omitempty"`
+	MotWHostURL         string              `json:"motw_host_url,omitempty"`
+	MotWReferrerURL     string              `json:"motw_referrer_url,omitempty"`
+	Warnings            []string            `json:"warnings,omitempty"`
 }
 
 // buildRecordRaw constructs the reusable structured raw-evidence record once
@@ -460,6 +506,31 @@ func buildRecordRaw(r ntfs.Record, name ntfs.FileName, fullPath string, pathComp
 			Resident:  r.DataResident,
 		}
 	}
+	var rawRP *mftRawReparsePoint
+	if rp := r.ReparsePoint; rp != nil {
+		rawRP = &mftRawReparsePoint{
+			AttrAbsOffset: fmt.Sprintf("0x%x", rp.AttrAbsOffset),
+		}
+		if !rp.NonResident {
+			rawRP.Tag = fmt.Sprintf("0x%08x", rp.Tag)
+			rawRP.TagName = rp.TagName
+			rawRP.TargetPath = rp.TargetPath
+			if d := rp.Dedup; d != nil {
+				rawRP.DedupMajorVersion = d.MajorVersion
+				rawRP.DedupMinorVersion = d.MinorVersion
+				rawRP.DedupChunkStoreGUID = d.ChunkStoreGUID
+				rawRP.DedupStreamContainer = fmt.Sprintf("0x%08x", d.StreamMapContainerID)
+				rawRP.DedupStreamOffset = fmt.Sprintf("0x%x", d.StreamMapOffset)
+				rawRP.DedupStreamLength = d.StreamMapLength
+			}
+		}
+	}
+	var fileAttrsHex string
+	var fileAttrs []string
+	if r.HasFileAttributes {
+		fileAttrsHex = fmt.Sprintf("0x%08x", r.FileAttributes)
+		fileAttrs = ntfs.FormatFileAttributes(r.FileAttributes)
+	}
 	return mftRawRecord{
 		MFTRecordNumber:   r.RecordNumber,
 		MFTSequenceNumber: r.SequenceNumber,
@@ -475,13 +546,16 @@ func buildRecordRaw(r ntfs.Record, name ntfs.FileName, fullPath string, pathComp
 			Changed:  fmtTime(r.SI.Changed),
 			Accessed: fmtTime(r.SI.Accessed),
 		},
-		FileNames:       fns,
-		Size:            sz,
-		ADSStreams:      r.ADSNames,
-		MotWZoneID:      r.ZoneID,
-		MotWHostURL:     r.HostURL,
-		MotWReferrerURL: r.ReferrerURL,
-		Warnings:        r.Warnings,
+		FileAttributesHex: fileAttrsHex,
+		FileAttributes:    fileAttrs,
+		ReparsePoint:      rawRP,
+		FileNames:         fns,
+		Size:              sz,
+		ADSStreams:        r.ADSNames,
+		MotWZoneID:        r.ZoneID,
+		MotWHostURL:       r.HostURL,
+		MotWReferrerURL:   r.ReferrerURL,
+		Warnings:          r.Warnings,
 	}
 }
 

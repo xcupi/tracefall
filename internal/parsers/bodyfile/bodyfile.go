@@ -165,6 +165,8 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pctx parsers.Pa
 	skippedStatic := 0
 	capped := 0
 	bursts := newBurstTracker()
+	ransomware := newRansomwareTracker()
+	sysAnomalies := newSystemAnomalyTracker()
 
 	for {
 		if ctx.Err() != nil {
@@ -191,6 +193,8 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pctx parsers.Pa
 		}
 		cov.RecordsRead++
 		bursts.observe(line)
+		ransomware.observe(line)
+		sysAnomalies.observe(line, lineNo)
 
 		if emitted >= maxEv {
 			capped++
@@ -235,17 +239,35 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pctx parsers.Pa
 		}
 	}
 
-	burstEvents, burstRaws := bursts.buildSummaryEvents()
-	for idx := range burstEvents {
-		batch.Events = append(batch.Events, burstEvents[idx])
-		batch.Raw = append(batch.Raw, burstRaws[idx])
-		cov.RecordsRead++
-		cov.Mapped++
-		if len(batch.Events) >= streamBatchSize {
-			if err := flush(); err != nil {
-				return cov, err
+	emitSummaries := func(evs []model.Event, raws []model.RawEvidence) error {
+		for idx := range evs {
+			batch.Events = append(batch.Events, evs[idx])
+			batch.Raw = append(batch.Raw, raws[idx])
+			cov.RecordsRead++
+			cov.Mapped++
+			if evs[idx].Timestamp.IsZero() {
+				cov.Undated++
+			}
+			if len(batch.Events) >= streamBatchSize {
+				if err := flush(); err != nil {
+					return err
+				}
 			}
 		}
+		return nil
+	}
+
+	burstEvents, burstRaws := bursts.buildSummaryEvents()
+	if err := emitSummaries(burstEvents, burstRaws); err != nil {
+		return cov, err
+	}
+	ransomEvents, ransomRaws := ransomware.buildSummaryEvents()
+	if err := emitSummaries(ransomEvents, ransomRaws); err != nil {
+		return cov, err
+	}
+	sysAnomEvents, sysAnomRaws := sysAnomalies.buildSummaryEvents()
+	if err := emitSummaries(sysAnomEvents, sysAnomRaws); err != nil {
+		return cov, err
 	}
 
 	if err := flush(); err != nil {
@@ -509,14 +531,19 @@ var (
 		".pwd.lock":    true,
 		".updated":     true,
 		".gitkeep":     true,
-		".x11-unix":    true,
-		".ice-unix":    true,
-		".font-unix":   true,
-		".test-unix":   true,
-		".xim-unix":    true,
 		".trash":       true,
 		".placeholder": true,
 		".keep":        true,
+	}
+
+	// Standard X11/ICE UNIX socket directories are only benign directly under /tmp/.
+	// Under /dev/shm/ or other paths they are a classic masquerade hiding spot.
+	benignTmpUnixSocketDotComponents = map[string]bool{
+		".x11-unix":  true,
+		".ice-unix":  true,
+		".font-unix": true,
+		".test-unix": true,
+		".xim-unix":  true,
 	}
 
 	suspiciousSUIDPrefixes = []string{
@@ -612,11 +639,15 @@ func hasSuspiciousDotComponent(lp string) bool {
 	if !hasAnyPrefix(lp, dotHiddenSystemPrefixes) {
 		return false
 	}
+	inTmp := strings.HasPrefix(lp, "/tmp/")
 	for _, comp := range strings.Split(lp, "/") {
 		if len(comp) < 2 || comp[0] != '.' || comp == ".." {
 			continue
 		}
 		if benignDotComponents[comp] || strings.HasPrefix(comp, ".trash-") {
+			continue
+		}
+		if inTmp && benignTmpUnixSocketDotComponents[comp] {
 			continue
 		}
 		return true

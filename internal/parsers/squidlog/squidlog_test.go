@@ -10,8 +10,9 @@ import (
 
 func TestDetectAndConfirm(t *testing.T) {
 	p := New()
-	if !p.Detect("var/log/squid/access.log") || !p.Detect("squid_access.log") {
-		t.Fatal("expected Detect true for Squid access.log")
+	if !p.Detect("var/log/squid/access.log") || !p.Detect("squid_access.log") ||
+		!p.Detect("proxy_access_log.txt") || !p.Detect("network/proxy/access.txt") {
+		t.Fatal("expected Detect true for Squid and proxy access logs")
 	}
 	if p.Detect("var/log/nginx/access.log") {
 		t.Fatal("expected Detect false for nginx access.log")
@@ -19,6 +20,10 @@ func TestDetectAndConfirm(t *testing.T) {
 	apacheLine := `10.0.0.5 - - [15/Apr/2026:10:00:00 +0000] "GET /index.html HTTP/1.1" 200 1024 "-" "curl/8.0"`
 	if p.DetectContent([]byte(apacheLine)) {
 		t.Fatal("Squid must not match Apache combined log")
+	}
+	commentedSquid := "# Squid access log export\n1776247200.123 245 10.0.0.5 TCP_TUNNEL/200 18432 CONNECT 198.51.100.44:443 alice HIER_DIRECT/198.51.100.44 -\n"
+	if !p.ConfirmContent([]byte(commentedSquid)) {
+		t.Fatal("expected ConfirmContent true for commented Squid proxy_access_log.txt")
 	}
 }
 

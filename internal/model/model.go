@@ -999,6 +999,27 @@ const (
 	// ArtifactDiskImageTriage covers direct virtual/raw disk image container
 	// triage (.vhdx, .vhd, .vmdk, .e01, .raw, .dd, .img).
 	ArtifactDiskImageTriage = "disk_image_triage"
+
+	// ArtifactWindowsDedup covers Windows Server Data Deduplication settings,
+	// statistics, and ChunkStore stream/data container metadata.
+	ArtifactWindowsDedup = "windows_dedup"
+
+	// ArtifactCRIUCheckpoint covers CRIU Linux/Kubernetes container checkpoint
+	// archives and images (files.img, ghost files, TCP streams, memory pages).
+	ArtifactCRIUCheckpoint = "criu_checkpoint"
+
+	// ArtifactCloudJSONTelemetry covers JSON-array and NDJSON enterprise/cloud
+	// telemetry exports (Okta System Log, JSON Windows Security/Sysmon,
+	// Defender Alerts, SharePoint Audit, DNS Resolver, and NetFlow JSON).
+	ArtifactCloudJSONTelemetry = "cloud_json_telemetry"
+
+	// ArtifactWindowsDefenderMPLog covers Windows Defender support log triage
+	// (SDN hash queries, potential DLL sideloading, and trust-check infections).
+	ArtifactWindowsDefenderMPLog = "windows_defender_mplog"
+
+	// ArtifactAndroidAPK covers static Android APK archive triage
+	// (binary AndroidManifest.xml permissions/components and DEX URL/C2 scan).
+	ArtifactAndroidAPK = "android_apk"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,

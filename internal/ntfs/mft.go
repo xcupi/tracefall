@@ -67,7 +67,47 @@ const (
 	attrData                = 0x80
 	attrIndexRoot           = 0x90
 	attrIndexAllocation     = 0xA0
+	attrReparsePoint        = 0xC0
 	attrEnd                 = 0xFFFFFFFF
+)
+
+// Standard Windows FILE_ATTRIBUTE_* bitmask values recorded in
+// $STANDARD_INFORMATION offset 0x20.
+const (
+	FileAttrReadOnly           uint32 = 0x00000001
+	FileAttrHidden             uint32 = 0x00000002
+	FileAttrSystem             uint32 = 0x00000004
+	FileAttrDirectory          uint32 = 0x00000010
+	FileAttrArchive            uint32 = 0x00000020
+	FileAttrDevice             uint32 = 0x00000040
+	FileAttrNormal             uint32 = 0x00000080
+	FileAttrTemporary          uint32 = 0x00000100
+	FileAttrSparseFile         uint32 = 0x00000200
+	FileAttrReparsePoint       uint32 = 0x00000400
+	FileAttrCompressed         uint32 = 0x00000800
+	FileAttrOffline            uint32 = 0x00001000
+	FileAttrNotContentIndexed  uint32 = 0x00002000
+	FileAttrEncrypted          uint32 = 0x00004000
+	FileAttrIntegrityStream    uint32 = 0x00008000
+	FileAttrVirtual            uint32 = 0x00010000
+	FileAttrNoScrubData        uint32 = 0x00020000
+	FileAttrRecallOnOpen       uint32 = 0x00040000
+	FileAttrPinned             uint32 = 0x00080000
+	FileAttrUnpinned           uint32 = 0x00100000
+	FileAttrRecallOnDataAccess uint32 = 0x00400000
+)
+
+// Common Microsoft NTFS $REPARSE_POINT (0xC0) reparse tag constants.
+const (
+	ReparseTagMountPoint  uint32 = 0xA0000003
+	ReparseTagSymlink     uint32 = 0xA000000C
+	ReparseTagDedup       uint32 = 0x80000013
+	ReparseTagNFS         uint32 = 0x80000014
+	ReparseTagWOF         uint32 = 0x80000017
+	ReparseTagWCI         uint32 = 0x80000018
+	ReparseTagAppExecLink uint32 = 0x8000001B
+	ReparseTagLXSymlink   uint32 = 0xA000001D
+	ReparseTagAFUnix      uint32 = 0x80000023
 )
 
 // Record header flags.
@@ -176,6 +216,14 @@ type Record struct {
 	SI    Timestamps
 	HasSI bool
 
+	// FileAttributes holds the 32-bit FILE_ATTRIBUTE_* bitmask from
+	// $STANDARD_INFORMATION offset 0x20 when present.
+	FileAttributes    uint32
+	HasFileAttributes bool
+
+	// ReparsePoint holds decoded $REPARSE_POINT (0xC0) metadata when present.
+	ReparsePoint *ReparsePoint
+
 	// Names holds every $FILE_NAME attribute, in the order found.
 	Names []FileName
 
@@ -212,6 +260,33 @@ type Record struct {
 	// record. A record with warnings is still returned -- partial
 	// evidence, labelled as such, beats silently dropping it.
 	Warnings []string
+}
+
+// DedupReparseInfo holds decoded header metadata for a Windows Server Data
+// Deduplication reparse point (IO_REPARSE_TAG_DEDUP = 0x80000013).
+type DedupReparseInfo struct {
+	MajorVersion          uint8
+	MinorVersion          uint8
+	Flags                 uint16
+	DataSize              uint32
+	ChunkStoreGUID        string
+	StreamMapContainerID  uint32
+	StreamMapContainerGen uint32
+	StreamMapOffset       uint32
+	StreamMapLength       uint32
+}
+
+// ReparsePoint holds metadata parsed from an NTFS $REPARSE_POINT (0xC0)
+// attribute.
+type ReparsePoint struct {
+	AttrRelOffset uint32 // byte offset of the $REPARSE_POINT attribute within the FILE record
+	AttrAbsOffset uint64 // absolute byte offset of the $REPARSE_POINT attribute within $MFT
+	Tag           uint32
+	TagName       string
+	DataLength    uint16
+	NonResident   bool
+	TargetPath    string // decoded SubstituteName/PrintName for symlink or mount point
+	Dedup         *DedupReparseInfo
 }
 
 // BestName returns the most human-meaningful filename attribute: a Win32
@@ -467,6 +542,10 @@ func ParseRecord(buf []byte, recordNumber uint64, lim Limits) (rec Record, ok bo
 				Accessed: fileTime(u64(content, 0x18)),
 			}
 			rec.HasSI = true
+			if len(content) >= 0x24 {
+				rec.FileAttributes = u32(content, 0x20)
+				rec.HasFileAttributes = true
+			}
 
 		case attrFileName:
 			if nonResident {
@@ -567,6 +646,36 @@ func ParseRecord(buf []byte, recordNumber uint64, lim Limits) (rec Record, ok bo
 				rec.SizeKnown = true
 				rec.DataResident = true
 			}
+
+		case attrReparsePoint:
+			rp := &ReparsePoint{
+				AttrRelOffset: uint32(off),
+				AttrAbsOffset: recordNumber*uint64(len(buf)) + uint64(off),
+				NonResident:   nonResident,
+			}
+			if !nonResident {
+				content, cok := residentContent(buf, off, attrLen)
+				if !cok {
+					rec.Warnings = append(rec.Warnings, "resident $REPARSE_POINT content is outside the record")
+					break
+				}
+				if len(content) >= 8 {
+					rp.Tag = u32(content, 0x00)
+					rp.TagName = ReparseTagName(rp.Tag)
+					rp.DataLength = u16(content, 0x04)
+					data := content[0x08:]
+					if int(rp.DataLength) <= len(data) {
+						data = data[:rp.DataLength]
+					}
+					switch rp.Tag {
+					case ReparseTagDedup:
+						rp.Dedup = parseDedupReparseData(data)
+					case ReparseTagSymlink, ReparseTagMountPoint:
+						rp.TargetPath = parseSymlinkOrMountTarget(rp.Tag, data)
+					}
+				}
+			}
+			rec.ReparsePoint = rp
 		}
 
 		off += attrLen
@@ -980,4 +1089,165 @@ func NamespaceLabel(ns uint8) string {
 		return "Win32 and DOS"
 	}
 	return fmt.Sprintf("unknown (%d)", ns)
+}
+
+// FormatFileAttributes decodes a Windows FILE_ATTRIBUTE_* bitmask into its
+// canonical flag names in ascending bit order.
+func FormatFileAttributes(flags uint32) []string {
+	type bitName struct {
+		bit  uint32
+		name string
+	}
+	defs := []bitName{
+		{FileAttrReadOnly, "FILE_ATTRIBUTE_READONLY"},
+		{FileAttrHidden, "FILE_ATTRIBUTE_HIDDEN"},
+		{FileAttrSystem, "FILE_ATTRIBUTE_SYSTEM"},
+		{FileAttrDirectory, "FILE_ATTRIBUTE_DIRECTORY"},
+		{FileAttrArchive, "FILE_ATTRIBUTE_ARCHIVE"},
+		{FileAttrDevice, "FILE_ATTRIBUTE_DEVICE"},
+		{FileAttrNormal, "FILE_ATTRIBUTE_NORMAL"},
+		{FileAttrTemporary, "FILE_ATTRIBUTE_TEMPORARY"},
+		{FileAttrSparseFile, "FILE_ATTRIBUTE_SPARSE_FILE"},
+		{FileAttrReparsePoint, "FILE_ATTRIBUTE_REPARSE_POINT"},
+		{FileAttrCompressed, "FILE_ATTRIBUTE_COMPRESSED"},
+		{FileAttrOffline, "FILE_ATTRIBUTE_OFFLINE"},
+		{FileAttrNotContentIndexed, "FILE_ATTRIBUTE_NOT_CONTENT_INDEXED"},
+		{FileAttrEncrypted, "FILE_ATTRIBUTE_ENCRYPTED"},
+		{FileAttrIntegrityStream, "FILE_ATTRIBUTE_INTEGRITY_STREAM"},
+		{FileAttrVirtual, "FILE_ATTRIBUTE_VIRTUAL"},
+		{FileAttrNoScrubData, "FILE_ATTRIBUTE_NO_SCRUB_DATA"},
+		{FileAttrRecallOnOpen, "FILE_ATTRIBUTE_RECALL_ON_OPEN"},
+		{FileAttrPinned, "FILE_ATTRIBUTE_PINNED"},
+		{FileAttrUnpinned, "FILE_ATTRIBUTE_UNPINNED"},
+		{FileAttrRecallOnDataAccess, "FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS"},
+	}
+	var out []string
+	for _, d := range defs {
+		if flags&d.bit != 0 {
+			out = append(out, d.name)
+		}
+	}
+	return out
+}
+
+// ReparseTagName returns the canonical Windows IO_REPARSE_TAG_* name for well-
+// known reparse tags, or an empty string if unrecognized.
+func ReparseTagName(tag uint32) string {
+	switch tag {
+	case ReparseTagDedup:
+		return "IO_REPARSE_TAG_DEDUP"
+	case ReparseTagSymlink:
+		return "IO_REPARSE_TAG_SYMLINK"
+	case ReparseTagMountPoint:
+		return "IO_REPARSE_TAG_MOUNT_POINT"
+	case ReparseTagWOF:
+		return "IO_REPARSE_TAG_WOF"
+	case ReparseTagWCI:
+		return "IO_REPARSE_TAG_WCI"
+	case ReparseTagAppExecLink:
+		return "IO_REPARSE_TAG_APPEXECLINK"
+	case ReparseTagNFS:
+		return "IO_REPARSE_TAG_NFS"
+	case ReparseTagLXSymlink:
+		return "IO_REPARSE_TAG_LX_SYMLINK"
+	case ReparseTagAFUnix:
+		return "IO_REPARSE_TAG_AF_UNIX"
+	}
+	// Cloud Files filter reparse tags occupy 0x9000001A..0x9000F01A.
+	if tag&0xFFFF0FFF == 0x9000001A {
+		return "IO_REPARSE_TAG_CLOUD"
+	}
+	return ""
+}
+
+// parseDedupReparseData decodes the IO_REPARSE_TAG_DEDUP (0x80000013) payload
+// safely with bounds checks. Supports both full v2 Windows Server dedup
+// reparse buffers (>= 0x48 bytes) and compact v1/short dedup headers (>= 0x20
+// bytes).
+func parseDedupReparseData(data []byte) *DedupReparseInfo {
+	if len(data) < 8 {
+		return nil
+	}
+	info := &DedupReparseInfo{
+		MinorVersion: data[0],
+		MajorVersion: data[1],
+		Flags:        u16(data, 2),
+		DataSize:     u32(data, 4),
+	}
+	if len(data) >= 0x48 {
+		// Full Windows Server Dedup v2 payload: ChunkStore GUID typically sits
+		// at 0x28..0x37 (or 0x18..0x27 / 0x08..0x17 across variants), followed
+		// by Stream Map container ID, generation, offset, and length at 0x38..0x47.
+		for _, off := range []int{0x28, 0x18, 0x08} {
+			if g, ok := formatNonZeroWindowsGUID(data[off : off+16]); ok {
+				info.ChunkStoreGUID = g
+				break
+			}
+		}
+		info.StreamMapContainerID = u32(data, 0x38)
+		info.StreamMapContainerGen = u32(data, 0x3C)
+		info.StreamMapOffset = u32(data, 0x40)
+		info.StreamMapLength = u32(data, 0x44)
+		return info
+	}
+	if len(data) >= 0x20 {
+		if g, ok := formatNonZeroWindowsGUID(data[0x08:0x18]); ok {
+			info.ChunkStoreGUID = g
+		}
+		info.StreamMapContainerID = u32(data, 0x18)
+		info.StreamMapOffset = u32(data, 0x1C)
+		if len(data) >= 0x24 {
+			info.StreamMapLength = u32(data, 0x20)
+		}
+	}
+	return info
+}
+
+func formatNonZeroWindowsGUID(b []byte) (string, bool) {
+	if len(b) < 16 {
+		return "", false
+	}
+	nonZero := false
+	for _, v := range b[:16] {
+		if v != 0 {
+			nonZero = true
+			break
+		}
+	}
+	if !nonZero {
+		return "", false
+	}
+	d1 := binary.LittleEndian.Uint32(b[0:4])
+	d2 := binary.LittleEndian.Uint16(b[4:6])
+	d3 := binary.LittleEndian.Uint16(b[6:8])
+	return fmt.Sprintf("%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		d1, d2, d3, b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]), true
+}
+
+// parseSymlinkOrMountTarget decodes PrintName or SubstituteName from a
+// Microsoft SYMLINK (0xA000000C) or MOUNT_POINT (0xA0000003) reparse payload.
+func parseSymlinkOrMountTarget(tag uint32, data []byte) string {
+	pathBufOff := 8 // MountPoint: 4 uint16 fields before PathBuffer
+	if tag == ReparseTagSymlink {
+		pathBufOff = 12 // Symlink: 4 uint16 fields + 4-byte Flags before PathBuffer
+	}
+	if len(data) < pathBufOff {
+		return ""
+	}
+	subOff := int(u16(data, 0))
+	subLen := int(u16(data, 2))
+	printOff := int(u16(data, 4))
+	printLen := int(u16(data, 6))
+	pathBuf := data[pathBufOff:]
+
+	readUTF16Slice := func(off, byteLen int) string {
+		if off < 0 || byteLen <= 0 || byteLen%2 != 0 || off+byteLen > len(pathBuf) {
+			return ""
+		}
+		return decodeUTF16(pathBuf[off:off+byteLen], byteLen/2, 1024)
+	}
+	if p := readUTF16Slice(printOff, printLen); p != "" {
+		return p
+	}
+	return readUTF16Slice(subOff, subLen)
 }

@@ -46,6 +46,7 @@ const (
 	nestedContainerDisk
 	nestedContainerGzipDisk
 	nestedContainerTarGz
+	nestedContainerTar
 )
 
 func isGzipDiskImageName(path string) bool {
@@ -86,6 +87,13 @@ func classifyNestedForensicContainer(path, name string) (nestedContainerKind, bo
 	if archive.IsTarGzName(lower) {
 		if archive.SniffTarGzFile(path, name) {
 			return nestedContainerTarGz, true
+		}
+		return nestedContainerNone, false
+	}
+
+	if archive.IsTarName(lower) {
+		if archive.SniffTarFile(path, name) {
+			return nestedContainerTar, true
 		}
 		return nestedContainerNone, false
 	}
@@ -230,7 +238,7 @@ func (s *Service) discoverNestedForensicContainers(caseID, root string) []Relate
 			res, err = s.discoverDiskImageFromPath(caseID, cand.path)
 		case nestedContainerGzipDisk:
 			res, err = s.discoverGzipDiskImageFromPath(caseID, cand.path)
-		case nestedContainerTarGz:
+		case nestedContainerTarGz, nestedContainerTar:
 			res, err = s.discoverNestedTarGzFromPath(caseID, cand.path)
 		}
 

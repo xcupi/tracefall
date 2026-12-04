@@ -206,6 +206,11 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	sourceName := filepath.Base(absPath)
 	profile := profileFromPath(ctx.EvidencePath)
 	user := normalize.UserFromEvidencePath(ctx.EvidencePath)
+	pathForPlatform := ctx.EvidencePath
+	if pathForPlatform == "" {
+		pathForPlatform = absPath
+	}
+	procName := browserProcessForPath(flavor, pathForPlatform)
 
 	var out parsers.ParseResult
 	for i, v := range visits {
@@ -234,7 +239,7 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 			Timestamp:   v.VisitTime.UTC(),
 			User:        user,
 			EventType:   model.EventBrowserVisit,
-			ProcessName: browserProcess(flavor),
+			ProcessName: procName,
 			FilePath:    sourceName,
 			// NetworkDest carries the visited host, so browser activity
 			// groups under the network category and participates in
@@ -270,7 +275,7 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	// no downloads is a valid artifact with zero records of that kind.
 	downloads, derr := readDownloads(db, flavor)
 	if derr == nil {
-		dEvents, dRaw := downloadEvents(downloads, flavor, sourceName, profile, user)
+		dEvents, dRaw := downloadEvents(downloads, flavor, sourceName, profile, user, procName)
 		out.Events = append(out.Events, dEvents...)
 		out.Raw = append(out.Raw, dRaw...)
 	}
@@ -445,6 +450,29 @@ func browserProcess(f Flavor) string {
 		return "chrome.exe"
 	}
 	return "firefox.exe"
+}
+
+// browserProcessForPath attributes Android browser history paths (containing
+// com.android.chrome, org.mozilla.firefox, /data/data/, or /data/user/) to
+// their Android package process name rather than Windows desktop binaries.
+func browserProcessForPath(f Flavor, evPath string) string {
+	if isAndroidBrowserPath(evPath) {
+		if f == FlavorChromium {
+			return "com.android.chrome"
+		}
+		return "org.mozilla.firefox"
+	}
+	return browserProcess(f)
+}
+
+func isAndroidBrowserPath(evPath string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(evPath, `\`, "/"))
+	return strings.Contains(lower, "com.android.chrome") ||
+		strings.Contains(lower, "org.mozilla.firefox") ||
+		strings.Contains(lower, "/data/data/") ||
+		strings.HasPrefix(lower, "data/data/") ||
+		strings.Contains(lower, "/data/user/") ||
+		strings.HasPrefix(lower, "data/user/")
 }
 
 // hostFromURL extracts the host without parsing the whole URL, so a

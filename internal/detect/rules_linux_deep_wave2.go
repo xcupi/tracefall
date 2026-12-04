@@ -278,15 +278,41 @@ func isStandardUdevHelperPrefix(cmd string) bool {
 	return strings.HasPrefix(firstTok, "/lib/udev/") || strings.HasPrefix(firstTok, "/usr/lib/udev/")
 }
 
+var (
+	wave2VendorUdevMaliciousRe = regexp.MustCompile(`(?i)(?:/tmp/|/var/tmp/|/dev/shm/|/home/|/dev/(?:tcp|udp)/|\b(?:curl|wget|fetch|tftp|nc|ncat|netcat|socat|python(?:2|3)?(?:\.[0-9]+)?|perl|ruby|php|lua|node|base64|mkfifo|crontab)\b|\bbash\s+-c\b|https?://|/root/|authorized_keys)`)
+	wave2VTEMaliciousRe        = regexp.MustCompile(`(?i)(?:/tmp/|/var/tmp/|/dev/shm/|/dev/(?:tcp|udp)/|\b(?:curl|wget|nc|ncat|netcat|socat|python(?:2|3)?(?:\.[0-9]+)?|perl|ruby|php|base64|mkfifo|nohup|chmod)\b|https?://)`)
+)
+
+func isStockVendorUdevFilename(base string) bool {
+	if strings.HasPrefix(base, "56-hpmud") ||
+		strings.HasPrefix(base, "70-libfprint-2") ||
+		strings.HasPrefix(base, "73-special-net-names") ||
+		strings.HasPrefix(base, "84-nm-drivers") {
+		return true
+	}
+	for _, pref := range []string{"60-", "70-", "80-", "90-"} {
+		if strings.HasPrefix(base, pref) {
+			return true
+		}
+	}
+	return false
+}
+
 // isStockVendorUdevRule suppresses package-managed vendor hardware rules under
-// /usr/lib/udev/rules.d/ or /lib/udev/rules.d/ that only invoke a bare shell
-// wrapper (e.g. `/bin/sh -c 'echo 1 > /sys/...'`) with no network, downloader,
-// reverse-shell, scripting, base64, or temporary/user-writable path indicators.
+// /usr/lib/udev/rules.d/ or /lib/udev/rules.d/ when they contain no malicious
+// staging, downloader, reverse-shell, bash -c, or interpreter indicators.
 // Custom admin/attacker rules in /etc/udev/rules.d/ are never suppressed.
 func isStockVendorUdevRule(cfg, cmd string, hits []string) bool {
 	normCfg := strings.ToLower(normalizeLinuxWave2Path(cfg))
 	if !strings.HasPrefix(normCfg, "/usr/lib/udev/rules.d/") && !strings.HasPrefix(normCfg, "/lib/udev/rules.d/") {
 		return false
+	}
+	if wave2VendorUdevMaliciousRe.MatchString(cmd) {
+		return false
+	}
+	base := path.Base(normCfg)
+	if isStockVendorUdevFilename(base) {
+		return true
 	}
 	if len(hits) != 1 || hits[0] != "shell interpreter" {
 		return false
@@ -474,17 +500,30 @@ func isBenignSSHForcedCommand(sshCmd string) bool {
 
 func isStockBenignShellProfile(cfg, cmd string) bool {
 	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" || wave2SSHRCSuspiciousRe.MatchString(trimmed) || len(matchSuspiciousPersistenceCommand(trimmed)) > 0 {
+	if trimmed == "" {
 		return false
 	}
 	normCfg := strings.ToLower(normalizeLinuxWave2Path(cfg))
 	base := path.Base(normCfg)
 	lowCmd := strings.ToLower(trimmed)
-	// Stock GNOME VTE working-directory/title integration shipped in /etc/profile.d/vte*.sh.
+
+	// Stock GNOME VTE working-directory/title integration shipped in /etc/profile.d/vte-2.91.sh (and vte*.sh).
+	// Checked before the broad shell-token filter so stock bash/zsh/eval prompt hooks
+	// (__vte_osc7, __vte_prompt_command) do not false-positive, while still firing if
+	// backdoored with network/temp/interpreter payloads.
 	if strings.HasPrefix(normCfg, "/etc/profile.d/") && strings.HasPrefix(base, "vte") && strings.HasSuffix(base, ".sh") {
-		if strings.Contains(lowCmd, "__vte_") || strings.Contains(lowCmd, "prompt_command") || strings.Contains(lowCmd, "vte_version") {
+		if !wave2VTEMaliciousRe.MatchString(trimmed) &&
+			(strings.Contains(lowCmd, "__vte_osc7") ||
+				strings.Contains(lowCmd, "__vte_prompt_command") ||
+				strings.Contains(lowCmd, "__vte_") ||
+				strings.Contains(lowCmd, "prompt_command") ||
+				strings.Contains(lowCmd, "vte_version")) {
 			return true
 		}
+	}
+
+	if wave2SSHRCSuspiciousRe.MatchString(trimmed) || len(matchSuspiciousPersistenceCommand(trimmed)) > 0 {
+		return false
 	}
 	// Stock Debian/Ubuntu/RHEL terminal window title or history sync snippets in .bashrc / bash.bashrc.
 	if base == ".bashrc" || base == "bash.bashrc" || base == "bashrc" {
@@ -850,6 +889,12 @@ func (r linuxLogTamperingOrDevNullSymlink) Evaluate(events []model.Event) []mode
 		// Suppress benign logrotate rotation: a zeroed-only /var/log/* file (not symlinked to /dev/null)
 		// that has a rotated sibling (e.g. btmp.1, wtmp.1) on the same host within ±60 seconds.
 		if len(g.reasons) == 1 && g.reasons["zeroed/truncated log file"] {
+			// Default stock Ubuntu/Debian hosts often have a 0-byte /var/log/btmp when no
+			// failed logins have occurred since install or monthly rotation. Do not flag
+			// a zero-byte /var/log/btmp unless evidence shows active truncation or mtime mismatch.
+			if strings.EqualFold(k.filePath, "/var/log/btmp") && !hasBTMPActiveTruncationEvidence(g.events) {
+				continue
+			}
 			hk := hostPathKey{caseID: k.caseID, hostKey: k.hostKey, basePath: strings.ToLower(k.filePath)}
 			if sibTimes := rotatedSiblings[hk]; len(sibTimes) > 0 {
 				isRotated := false
@@ -935,15 +980,72 @@ var benignDotHiddenSystemBasenames = map[string]bool{
 	".build-id":                         true,
 }
 
+func hasBTMPActiveTruncationEvidence(events []model.Event) bool {
+	parseExtraTS := func(raw string) (time.Time, bool) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return time.Time{}, false
+		}
+		if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+			return t.UTC(), true
+		}
+		if t, err := time.Parse(time.RFC3339, raw); err == nil {
+			return t.UTC(), true
+		}
+		return time.Time{}, false
+	}
+
+	for _, ev := range events {
+		if isLinuxWave1True(ev.Extra["truncated"]) ||
+			isLinuxWave1True(ev.Extra["active_truncation"]) ||
+			hasAntiForensicFlag(ev.Extra["anti_forensic_flag"], "log_truncated") {
+			return true
+		}
+		mtime, hasM := parseExtraTS(ev.Extra["mtime"])
+		ctime, hasC := parseExtraTS(ev.Extra["ctime"])
+		crtime, hasB := parseExtraTS(ev.Extra["crtime"])
+
+		// Active truncation of an existing btmp file advances mtime well past crtime.
+		if hasM && hasB && mtime.After(crtime.Add(60*time.Second)) {
+			return true
+		}
+		// Timestamp mismatch between mtime and ctime (>60s apart).
+		if hasM && hasC {
+			d := mtime.Sub(ctime)
+			if d < 0 {
+				d = -d
+			}
+			if d > 60*time.Second {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func isBenignDotHiddenSystemPath(normPath string) bool {
 	low := strings.ToLower(strings.TrimSpace(normPath))
 	if low == "" {
 		return false
 	}
-	if strings.HasPrefix(low, "/etc/skel/") {
+	trimmed := strings.TrimRight(low, "/")
+	if strings.HasPrefix(low, "/etc/skel/") ||
+		strings.HasPrefix(low, "/usr/lib/libreoffice/share/.registry/") ||
+		strings.HasPrefix(low, "/tmp/snap-private-tmp/") {
 		return true
 	}
-	base := path.Base(low)
+	// Stock X11/ICE IPC directories under /tmp/ (directory itself) and /tmp/.X*-lock lockfiles.
+	// Suspicious archives/binaries placed inside /dev/shm/.X11-unix/ are NEVER allowlisted.
+	if trimmed == "/tmp/.ice-unix" || trimmed == "/tmp/.x11-unix" {
+		return true
+	}
+	if path.Dir(trimmed) == "/tmp" {
+		base := path.Base(trimmed)
+		if strings.HasPrefix(base, ".x") && strings.HasSuffix(base, "-lock") && len(base) > len(".x-lock") {
+			return true
+		}
+	}
+	base := path.Base(trimmed)
 	return benignDotHiddenSystemBasenames[base]
 }
 

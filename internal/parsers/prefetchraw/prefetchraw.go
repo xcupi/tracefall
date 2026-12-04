@@ -121,6 +121,10 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 			// evidence record. This mirrors what the PECmd parser keeps.
 			extra["files_loaded_count"] = strconv.Itoa(len(pf.Filenames))
 			extra["files_loaded_sample"] = truncateList(pf.Filenames, 500)
+			if notable, count := selectNotableFiles(pf.Filenames, 2000); count > 0 {
+				extra["notable_files_loaded"] = notable
+				extra["notable_files_count"] = strconv.Itoa(count)
+			}
 		}
 		if len(pf.Volumes) > 0 {
 			extra["volume_device_path"] = pf.Volumes[0].DevicePath
@@ -179,4 +183,106 @@ func truncateList(values []string, max int) string {
 		return joined
 	}
 	return joined[:max] + "..."
+}
+
+var notablePathSubstrings = []string{
+	`\USERS\`,
+	`\TEMP\`,
+	`\TMP\`,
+	`\DOWNLOADS\`,
+	`\APPDATA\`,
+	`\PROGRAMDATA\`,
+	`\DESKTOP\`,
+	`\DOCUMENTS\`,
+	`\PUBLIC\`,
+	`CREDHIST`,
+	`NTDS.DIT`,
+	`\RECYCLE.BIN\`,
+	`\PERFLOGS\`,
+}
+
+var notableHighSignalExts = []string{
+	".ZIP", ".7Z", ".RAR", ".TAR", ".GZ",
+	".PS1", ".BAT", ".CMD", ".VBS", ".JS", ".HTA", ".MSI", ".PY",
+	".ISO", ".VHD", ".VHDX", ".LNK",
+}
+
+var notableBinaryExts = []string{
+	".EXE", ".DLL", ".SYS", ".SCR", ".COM",
+}
+
+var systemDirPrefixes = []string{
+	`\WINDOWS\SYSTEM32\`,
+	`\WINDOWS\SYSWOW64\`,
+	`\WINDOWS\WINSXS\`,
+	`\WINDOWS\SERVICING\`,
+	`\WINDOWS\FONTS\`,
+	`\WINDOWS\GLOBALIZATION\`,
+	`\WINDOWS\ASSEMBLY\`,
+	`\WINDOWS\MICROSOFT.NET\`,
+	`\WINDOWS\SYSTEMAPPS\`,
+	`\WINDOWS\SYSTEMRESOURCES\`,
+}
+
+// selectNotableFiles prioritizes non-system and high-signal referenced file
+// paths (user profiles, staging/temp folders, archives, scripts, credentials,
+// and non-system executables/DLLs) so critical forensic references are never
+// lost to blind prefix truncation of files_loaded_sample.
+func selectNotableFiles(values []string, maxChars int) (string, int) {
+	var tier1, tier2 []string
+	seen := make(map[string]struct{}, len(values))
+
+	for _, raw := range values {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		up := strings.ToUpper(p)
+		if _, dup := seen[up]; dup {
+			continue
+		}
+		if isTier1Notable(up) {
+			seen[up] = struct{}{}
+			tier1 = append(tier1, p)
+			continue
+		}
+		if isTier2Notable(up) {
+			seen[up] = struct{}{}
+			tier2 = append(tier2, p)
+		}
+	}
+
+	combined := append(tier1, tier2...)
+	if len(combined) == 0 {
+		return "", 0
+	}
+	return truncateList(combined, maxChars), len(combined)
+}
+
+func isTier1Notable(up string) bool {
+	for _, sub := range notablePathSubstrings {
+		if strings.Contains(up, sub) {
+			return true
+		}
+	}
+	for _, ext := range notableHighSignalExts {
+		if strings.HasSuffix(up, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTier2Notable(up string) bool {
+	for _, sysDir := range systemDirPrefixes {
+		if strings.Contains(up, sysDir) {
+			return false
+		}
+	}
+	for _, ext := range notableBinaryExts {
+		if strings.HasSuffix(up, ext) {
+			return true
+		}
+	}
+	return false
 }

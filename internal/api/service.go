@@ -736,6 +736,10 @@ type DiscoverResult struct {
 	UploadSizeBytes int64 `json:"upload_size_bytes,omitempty"`
 	ExtractedFiles  int   `json:"extracted_files,omitempty"`
 	ExtractedBytes  int64 `json:"extracted_bytes,omitempty"`
+	// SkippedSymlinks counts out-of-tree or broken symlinks (and non-regular
+	// archive entries) skipped safely without following or reading targets.
+	SkippedSymlinks int      `json:"skipped_symlinks,omitempty"`
+	Warnings        []string `json:"warnings,omitempty"`
 }
 
 // DiscoverEvidenceFromPath catalogs evidence directly from a local
@@ -782,12 +786,12 @@ func (s *Service) DiscoverEvidenceFromPath(caseID, path string) (DiscoverResult,
 		if sniffGzipDiskImage(path, path) {
 			return s.discoverGzipDiskImageFromPath(caseID, path)
 		}
-		// A ZIP or gzip-compressed tar archive (e.g. a KAPE ZIP or UAC
-		// .tar.gz Linux triage package): opened read-only and processed
-		// through the same staging, integrity-hashing, and safe extraction
-		// path as an uploaded archive. The original file on disk is never
-		// modified or moved.
-		if sniffZIPFile(path) || archive.SniffTarGzFile(path, path) {
+		// A ZIP, gzip-compressed tar, or uncompressed tar archive (e.g. a KAPE
+		// ZIP or UAC .tar / .tar.gz Linux triage package): opened read-only and
+		// processed through the same staging, integrity-hashing, and safe
+		// extraction path as an uploaded archive. The original file on disk is
+		// never modified or moved.
+		if sniffZIPFile(path) || archive.SniffTarGzFile(path, path) || archive.SniffTarFile(path, path) {
 			f, err := os.Open(path)
 			if err != nil {
 				return DiscoverResult{}, fmt.Errorf("%w: %s", ErrEvidencePathNotFound, path)
@@ -817,7 +821,8 @@ func (s *Service) DiscoverEvidenceFromPath(caseID, path string) (DiscoverResult,
 		return DiscoverResult{}, fmt.Errorf("%w: %s is a file, not an evidence directory", ErrUnsupportedEvidence, path)
 	}
 
-	if err := checkEvidenceTree(path); err != nil {
+	symlinkReport, err := checkEvidenceTree(path)
+	if err != nil {
 		// A link that escapes the folder is the policy's refusal, reported as
 		// such. An unreadable folder is classified like any other unreadable
 		// path, so the investigator gets the same 400 as before.
@@ -852,8 +857,15 @@ func (s *Service) DiscoverEvidenceFromPath(caseID, path string) (DiscoverResult,
 	if err != nil {
 		return DiscoverResult{}, err
 	}
-	s.audit(caseID, model.AuditEvidenceDiscovered, model.TargetCollection, collection.ID,
-		fmt.Sprintf("Evidence discovered from local path %q: %d file(s), %d supported", path, res.DiscoveredCount, res.SupportedCount))
+	auditNote := fmt.Sprintf("Evidence discovered from local path %q: %d file(s), %d supported", path, res.DiscoveredCount, res.SupportedCount)
+	if symlinkReport.SkippedCount > 0 {
+		res.SkippedSymlinks = symlinkReport.SkippedCount
+		warn := fmt.Sprintf("skipped %d out-of-tree or broken symlink(s) without following (e.g. %s)",
+			symlinkReport.SkippedCount, strings.Join(symlinkReport.Samples, ", "))
+		res.Warnings = append(res.Warnings, warn)
+		auditNote += "; " + warn
+	}
+	s.audit(caseID, model.AuditEvidenceDiscovered, model.TargetCollection, collection.ID, auditNote)
 	related := s.discoverNestedMemoryImages(caseID, path)
 	if nestedContainers := s.discoverNestedForensicContainers(caseID, path); len(nestedContainers) > 0 {
 		related = append(related, nestedContainers...)
@@ -1075,6 +1087,8 @@ func (s *Service) discoverStaged(caseID, stagingPath string, uploadSize int64, a
 	var err error
 	if archive.SniffTarGzFile(uploadPath, filename) {
 		extractRes, err = archive.ExtractTarGzFile(uploadPath, evidenceDir, s.extractLimits)
+	} else if archive.SniffTarFile(uploadPath, filename) {
+		extractRes, err = archive.ExtractTarFile(uploadPath, evidenceDir, s.extractLimits)
 	} else {
 		extractRes, err = archive.ExtractFile(uploadPath, evidenceDir, s.extractLimits)
 	}
@@ -1089,6 +1103,10 @@ func (s *Service) discoverStaged(caseID, stagingPath string, uploadSize int64, a
 	res.UploadSizeBytes = uploadSize
 	res.ExtractedFiles = extractRes.FilesExtracted
 	res.ExtractedBytes = extractRes.TotalBytes
+	if extractRes.SkippedSymlinks > 0 {
+		res.SkippedSymlinks = extractRes.SkippedSymlinks
+		res.Warnings = append(res.Warnings, fmt.Sprintf("skipped %d non-regular/symlink archive entry(ies) without writing to disk", extractRes.SkippedSymlinks))
+	}
 
 	_ = s.files.WriteMetadata(caseID, collectionID, res.Collection) // best-effort; DB remains authoritative
 

@@ -997,6 +997,21 @@ var registry = map[string]Technique{
 		Tactic: "Collection",
 		URL:    "https://attack.mitre.org/techniques/T1560/",
 	},
+	"T1554": {
+		ID: "T1554", Name: "Compromise Host Software Binary",
+		Tactic: "Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1554/",
+	},
+	"T1571": {
+		ID: "T1571", Name: "Non-Standard Port",
+		Tactic: "Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1571/",
+	},
+	"T1417.002": {
+		ID: "T1417.002", Name: "Input Capture: GUI Input Capture",
+		Tactic: "Collection",
+		URL:    "https://attack.mitre.org/techniques/T1417/002/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.
