@@ -49,6 +49,7 @@ import (
 	"tracefall/internal/parsers/bodyfile"
 	browsercacheparser "tracefall/internal/parsers/browsercache"
 	browsercacheindexparser "tracefall/internal/parsers/browsercacheindex"
+	"tracefall/internal/parsers/browserext"
 	"tracefall/internal/parsers/browserhistory"
 	"tracefall/internal/parsers/cloudjson"
 	"tracefall/internal/parsers/criu"
@@ -332,6 +333,10 @@ func Registry() []parsers.ArtifactParser {
 		// Velociraptor NDJSON collection exports (strictly confirmed on
 		// Velociraptor identity + artifact schema keys).
 		velociraptor.New(),
+		// Browser extensions (Chromium Preferences/Secure Preferences, MV2/MV3
+		// manifest.json) and Native Messaging Host JSON manifests. Registered
+		// before cloudjson so browser JSON artifacts are claimed accurately.
+		browserext.New(),
 		// Enterprise/Cloud JSON-array and NDJSON telemetry exports (Okta System
 		// Log, JSON Windows Security/Sysmon, Defender Alerts, SharePoint Audit,
 		// DNS Resolver JSON, NetFlow JSON). Registered after dedicated JSON

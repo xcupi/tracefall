@@ -2,10 +2,11 @@
 // natively in pure Go using bounded io.ReaderAt stream reads.
 //
 // It inspects only header metadata, SystemInfoStream, MiscInfoStream,
-// ThreadListStream, ModuleListStream, and MemoryInfoListStream — never reading
-// full memory payloads into RAM — and emits summary, high-interest module, and
-// anomalous committed private executable memory region events, including LSASS
-// credential-dump module fingerprints.
+// ThreadListStream, ModuleListStream, ExceptionStream, MemoryInfoListStream,
+// and bounded stack slices from MemoryListStream/Memory64ListStream — never
+// reading full memory payloads into RAM — and emits summary, crash exception,
+// high-interest module, and anomalous committed private executable memory
+// region events, including LSASS credential-dump module fingerprints.
 package minidump
 
 import (
@@ -189,6 +190,7 @@ type mdmpModule struct {
 	SizeOfImage     uint32 `json:"size_of_image"`
 	CheckSum        uint32 `json:"checksum"`
 	TimeDateStamp   uint32 `json:"time_date_stamp"`
+	FileVersion     string `json:"module_version,omitempty"`
 	SuspiciousPath  bool   `json:"suspicious_path"`
 	LSASSCoreModule bool   `json:"lsass_core_module"`
 	HighInterest    bool   `json:"high_interest"`
@@ -205,22 +207,28 @@ type mdmpMemoryRegion struct {
 }
 
 type summaryRaw struct {
-	DumpFormat          string   `json:"dump_format"`
-	OSMajor             uint32   `json:"os_major,omitempty"`
-	OSMinor             uint32   `json:"os_minor,omitempty"`
-	OSBuild             uint32   `json:"os_build,omitempty"`
-	ProcessorArch       string   `json:"processor_arch,omitempty"`
-	ProcessID           int64    `json:"process_id,omitempty"`
-	ProcessCreateTime   string   `json:"process_create_time,omitempty"`
-	DumpTime            string   `json:"dump_time,omitempty"`
-	ModuleCount         int      `json:"module_count"`
-	ThreadCount         int      `json:"thread_count"`
-	MemoryRegionCount   int      `json:"memory_region_count"`
-	RWXRegionCount      int      `json:"rwx_region_count"`
-	AnomalousRegions    int      `json:"anomalous_region_count"`
-	LSASSSignatureMatch bool     `json:"lsass_signature_match"`
-	LSASSMatchedModules []string `json:"lsass_matched_modules,omitempty"`
-	FileSizeBytes       int64    `json:"file_size_bytes"`
+	DumpFormat            string   `json:"dump_format"`
+	OSMajor               uint32   `json:"os_major,omitempty"`
+	OSMinor               uint32   `json:"os_minor,omitempty"`
+	OSBuild               uint32   `json:"os_build,omitempty"`
+	ProcessorArch         string   `json:"processor_arch,omitempty"`
+	ProcessID             int64    `json:"process_id,omitempty"`
+	ProcessCreateTime     string   `json:"process_create_time,omitempty"`
+	DumpTime              string   `json:"dump_time,omitempty"`
+	ModuleCount           int      `json:"module_count"`
+	ThreadCount           int      `json:"thread_count"`
+	MemoryRegionCount     int      `json:"memory_region_count"`
+	RWXRegionCount        int      `json:"rwx_region_count"`
+	AnomalousRegions      int      `json:"anomalous_region_count"`
+	LSASSSignatureMatch   bool     `json:"lsass_signature_match"`
+	LSASSMatchedModules   []string `json:"lsass_matched_modules,omitempty"`
+	ExceptionCode         string   `json:"exception_code,omitempty"`
+	ExceptionName         string   `json:"exception_name,omitempty"`
+	ExceptionAddress      string   `json:"exception_address,omitempty"`
+	FaultingModule        string   `json:"faulting_module,omitempty"`
+	FaultingModuleRVA     string   `json:"faulting_module_rva,omitempty"`
+	FaultingModuleVersion string   `json:"faulting_module_version,omitempty"`
+	FileSizeBytes         int64    `json:"file_size_bytes"`
 }
 
 func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
@@ -272,9 +280,13 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 	var totalMemRegions int
 	var rwxRegionCount int
 	var anomalousRegions []mdmpMemoryRegion
+	var excDir *mdmpDirectory
+	var memListDir *mdmpDirectory
+	var mem64ListDir *mdmpDirectory
 	var notes []string
 
-	for _, d := range dirs {
+	for i := range dirs {
+		d := dirs[i]
 		if d.DataSize == 0 || int64(d.Rva) >= fileSize {
 			continue
 		}
@@ -298,6 +310,21 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 			if truncated {
 				notes = append(notes, fmt.Sprintf("module list truncated to %d of %d modules", len(mods), total))
 			}
+		case streamTypeMemoryList:
+			if memListDir == nil {
+				dirCopy := d
+				memListDir = &dirCopy
+			}
+		case streamTypeException:
+			if excDir == nil {
+				dirCopy := d
+				excDir = &dirCopy
+			}
+		case streamTypeMemory64List:
+			if mem64ListDir == nil {
+				dirCopy := d
+				mem64ListDir = &dirCopy
+			}
 		case streamTypeMemoryInfoList:
 			total, rwx, anom, truncated := parseMemoryInfoListStream(f, fileSize, d)
 			totalMemRegions = total
@@ -305,6 +332,22 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 			anomalousRegions = anom
 			if truncated {
 				notes = append(notes, fmt.Sprintf("memory info list scan bounded to %d of %d regions", maxMemRegionsRead, total))
+			}
+		}
+	}
+
+	var crashCtx mdmpCrashContext
+	var hasCrashCtx bool
+	if excDir != nil {
+		crashCtx, hasCrashCtx = resolveCrashContext(f, fileSize, excDir, memListDir, mem64ListDir, sysInfo, modules)
+		if !hasCrashCtx {
+			notes = append(notes, "exception stream truncated or unreadable")
+		} else {
+			if crashCtx.StackScanTruncated {
+				notes = append(notes, fmt.Sprintf("stack memory descriptor scan bounded to %d descriptors", maxMemoryListDescriptors))
+			}
+			if crashCtx.FaultingModuleIdx >= 0 && crashCtx.FaultingModuleIdx < len(modules) {
+				modules[crashCtx.FaultingModuleIdx].HighInterest = true
 			}
 		}
 	}
@@ -352,6 +395,18 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 	if miscInfo.HasProcessCreate && !miscInfo.ProcessCreateTime.IsZero() {
 		summaryExtra["process_create_time"] = miscInfo.ProcessCreateTime.Format(time.RFC3339)
 	}
+	if hasCrashCtx {
+		summaryExtra["exception_code"] = crashCtx.Exception.ExceptionCodeHex
+		summaryExtra["exception_name"] = crashCtx.Exception.ExceptionName
+		summaryExtra["exception_address"] = crashCtx.Exception.ExceptionAddressHex
+		if crashCtx.FaultingModule != nil {
+			summaryExtra["faulting_module"] = crashCtx.FaultingModule.Name
+			summaryExtra["faulting_module_rva"] = fmt.Sprintf("0x%x", crashCtx.FaultingModuleRVA)
+			if crashCtx.FaultingModule.FileVersion != "" {
+				summaryExtra["faulting_module_version"] = crashCtx.FaultingModule.FileVersion
+			}
+		}
+	}
 
 	sRaw := summaryRaw{
 		DumpFormat:          "mdmp",
@@ -369,6 +424,16 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 		LSASSMatchedModules: lsassMatched,
 		FileSizeBytes:       fileSize,
 	}
+	if hasCrashCtx {
+		sRaw.ExceptionCode = crashCtx.Exception.ExceptionCodeHex
+		sRaw.ExceptionName = crashCtx.Exception.ExceptionName
+		sRaw.ExceptionAddress = crashCtx.Exception.ExceptionAddressHex
+		if crashCtx.FaultingModule != nil {
+			sRaw.FaultingModule = crashCtx.FaultingModule.Name
+			sRaw.FaultingModuleRVA = fmt.Sprintf("0x%x", crashCtx.FaultingModuleRVA)
+			sRaw.FaultingModuleVersion = crashCtx.FaultingModule.FileVersion
+		}
+	}
 	if !dumpTime.IsZero() {
 		sRaw.DumpTime = dumpTime.Format(time.RFC3339)
 	}
@@ -377,7 +442,11 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 	}
 	sRawBytes, _ := json.Marshal(sRaw)
 
-	events := make([]model.Event, 0, 1+min(len(modules), maxEmittedModules)+min(len(anomalousRegions), maxEmittedRegions))
+	extraCap := 1
+	if hasCrashCtx {
+		extraCap = 2
+	}
+	events := make([]model.Event, 0, extraCap+min(len(modules), maxEmittedModules)+min(len(anomalousRegions), maxEmittedRegions))
 	raws := make([]model.RawEvidence, 0, cap(events))
 
 	summaryEv := model.Event{
@@ -398,6 +467,12 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 		SourceReference: summaryEv.SourceReference,
 		Raw:             string(sRawBytes),
 	})
+
+	if hasCrashCtx {
+		excEv, excRaw := buildExceptionEvent(crashCtx, dumpTime, pid, mainProcName, mainProcPath, evidencePath, rwxRegionCount)
+		events = append(events, excEv)
+		raws = append(raws, excRaw)
+	}
 
 	// Select modules to emit, prioritizing LSASS core, odsole70.dll, and
 	// suspicious-path modules first, capped at maxEmittedModules.
@@ -422,6 +497,9 @@ func (p Parser) ParseWithContext(absPath string, pc parsers.ParseContext) (parse
 			"suspicious_path":   strconv.FormatBool(m.SuspiciousPath),
 			"lsass_core_module": strconv.FormatBool(m.LSASSCoreModule),
 			"claim_note":        "Module recorded in the minidump ModuleListStream at dump capture; presence shows the DLL/executable was mapped in the dumped process, not how or when it was loaded.",
+		}
+		if m.FileVersion != "" {
+			modExtra["module_version"] = m.FileVersion
 		}
 		ref := fmt.Sprintf("mdmp:module:%d", m.Index)
 		ev := model.Event{
@@ -659,6 +737,7 @@ func parseModuleListStream(r io.ReaderAt, fileSize int64, d mdmpDirectory) (int,
 		checksum := binary.LittleEndian.Uint32(rec[12:16])
 		tds := binary.LittleEndian.Uint32(rec[16:20])
 		nameRva := binary.LittleEndian.Uint32(rec[20:24])
+		fileVer := parseVSFixedFileInfo(rec)
 
 		modPath := readMinidumpString(r, fileSize, nameRva)
 		modName := winBaseName(modPath)
@@ -675,6 +754,7 @@ func parseModuleListStream(r io.ReaderAt, fileSize int64, d mdmpDirectory) (int,
 			SizeOfImage:     sizeOfImg,
 			CheckSum:        checksum,
 			TimeDateStamp:   tds,
+			FileVersion:     fileVer,
 			SuspiciousPath:  suspPath,
 			LSASSCoreModule: isLSASSCore,
 			HighInterest:    highInterest,

@@ -32,6 +32,7 @@ type Limits struct {
 	MaxTunnels       int
 	MaxObjects       int
 	MaxReverseShells int
+	MaxWebSockets    int
 	KeyLog           *KeyLog // optional read-only SSLKEYLOGFILE secrets
 }
 
@@ -43,7 +44,7 @@ func DefaultLimits() Limits {
 		MaxFTP: defaultMaxFTP, MaxSMTP: defaultMaxSMTP, MaxKerberos: defaultMaxKerberos,
 		MaxDCERPC: defaultMaxDCERPC, MaxDHCP: defaultMaxDHCP, MaxARP: defaultMaxARP, MaxICMP: defaultMaxICMP,
 		MaxTDS: defaultMaxTDS, MaxHTTP2: defaultMaxHTTP2, MaxTunnels: defaultMaxTunnels, MaxObjects: defaultMaxObjects,
-		MaxReverseShells: defaultMaxRevShells,
+		MaxReverseShells: defaultMaxRevShells, MaxWebSockets: defaultMaxWebSockets,
 	}
 }
 
@@ -119,6 +120,9 @@ func (a *analyzer) recordSession(f *flow) {
 	}
 	if f.revShell != nil {
 		a.flushRevShell(f)
+	}
+	if f.ws != nil {
+		a.flushWebSocket(f)
 	}
 	if f.tlsRec != nil {
 		if isKnownDoHHost(f.tlsRec.ServerName) {
@@ -199,9 +203,11 @@ type HTTPTransaction struct {
 	ServerDate      time.Time
 	BodySize        uint64
 	BodySHA256      string
-	Signature       string // what the first bytes of the body are, by magic number
-	BodyIsText      bool   // true when the sniffed response prefix is printable UTF-8/ASCII text with no binary signature
-	Complete        bool   // body fully reassembled; false after a gap or when the capture ended
+	Signature           string   // what the first bytes of the body are, by magic number
+	BodyIsText          bool     // true when the sniffed response prefix is printable UTF-8/ASCII text with no binary signature
+	ResponseBodyPreview string   // bounded printable preview (<= 512 bytes) for plaintext HTTP script downloads
+	ScriptIndicators    []string // detected interpreter/staging tokens in plaintext HTTP script downloads
+	Complete            bool     // body fully reassembled; false after a gap or when the capture ended
 	Incomplete      string // why not
 	ResponseAbsent  bool   // request without a response
 	RequestAbsent   bool   // response without a request
@@ -261,6 +267,7 @@ type Analysis struct {
 	Tunnels       []TunnelRecord
 	Objects       []ExtractedObject
 	ReverseShells []ReverseShellRecord
+	WebSockets    []WebSocketSession
 	Clock         []ClockObservation
 	Notes         []string
 	Err           error // set when the read ended early; everything before it is valid
@@ -303,6 +310,7 @@ type flow struct {
 	httpBroken        bool
 	req, resp         *httpDir
 	reqs              []*pendingRequest
+	ws                *wsSessionState
 	finC, finS        bool
 	ended             bool
 	rdp               bool
@@ -604,6 +612,7 @@ func (a *analyzer) finish() {
 	sort.SliceStable(a.an.Tunnels, func(i, j int) bool { return a.an.Tunnels[i].Time.Before(a.an.Tunnels[j].Time) })
 	sort.SliceStable(a.an.Objects, func(i, j int) bool { return a.an.Objects[i].Time.Before(a.an.Objects[j].Time) })
 	sort.SliceStable(a.an.ReverseShells, func(i, j int) bool { return a.an.ReverseShells[i].Time.Before(a.an.ReverseShells[j].Time) })
+	sort.SliceStable(a.an.WebSockets, func(i, j int) bool { return a.an.WebSockets[i].FirstTS.Before(a.an.WebSockets[j].FirstTS) })
 	sort.SliceStable(a.an.ICMP, func(i, j int) bool {
 		if !a.an.ICMP[i].First.Equal(a.an.ICMP[j].First) {
 			return a.an.ICMP[i].First.Before(a.an.ICMP[j].First)

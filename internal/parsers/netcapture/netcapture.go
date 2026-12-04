@@ -37,6 +37,8 @@ package netcapture
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -237,6 +239,9 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 	if len(an.ReverseShells) > 0 {
 		sum["reverse_shells"] = strconv.Itoa(len(an.ReverseShells))
 	}
+	if len(an.WebSockets) > 0 {
+		sum["websocket_sessions"] = strconv.Itoa(len(an.WebSockets))
+	}
 	if omitted > 0 {
 		sum["conversations_omitted"] = strconv.Itoa(omitted)
 	}
@@ -334,7 +339,8 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 	// ---- HTTP
 	for i, h := range an.HTTP {
 		ex := map[string]string{
-			"method": h.Method, "uri": h.URI, "status": statusText(h.Status), "http_host": h.Host, "user_agent": h.UserAgent,
+			"method": h.Method, "uri": h.URI, "http_uri": h.URI, "status": statusText(h.Status), "http_status": statusText(h.Status),
+			"http_host": h.Host, "user_agent": h.UserAgent,
 			"client_port": port(h.ClientPort), "server_port": port(h.ServerPort),
 			"records_outcome": "false: the capture shows the status the server returned, not what the client or the application did with the response",
 		}
@@ -358,6 +364,10 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		}
 		if h.BodyIsText {
 			ex["body_is_text"] = "true"
+		}
+		set("body_preview", h.ResponseBodyPreview)
+		if len(h.ScriptIndicators) > 0 {
+			ex["script_indicators"] = strings.Join(h.ScriptIndicators, ",")
 		}
 		if h.RequestBodySize > 0 {
 			ex["request_body_size"] = strconv.FormatUint(h.RequestBodySize, 10)
@@ -921,7 +931,70 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			Extra:           ex,
 		}, fmt.Sprintf("object:%d:%s", i+1, obj.Protocol), summary)
 	}
+	// ---- RFC 6455 WebSocket sessions upgraded from HTTP 101
+	for i, ws := range an.WebSockets {
+		durMs := ws.LastTS.Sub(ws.FirstTS).Milliseconds()
+		if durMs < 0 {
+			durMs = 0
+		}
+		ex := map[string]string{
+			"protocol":          "websocket",
+			"application":       "websocket",
+			"client_port":       port(ws.SrcPort),
+			"server_port":       port(ws.DstPort),
+			"http_host":         ws.Host,
+			"http_uri":          ws.URI,
+			"user_agent":        ws.UserAgent,
+			"ws_frames_c2s":     strconv.FormatUint(ws.FramesC2S, 10),
+			"ws_frames_s2c":     strconv.FormatUint(ws.FramesS2C, 10),
+			"ws_bytes_c2s":      strconv.FormatUint(ws.BytesC2S, 10),
+			"ws_bytes_s2c":      strconv.FormatUint(ws.BytesS2C, 10),
+			"ws_text_frames":    strconv.FormatUint(ws.TextFrames, 10),
+			"ws_binary_frames":  strconv.FormatUint(ws.BinaryFrames, 10),
+			"ws_control_frames": strconv.FormatUint(ws.ControlFrames, 10),
+			"ws_entropy_c2s":    fmt.Sprintf("%.3f", ws.EntropyC2S),
+			"ws_entropy_s2c":    fmt.Sprintf("%.3f", ws.EntropyS2C),
+			"ws_base64_frames":  strconv.FormatUint(ws.Base64FrameCount, 10),
+			"ws_json_frames":    strconv.FormatUint(ws.JSONFrameCount, 10),
+			"ws_duration_ms":    strconv.FormatInt(durMs, 10),
+			"dst_is_ip_literal": strconv.FormatBool(hostIsIPLiteral(ws.Host)),
+			"last_seen_utc":     rfc(ws.LastTS),
+		}
+		set := func(k, v string) {
+			if v != "" {
+				ex[k] = v
+			}
+		}
+		set("ws_origin", ws.Origin)
+		set("ws_sec_key", ws.SecWebSocketKey)
+		set("ws_first_c2s_preview", ws.FirstC2SPreview)
+		set("ws_first_s2c_preview", ws.FirstS2CPreview)
+		summary := fmt.Sprintf("websocket %s:%d -> %s:%d host=%s uri=%s frames=%d/%d bytes=%d/%d",
+			ws.SrcIP, ws.SrcPort, ws.DstIP, ws.DstPort, ws.Host, ws.URI, ws.FramesC2S, ws.FramesS2C, ws.BytesC2S, ws.BytesS2C)
+		b.add(model.Event{
+			Timestamp:       ws.FirstTS.UTC(),
+			EventType:       model.EventWebSocketSession,
+			NetworkSource:   ws.SrcIP.String(),
+			NetworkDest:     ws.DstIP.String(),
+			NetworkDestPort: int(ws.DstPort),
+			Extra:           ex,
+		}, fmt.Sprintf("websocket:%d", i+1), summary)
+	}
 	return b.out
+}
+
+func hostIsIPLiteral(host string) bool {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return true
+	}
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		h = parsedHost
+	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
+	}
+	_, err := netip.ParseAddr(h)
+	return err == nil
 }
 
 func statusText(code int) string {

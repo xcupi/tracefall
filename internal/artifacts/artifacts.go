@@ -831,6 +831,11 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Parses binary AndroidManifest.xml permissions, services, and typo-squatted package names alongside bounded classes*.dex URL/raw-IP/Base64 C2 string scanning.",
 		note: "Pure-Go static archive triage; reports declared capabilities and embedded strings without executing APK code.",
 	},
+	model.ArtifactBrowserExtension: {
+		label: "Browser Extensions & Native Messaging Hosts (Chromium / Firefox)", family: FamilyBrowser, priority: PriorityHigh,
+		why:  "Extracts installed or sideloaded browser extensions from Preferences, Secure Preferences, and MV2/MV3 manifest.json files along with Native Messaging Host stdio JSON registrations.",
+		note: "Distinguishes built-in browser components from unpacked/sideloaded extensions and flags high-risk permissions (nativeMessaging, cookies, scripting, broad host access) and user-writable native host bridges.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

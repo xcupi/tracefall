@@ -907,6 +907,7 @@ const ARTIFACT_TYPE_LABELS = {
   journal: "Systemd journal",
   browser_history: "Browser history (Chromium / Firefox)",
   browser_download: "Browser download",
+  browser_extension: "Browser Extensions & Native Messaging Hosts (Chromium / Firefox)",
   ntfs_mft: "NTFS $MFT",
   ntfs_usnjrnl: "NTFS $UsnJrnl change journal",
   ntfs_logfile: "NTFS $LogFile transaction log",
@@ -1458,6 +1459,10 @@ const EVENT_CATEGORIES = {
   mobile_download: "browser_download",
   mobile_network_usage: "network",
   mobile_system_lifecycle: "system",
+  minidump_exception: "execution",
+  websocket_session: "network",
+  browser_extension: "persistence",
+  browser_native_host: "persistence",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",

@@ -2096,6 +2096,46 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Excludes RFC1918/loopback endpoints and normal GET traffic; repeated HTTP POST beacons or session-key handshakes to bare external IPs strongly indicate C2 communication.",
 		Techniques: []string{"T1071.001", "T1573"},
 	},
+	"browser-exploit-crash-minidump": {
+		Title:        "Memory-corruption crash in browser or client application minidump",
+		Detects:      "A Windows Minidump ExceptionStream recording a memory-corruption exception (Access Violation, Heap Corruption, Stack Buffer Overrun, Illegal Instruction, or Guard Page Violation) in a browser/document viewer process or paired with private RWX memory regions.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Browser or document-viewer memory-corruption crash paired with private RWX memory regions or a correlated browser navigation within 90 seconds before the crash (severity and confidence to high)"},
+		Basis:      "Ordinary utility crashes and debug breakpoints are excluded; memory-corruption faults in browsers or viewers accompanied by RWX regions or immediate preceding URL visits are strong indicators of client-side exploitation.",
+		Techniques: []string{"T1203"},
+	},
+	"network-websocket-c2-session": {
+		Title:        "Suspicious plaintext RFC 6455 WebSocket C2 or exfiltration session",
+		Detects:      "A packet capture recording an unencrypted HTTP 101 WebSocket session to a bare IP literal or non-standard port with Base64-encoded frames, high payload entropy, asymmetric outbound data transfer, or sustained multi-frame exchange.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"High payload entropy (>=4.8), two or more Base64-encoded WebSocket frames, or asymmetric outbound transfer >=4 KiB (severity and confidence to high)"},
+		Basis:      "Benign localhost dev-server WebSockets without high-entropy Base64 payloads are excluded; encrypted or Base64-framed traffic over plaintext ws:// to raw IPs or non-standard ports strongly indicates WebSocket C2 implants.",
+		Techniques: []string{"T1071.001"},
+	},
+	"browser-sideloaded-malicious-extension": {
+		Title:        "Sideloaded or unpacked browser extension with high-risk permissions",
+		Detects:      "A non-built-in Chromium/Firefox extension installed outside official webstore distribution (unpacked, command-line, or missing update URL) requesting nativeMessaging, broad host access (<all_urls>/*), or sensitive APIs (cookies, scripting, webRequest, debugger, proxy, clipboardRead).",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Combination of nativeMessaging with broad host/sensitive permissions, user-writable unpacked path with sensitive access, or broad host access paired with sensitive APIs (severity and confidence to high)"},
+		Basis:      "Built-in browser components (location 5/10 and stock component IDs) are excluded; sideloaded extensions combining broad DOM/cookie access with nativeMessaging are a primary vehicle for browser-based persistence and financial/session theft.",
+		Techniques: []string{"T1176"},
+	},
+	"browser-native-messaging-host-abuse": {
+		Title:        "Browser Native Messaging Host registration or user-writable OS bridge",
+		Detects:      "A Native Messaging Host stdio JSON manifest pointing to a user-writable path, script interpreter, or vendor-masquerading host name, or EVTX/Registry/FileCreate activity registering NativeMessagingHosts in user-writable storage.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Vendor-name masquerading (e.g. com.adobe.*/com.google.* in user-writable storage), script/executable host in Downloads/AppData/Temp, or corroborated registry/installer registration (severity and confidence to high)"},
+		Basis:      "Standard Program Files native hosts without masquerading are excluded; Native Messaging Hosts allow malicious browser extensions to break out of the browser sandbox and execute arbitrary local OS commands.",
+		Techniques: []string{"T1176", "T1546"},
+	},
+	"network-http-plaintext-script-staging": {
+		Title:        "Plaintext HTTP download of script or batch staging payload",
+		Detects:      "A packet capture recording an HTTP 2xx download of a script/batch payload (.bat, .cmd, .ps1, .vbs, .hta, .sh, .py or executable script MIME type) over plaintext HTTP from a bare IP or non-standard port, or containing interpreter/LOLBin execution tokens in the body.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Response body contains command interpreter or LOLBin staging indicators such as PowerShell, cmd.exe, python, Invoke-Expression, mshta, certutil, bitsadmin, or base64 (severity and confidence to high)"},
+		Basis:      "Standard HTML/asset traffic on ports 80/443 is excluded; downloading executable script stagers over plaintext HTTP from non-standard ports or raw IPs is a classic second-stage payload delivery pattern.",
+		Techniques: []string{"T1105"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

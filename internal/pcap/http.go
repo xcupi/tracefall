@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"hash"
 	"io"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,8 @@ const (
 	maxHeaderValue          = 2048
 	maxCookieHeaderBytes    = 8192
 	maxReqBodyPreview       = 1024
+	maxRespBodyPreview      = 512
+	maxRespScriptInspect    = 4096
 	maxFlaskDecompressed    = 16 << 10
 	maxCookiePayloadPreview = 512
 	httpDateLayout          = "Mon, 02 Jan 2006 15:04:05 GMT"
@@ -42,6 +45,7 @@ const (
 	stChunkCRLF
 	stTrailers
 	stUntilClose
+	stWebSocket
 	stDead
 )
 
@@ -51,6 +55,8 @@ type msg struct {
 	// request
 	method, uri, host, ua, ref string
 	cookie                     string
+	upgrade, origin            string
+	secWebSocketKey            string
 	capturePreview             bool
 	reqBodyBuf                 []byte
 
@@ -61,6 +67,8 @@ type msg struct {
 	req                  *msg // the request this response answers, if known
 	noBody, chunked      bool
 	contentLen           int64
+	captureRespScript    bool
+	respBodyBuf          []byte
 	hasher               hash.Hash
 	size                 uint64
 	hist                 [256]uint64
@@ -83,6 +91,9 @@ func (m *msg) bodyWrite(p []byte) {
 	}
 	if m.capturePreview && len(m.reqBodyBuf) < maxReqBodyPreview {
 		m.reqBodyBuf = append(m.reqBodyBuf, p[:min(len(p), maxReqBodyPreview-len(m.reqBodyBuf))]...)
+	}
+	if m.captureRespScript && len(m.respBodyBuf) < maxRespScriptInspect {
+		m.respBodyBuf = append(m.respBodyBuf, p[:min(len(p), maxRespScriptInspect-len(m.respBodyBuf))]...)
 	}
 	for _, b := range p {
 		m.hist[b]++
@@ -193,6 +204,10 @@ func (a *analyzer) httpGap(f *flow, dir *httpDir, t time.Time) {
 		return
 	}
 	a.an.Stats.OutOfOrderLost++
+	if dir.state == stWebSocket {
+		dir.state = stDead
+		return
+	}
 	if !dir.isReq && dir.cur != nil {
 		dir.cur.incomplete = "bytes missing from the capture"
 		a.emitResponse(f, dir.cur, t)
@@ -296,6 +311,11 @@ func (a *analyzer) httpBytes(f *flow, dir *httpDir, t time.Time, chunk []byte) {
 		case stUntilClose:
 			dir.cur.bodyWrite(chunk)
 			chunk = nil
+		case stWebSocket:
+			if f.ws == nil || !f.ws.feed(dir.isReq, t, chunk) {
+				dir.state = stDead
+			}
+			chunk = nil
 		}
 	}
 }
@@ -375,6 +395,12 @@ func (a *analyzer) httpHeaders(f *flow, dir *httpDir, head []byte) bool {
 			if strings.Contains(strings.ToLower(val), "chunked") {
 				m.chunked = true
 			}
+		case "upgrade":
+			m.upgrade = clipHTTP(val)
+		case "origin":
+			m.origin = clipHTTP(val)
+		case "sec-websocket-key":
+			m.secWebSocketKey = clipHTTP(val)
 		}
 	}
 	dir.cur = m
@@ -398,6 +424,21 @@ func (a *analyzer) httpHeaders(f *flow, dir *httpDir, head []byte) bool {
 	// A response. Informational responses precede the real one.
 	if m.status >= 100 && m.status < 200 {
 		if m.status == 101 {
+			var matchedReq *msg
+			if len(f.reqs) > 0 {
+				matchedReq = f.reqs[0].m
+			}
+			if isWebSocketUpgrade(m, matchedReq) {
+				if len(f.reqs) > 0 {
+					m.req = f.reqs[0].m
+					f.reqs = f.reqs[1:]
+				}
+				m.complete = true
+				a.emitResponse(f, m, dir.hdrStart)
+				a.startWebSocket(f, m, m.req, dir.hdrStart)
+				dir.cur = nil
+				return true
+			}
 			dir.state = stDead // the connection is no longer HTTP
 		}
 		dir.cur = nil
@@ -408,6 +449,9 @@ func (a *analyzer) httpHeaders(f *flow, dir *httpDir, head []byte) bool {
 		f.reqs = f.reqs[1:]
 	}
 	m.noBody = m.status == 204 || m.status == 304 || (m.req != nil && m.req.method == "HEAD")
+	if !m.noBody {
+		m.captureRespScript = shouldCaptureResponseScriptPreview(m)
+	}
 	switch {
 	case m.noBody:
 		a.httpDone(f, dir, dir.hdrStart)
@@ -478,6 +522,9 @@ func (a *analyzer) emitResponse(f *flow, m *msg, t time.Time) {
 	// part of a body would match nothing and mislead anyone who searched for it.
 	if tx.Complete {
 		tx.BodySHA256 = m.bodyHex()
+	}
+	if m.captureRespScript && len(m.respBodyBuf) > 0 && m.cenc == "" && (sig == "" || isTextScriptSignature(sig)) && isPrintableText(m.sniff) {
+		applyHTTPResponseScriptInspection(&tx, m.respBodyBuf)
 	}
 	a.an.HTTP = append(a.an.HTTP, tx)
 	a.recordHTTPObject(tx, m.hist)
@@ -866,4 +913,199 @@ func detectFlaskCVEHint(obj map[string]any, uri string) string {
 		return "CVE-2023-27524 (Flask/Apache Superset forged session cookie indicator)"
 	}
 	return ""
+}
+
+func httpResponseFilename(disp, uri string) string {
+	if fn := dispositionFilename(disp); fn != "" {
+		return fn
+	}
+	if uri == "" {
+		return ""
+	}
+	u := uri
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		u = u[:i]
+	}
+	if strings.HasSuffix(u, "/") {
+		return ""
+	}
+	base := path.Base(u)
+	if base == "" || base == "." || base == "/" || len(base) > 255 {
+		return ""
+	}
+	return base
+}
+
+func isScriptFilename(name string) bool {
+	ext := strings.ToLower(path.Ext(strings.TrimSpace(name)))
+	switch ext {
+	case ".bat", ".cmd", ".ps1", ".psm1", ".psd1",
+		".vbs", ".vbe", ".hta",
+		".sh", ".bash", ".zsh",
+		".py", ".js", ".jse", ".wsf", ".wsh", ".sct", ".reg":
+		return true
+	}
+	return false
+}
+
+func normalizedMediaType(ct string) string {
+	s := strings.ToLower(strings.TrimSpace(ct))
+	if i := strings.IndexByte(s, ';'); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	return s
+}
+
+func isScriptContentType(ct string) bool {
+	switch normalizedMediaType(ct) {
+	case "application/x-msdos-program",
+		"application/x-bat",
+		"application/x-cmd",
+		"application/x-sh",
+		"application/x-shellscript",
+		"application/x-powershell",
+		"application/x-vbs",
+		"application/hta",
+		"application/javascript",
+		"application/x-javascript",
+		"application/x-python-code",
+		"text/x-sh",
+		"text/x-shellscript",
+		"text/x-python",
+		"text/x-msdos-batch",
+		"text/vbscript",
+		"text/javascript":
+		return true
+	}
+	return false
+}
+
+func shouldCaptureResponseScriptPreview(m *msg) bool {
+	if m == nil || m.cenc != "" {
+		return false
+	}
+	if m.status < 200 || m.status >= 300 {
+		return false
+	}
+	var uri string
+	if m.req != nil {
+		uri = m.req.uri
+	}
+	fname := httpResponseFilename(m.disp, uri)
+	if isScriptFilename(fname) || isScriptContentType(m.ctype) {
+		return true
+	}
+	mt := normalizedMediaType(m.ctype)
+	if mt == "text/plain" || mt == "" {
+		return true
+	}
+	return false
+}
+
+func isTextScriptSignature(sig string) bool {
+	ls := strings.ToLower(sig)
+	return strings.Contains(ls, "script") || strings.Contains(ls, "server page")
+}
+
+func hasScriptHeader(s string) bool {
+	ls := strings.ToLower(strings.TrimSpace(s))
+	if strings.HasPrefix(ls, "#!/") || strings.HasPrefix(ls, "@echo ") || strings.HasPrefix(ls, "@echo\r") || strings.HasPrefix(ls, "@echo\n") {
+		return true
+	}
+	return false
+}
+
+func applyHTTPResponseScriptInspection(tx *HTTPTransaction, respBody []byte) {
+	if tx == nil || len(respBody) == 0 {
+		return
+	}
+	inspectText := sanitizeHTTPBodyPreview(respBody, maxRespScriptInspect)
+	if inspectText == "" {
+		return
+	}
+	fname := tx.Disposition
+	if fname == "" {
+		fname = httpResponseFilename("", tx.URI)
+	}
+	indicators := extractScriptIndicators(inspectText)
+	isScript := isScriptFilename(fname) || isScriptContentType(tx.ContentType) || len(indicators) > 0 || hasScriptHeader(inspectText)
+	if !isScript {
+		return
+	}
+	tx.ResponseBodyPreview = sanitizeHTTPBodyPreview(respBody, maxRespBodyPreview)
+	if len(indicators) > 0 {
+		tx.ScriptIndicators = indicators
+	}
+}
+
+type scriptIndicatorSpec struct {
+	label  string
+	tokens []string
+}
+
+var scriptIndicatorSpecs = []scriptIndicatorSpec{
+	{label: "powershell", tokens: []string{"powershell", "pwsh"}},
+	{label: "cmd.exe", tokens: []string{"cmd.exe", "cmd /c", "cmd /k"}},
+	{label: "python", tokens: []string{"python", "python3", "pythonw"}},
+	{label: "curl", tokens: []string{"curl"}},
+	{label: "wget", tokens: []string{"wget"}},
+	{label: "iwr", tokens: []string{"iwr", "invoke-webrequest"}},
+	{label: "invoke-expression", tokens: []string{"invoke-expression", "iex"}},
+	{label: "certutil", tokens: []string{"certutil"}},
+	{label: "mshta", tokens: []string{"mshta"}},
+	{label: "base64", tokens: []string{"base64", "frombase64string", "-encodedcommand"}},
+	{label: "bitsadmin", tokens: []string{"bitsadmin"}},
+	{label: "wscript", tokens: []string{"wscript", "cscript"}},
+	{label: "regsvr32", tokens: []string{"regsvr32"}},
+	{label: "rundll32", tokens: []string{"rundll32"}},
+	{label: "schtasks", tokens: []string{"schtasks"}},
+	{label: "downloadstring", tokens: []string{"downloadstring", "downloadfile", "net.webclient"}},
+}
+
+func extractScriptIndicators(text string) []string {
+	if text == "" {
+		return nil
+	}
+	lower := strings.ToLower(text)
+	var found []string
+	for _, spec := range scriptIndicatorSpecs {
+		for _, tok := range spec.tokens {
+			if containsScriptToken(lower, tok) {
+				found = append(found, spec.label)
+				break
+			}
+		}
+	}
+	return found
+}
+
+func isScriptIdentChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+func containsScriptToken(lower, tok string) bool {
+	if tok == "" || len(lower) < len(tok) {
+		return false
+	}
+	off := 0
+	for {
+		idx := strings.Index(lower[off:], tok)
+		if idx < 0 {
+			return false
+		}
+		start := off + idx
+		end := start + len(tok)
+		leftOK := start == 0 || !isScriptIdentChar(lower[start-1])
+		if tok[0] == '-' && start > 0 && lower[start-1] != ' ' && lower[start-1] != '\t' && lower[start-1] != '\n' && lower[start-1] != '\r' {
+			leftOK = false
+		}
+		rightOK := end == len(lower) || !isScriptIdentChar(lower[end])
+		if leftOK && rightOK {
+			return true
+		}
+		off = start + 1
+		if off >= len(lower) {
+			return false
+		}
+	}
 }

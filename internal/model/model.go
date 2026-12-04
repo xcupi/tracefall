@@ -1020,6 +1020,11 @@ const (
 	// ArtifactAndroidAPK covers static Android APK archive triage
 	// (binary AndroidManifest.xml permissions/components and DEX URL/C2 scan).
 	ArtifactAndroidAPK = "android_apk"
+
+	// ArtifactBrowserExtension covers Chromium/Firefox browser extension
+	// inventory (Preferences, Secure Preferences, extension manifest.json)
+	// and Native Messaging Host manifest JSON registrations.
+	ArtifactBrowserExtension = "browser_extension"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -1984,6 +1989,26 @@ const (
 	// shutdown.log lingering client, ADB key authorization, Powerlog/UsageStats
 	// app activity, or Wi-Fi network history records.
 	EventMobileSystemLifecycle = "mobile_system_lifecycle"
+
+	// EventMinidumpException records crash exception context recovered from a
+	// Windows Minidump ExceptionStream, ThreadContext, and bounded stack scan
+	// (exception code, faulting module+RVA, dereference target, registers, and
+	// raw call-stack module return addresses).
+	EventMinidumpException = "minidump_exception"
+
+	// EventWebSocketSession records an RFC 6455 WebSocket session upgraded
+	// from HTTP 101 Switching Protocols in a network packet capture, including
+	// directional frame/byte counts, opcodes, entropy, and bounded previews.
+	EventWebSocketSession = "websocket_session"
+
+	// EventBrowserExtension records an installed or unpacked Chromium/Firefox
+	// browser extension extracted from Preferences, Secure Preferences, or an
+	// extension manifest.json (permissions, host access, service worker, origin).
+	EventBrowserExtension = "browser_extension"
+
+	// EventBrowserNativeHost records a browser Native Messaging Host JSON
+	// manifest bridging a browser extension to an OS executable via stdio.
+	EventBrowserNativeHost = "browser_native_host"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits
