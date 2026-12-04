@@ -452,8 +452,11 @@ var (
 	rePHPProcOpen        = regexp.MustCompile(`(?i)\bproc_open\s*\(`)
 	rePHPSocketFunc      = regexp.MustCompile(`(?i)\b(?:fsockopen|socket_create|stream_socket_client)\s*\(`)
 	rePHPShellBin        = regexp.MustCompile(`(?i)(?:/bin/(?:ba|da|z|a)?sh\b|cmd\.exe\b)`)
-	rePHPExecSink        = regexp.MustCompile(`(?i)\b(?:eval|assert|system|shell_exec|passthru|proc_open)\s*\(`)
+	rePHPExecSink        = regexp.MustCompile(`(?i)\b(?:eval|assert|system|shell_exec|passthru|proc_open|create_function|call_user_func(?:_array)?)\s*\(`)
 	rePHPSuperGlobal     = regexp.MustCompile(`(?i)\$_(?:POST|GET|REQUEST|COOKIE)\s*\[`)
+	rePHPInputStream     = regexp.MustCompile(`(?i)php://input\b`)
+	rePHPDecodePrimitive = regexp.MustCompile(`(?i)\b(?:base64_decode|gzuncompress|gzinflate|str_rot13|hex2bin)\s*\(`)
+	rePHPCreateFunction  = regexp.MustCompile(`(?i)\bcreate_function\b`)
 )
 
 func detectPHPWebshell(orig, combined string, deob deobfuscateResult) ([]string, string) {
@@ -478,10 +481,38 @@ func detectPHPWebshell(orig, combined string, deob deobfuscateResult) ([]string,
 	if rePHPSocketFunc.MatchString(combined) && (rePHPShellBin.MatchString(combined) || rePHPProcOpen.MatchString(combined) || rePHPExecSink.MatchString(combined)) {
 		add("php_reverse_shell")
 	}
-	// If deobfuscated PHP payload itself contains execution sinks + superglobals.
+
+	hasInputStream := rePHPInputStream.MatchString(combined)
+	hasDecodePrim := rePHPDecodePrimitive.MatchString(combined)
+	hasCreateFunc := rePHPCreateFunction.MatchString(combined)
+	hasExecSink := rePHPExecSink.MatchString(combined)
+	hasSuperGlobal := rePHPSuperGlobal.MatchString(combined)
+
+	if hasInputStream && hasDecodePrim && (hasExecSink || hasCreateFunc || deob.PHPResolvedVarCall) {
+		add("php_input_stream_exec")
+	}
+	if hasCreateFunc && (hasInputStream || hasSuperGlobal || hasDecodePrim || deob.PHPResolvedVarCall) {
+		add("php_dynamic_create_function")
+	}
+
+	if len(deob.PHPResolvedFuncs) > 0 {
+		hasResolvedExec := false
+		for _, fn := range deob.PHPResolvedFuncs {
+			switch fn {
+			case "create_function", "eval", "assert", "system", "shell_exec", "passthru", "exec", "popen", "proc_open", "pcntl_exec", "call_user_func", "call_user_func_array":
+				hasResolvedExec = true
+			}
+		}
+		if hasResolvedExec && (deob.PHPResolvedVarCall || hasInputStream || hasSuperGlobal || hasDecodePrim) {
+			add("php_obfuscated_str_replace_loader")
+		}
+	}
+
+	// If deobfuscated PHP payload itself contains execution sinks + superglobals or php://input.
 	if len(deob.DecodedChunks) > 0 {
 		decoded := strings.Join(deob.DecodedChunks, "\n")
-		if rePHPExecSink.MatchString(decoded) && (rePHPSuperGlobal.MatchString(decoded) || rePHPShellBin.MatchString(decoded)) {
+		if (rePHPExecSink.MatchString(decoded) || rePHPCreateFunction.MatchString(decoded)) &&
+			(rePHPSuperGlobal.MatchString(decoded) || rePHPShellBin.MatchString(decoded) || rePHPInputStream.MatchString(decoded)) {
 			add("php_deobfuscated_webshell")
 		}
 	}

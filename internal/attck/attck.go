@@ -168,6 +168,11 @@ var registry = map[string]Technique{
 		Tactic: "Defense Evasion",
 		URL:    "https://attack.mitre.org/techniques/T1562/002/",
 	},
+	"T1485": {
+		ID: "T1485", Name: "Data Destruction",
+		Tactic: "Impact",
+		URL:    "https://attack.mitre.org/techniques/T1485/",
+	},
 	"T1486": {
 		ID: "T1486", Name: "Data Encrypted for Impact",
 		Tactic: "Impact",

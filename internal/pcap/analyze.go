@@ -35,6 +35,7 @@ type Limits struct {
 	MaxWebSockets    int
 	MaxLDAPOps       int
 	MaxMySQL         int
+	MaxRedis         int
 	KeyLog           *KeyLog // optional read-only SSLKEYLOGFILE secrets
 }
 
@@ -47,7 +48,7 @@ func DefaultLimits() Limits {
 		MaxDCERPC: defaultMaxDCERPC, MaxDHCP: defaultMaxDHCP, MaxARP: defaultMaxARP, MaxICMP: defaultMaxICMP,
 		MaxTDS: defaultMaxTDS, MaxHTTP2: defaultMaxHTTP2, MaxTunnels: defaultMaxTunnels, MaxObjects: defaultMaxObjects,
 		MaxReverseShells: defaultMaxRevShells, MaxWebSockets: defaultMaxWebSockets,
-		MaxLDAPOps: defaultMaxLDAPOps, MaxMySQL: defaultMaxMySQL,
+		MaxLDAPOps: defaultMaxLDAPOps, MaxMySQL: defaultMaxMySQL, MaxRedis: defaultMaxRedis,
 	}
 }
 
@@ -129,6 +130,9 @@ func (a *analyzer) recordSession(f *flow) {
 	}
 	if f.mysql != nil {
 		a.flushMySQL(f)
+	}
+	if f.redis != nil {
+		a.flushRedis(f)
 	}
 	if f.tlsRec != nil {
 		if isKnownDoHHost(f.tlsRec.ServerName) {
@@ -282,6 +286,7 @@ type Analysis struct {
 	WebSockets    []WebSocketSession
 	LDAP          []LDAPRecord
 	MySQL         []MySQLRecord
+	Redis         []RedisRecord
 	Clock         []ClockObservation
 	Notes         []string
 	Err           error // set when the read ended early; everything before it is valid
@@ -357,6 +362,8 @@ type flow struct {
 	ldapBuf           []byte
 	isMySQL           bool
 	mysql             *mysqlState
+	isRedis           bool
+	redis             *redisState
 	isDNSTCP          bool
 	isKerberos        bool
 	rpcCtx            map[uint16]rpcBoundIface
@@ -494,14 +501,14 @@ var udpServerPorts = map[uint16]bool{
 var tcpServerPorts = map[uint16]bool{
 	20: true, 21: true, 22: true, 23: true, 25: true, 53: true, 80: true, 88: true, 110: true, 135: true, 139: true,
 	143: true, 389: true, 443: true, 445: true, 465: true, 587: true, 636: true, 993: true, 995: true, 1433: true,
-	3268: true, 3306: true, 3389: true, 5432: true, 5985: true, 5986: true, 8080: true, 8443: true,
+	3268: true, 3306: true, 3389: true, 5432: true, 5985: true, 5986: true, 6379: true, 8080: true, 8443: true,
 }
 
 func hintFor(proto uint8, port uint16) string {
 	names := map[uint16]string{
 		22: "ssh", 23: "telnet", 25: "smtp", 53: "dns", 80: "http", 88: "kerberos", 110: "pop3", 123: "ntp", 135: "msrpc",
 		137: "netbios-ns", 139: "netbios-ssn", 143: "imap", 389: "ldap", 443: "https", 445: "smb", 636: "ldaps", 1433: "mssql",
-		3268: "ldap-gc", 3306: "mysql", 3389: "rdp", 5353: "mdns", 5355: "llmnr", 5432: "postgres", 5985: "winrm", 5986: "winrm-tls", 8080: "http-alt",
+		3268: "ldap-gc", 3306: "mysql", 3389: "rdp", 5353: "mdns", 5355: "llmnr", 5432: "postgres", 5985: "winrm", 5986: "winrm-tls", 6379: "redis", 8080: "http-alt",
 	}
 	return names[port]
 }
@@ -640,6 +647,7 @@ func (a *analyzer) finish() {
 	sort.SliceStable(a.an.WebSockets, func(i, j int) bool { return a.an.WebSockets[i].FirstTS.Before(a.an.WebSockets[j].FirstTS) })
 	sort.SliceStable(a.an.LDAP, func(i, j int) bool { return a.an.LDAP[i].Time.Before(a.an.LDAP[j].Time) })
 	sort.SliceStable(a.an.MySQL, func(i, j int) bool { return a.an.MySQL[i].Time.Before(a.an.MySQL[j].Time) })
+	sort.SliceStable(a.an.Redis, func(i, j int) bool { return a.an.Redis[i].Time.Before(a.an.Redis[j].Time) })
 	sort.SliceStable(a.an.ICMP, func(i, j int) bool {
 		if !a.an.ICMP[i].First.Equal(a.an.ICMP[j].First) {
 			return a.an.ICMP[i].First.Before(a.an.ICMP[j].First)

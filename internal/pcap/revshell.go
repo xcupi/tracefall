@@ -152,12 +152,12 @@ func (d *revShellDir) timeAt(off int) time.Time {
 }
 
 func isKnownNonShellFlow(f *flow) bool {
-	if f.isHTTP || f.isTLS || f.rdp || f.isSSH || f.isSMB || f.isFTP || f.isSMTP || f.isTDS || f.isHTTP2 || f.isLDAP || f.isMySQL || f.isKerberos || f.socks5Confirmed {
+	if f.isHTTP || f.isTLS || f.rdp || f.isSSH || f.isSMB || f.isFTP || f.isSMTP || f.isTDS || f.isHTTP2 || f.isLDAP || f.isMySQL || f.isRedis || f.isKerberos || f.socks5Confirmed {
 		return true
 	}
 	if f.conv != nil {
 		switch f.conv.Application {
-		case "http", "http2", "tls", "rdp", "ssh", "smb2", "ftp", "smtp", "kerberos", "mssql_tds", "ldap", "mysql", "socks4", "socks5", "openwire":
+		case "http", "http2", "tls", "rdp", "ssh", "smb2", "ftp", "smtp", "kerberos", "mssql_tds", "ldap", "mysql", "redis", "socks4", "socks5", "openwire":
 			return true
 		}
 	}

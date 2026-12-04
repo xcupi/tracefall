@@ -87,16 +87,17 @@ func (a *analyzer) tcp(t time.Time, d Decoded) {
 			}
 			a.inspectLDAP(f, toServer, t, d.Payload)
 			a.inspectMySQL(f, toServer, t, d.Payload)
+			a.inspectRedis(f, toServer, t, d.Payload)
 			a.inspectHTTP2(f, toServer, t, d.Payload)
 			if !f.isHTTP2 {
 				a.inspectSOCKS(f, toServer, t, d.Payload)
 			}
 			a.inspectTDS(f, toServer, t, d.Payload)
 			a.inspectSMB2(f, t, d.Payload)
-			if !f.isSMB && !f.isFTP && !f.isSMTP && !f.isTDS && !f.isLDAP && !f.isMySQL {
+			if !f.isSMB && !f.isFTP && !f.isSMTP && !f.isTDS && !f.isLDAP && !f.isMySQL && !f.isRedis {
 				a.inspectDCERPC(f, t, "tcp_rpc", d.Payload)
 			}
-			if !f.isSMB && !f.isLDAP && !f.isMySQL && (f.conv == nil || f.conv.Application != "tls") && f.openWireProbes < maxOpenWireProbes {
+			if !f.isSMB && !f.isLDAP && !f.isMySQL && !f.isRedis && (f.conv == nil || f.conv.Application != "tls") && f.openWireProbes < maxOpenWireProbes {
 				f.openWireProbes++
 				a.inspectOpenWire(f, d.Payload)
 			}

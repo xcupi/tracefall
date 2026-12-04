@@ -38,6 +38,8 @@ type deobfuscateResult struct {
 	ConstCount         int
 	ArrayCount         int
 	EncodedBlobCount   int
+	PHPResolvedFuncs   []string // dangerous PHP function names reconstructed via str_replace/concat
+	PHPResolvedVarCall bool     // true when a reconstructed PHP function variable is invoked as $var(...)
 }
 
 var (
@@ -185,6 +187,29 @@ func deobfuscate(ext string, data []byte) deobfuscateResult {
 
 	working := orig
 	isBatch := ext == ".bat" || ext == ".cmd"
+	isPHP := ext == ".php" || ext == ".phtml" || ext == ".php5" || strings.Contains(strings.ToLower(orig), "<?php")
+
+	// Pre-pass for PHP: resolve literal string assignments, PHP dot-concatenation,
+	// and str_replace($search, $replace, $expr) obfuscation (common in Weevely,
+	// b374k, and custom PHP variable-function webshell loaders).
+	if isPHP {
+		phpRes := deobfuscatePHPStrReplace(working)
+		if phpRes.applied {
+			addStage("php_str_replace")
+			res.PHPResolvedFuncs = phpRes.resolvedFuncs
+			res.PHPResolvedVarCall = phpRes.resolvedVarCall
+			for _, chunk := range phpRes.chunks {
+				if addChunk(chunk) {
+					if len(working) < maxDeobfuscatedBytes*2 {
+						working = working + "\n" + chunk
+						if len(working) > maxDeobfuscatedBytes*2 {
+							working = truncateUTF8(working, maxDeobfuscatedBytes*2)
+						}
+					}
+				}
+			}
+		}
+	}
 
 	for pass := 0; pass < maxDeobfuscationPasses; pass++ {
 		changed := false
@@ -774,4 +799,343 @@ func truncateUTF8(s string, maxBytes int) string {
 		maxBytes--
 	}
 	return s[:maxBytes]
+}
+
+// ---------------- Generic PHP str_replace & Variable-Function Reconstruction ----------------
+
+const (
+	maxPHPVars          = 200
+	maxPHPVarBytes      = 64 << 10
+	maxPHPStrReplaces   = 64
+	maxPHPResolvedBytes = 128 << 10
+)
+
+var phpDangerousFuncNames = map[string]bool{
+	"create_function":      true,
+	"eval":                 true,
+	"assert":               true,
+	"system":               true,
+	"shell_exec":           true,
+	"passthru":             true,
+	"exec":                 true,
+	"popen":                true,
+	"proc_open":            true,
+	"pcntl_exec":           true,
+	"call_user_func":       true,
+	"call_user_func_array": true,
+	"preg_replace":         true,
+	"base64_decode":        true,
+	"gzinflate":            true,
+	"gzuncompress":         true,
+}
+
+type phpStrReplaceResult struct {
+	applied         bool
+	chunks          []string
+	resolvedFuncs   []string
+	resolvedVarCall bool
+}
+
+// deobfuscatePHPStrReplace statically resolves bounded PHP string variable
+// assignments ($v = '...' / "..."), dot-concatenation ($a.$b), and
+// str_replace($needle, $repl, $expr) calls, plus checks whether any variable
+// holding a reconstructed dangerous PHP execution primitive is invoked via
+// variable-function syntax ($fn(...)).
+func deobfuscatePHPStrReplace(src string) phpStrReplaceResult {
+	var out phpStrReplaceResult
+	if len(src) == 0 || !strings.Contains(strings.ToLower(src), "str_replace") {
+		return out
+	}
+
+	vars := make(map[string]string, 32)
+	dangerousVars := make(map[string]string, 8)
+	funcSeen := make(map[string]bool, 8)
+	chunkSeen := make(map[string]bool, 16)
+	totalResolved := 0
+	replaceCount := 0
+
+	recordFunc := func(name string) {
+		low := strings.ToLower(strings.TrimSpace(name))
+		if phpDangerousFuncNames[low] && !funcSeen[low] {
+			funcSeen[low] = true
+			out.resolvedFuncs = append(out.resolvedFuncs, low)
+		}
+	}
+
+	recordChunk := func(val string) {
+		trimmed := strings.TrimSpace(val)
+		if len(trimmed) < 8 || chunkSeen[trimmed] || !isMostlyPrintable(trimmed) {
+			return
+		}
+		if totalResolved+len(trimmed) > maxPHPResolvedBytes {
+			return
+		}
+		chunkSeen[trimmed] = true
+		totalResolved += len(trimmed)
+		out.chunks = append(out.chunks, trimmed)
+	}
+
+	// Scan PHP statements sequentially so variable assignments feed subsequent
+	// str_replace(...) calls in declaration order.
+	n := len(src)
+	for i := 0; i < n; i++ {
+		if src[i] != '$' {
+			continue
+		}
+		// Parse variable name $ident
+		vStart := i
+		j := i + 1
+		if j >= n || !isPHPIdentStart(src[j]) {
+			continue
+		}
+		j++
+		for j < n && isPHPIdentChar(src[j]) {
+			j++
+		}
+		varName := src[vStart:j]
+
+		// Skip whitespace
+		k := skipPHPWS(src, j)
+
+		// Check variable-function invocation: $varName(
+		if k < n && src[k] == '(' {
+			if _, isDangerous := dangerousVars[varName]; isDangerous {
+				out.resolvedVarCall = true
+			}
+			continue
+		}
+
+		// Check assignment: $varName = <rhs>;
+		if k >= n || src[k] != '=' || (k+1 < n && src[k+1] == '=') {
+			continue
+		}
+		rhsStart := skipPHPWS(src, k+1)
+		if rhsStart >= n {
+			continue
+		}
+
+		// Case A: $var = str_replace(arg1, arg2, arg3)
+		if hasFoldPrefix(src[rhsStart:], "str_replace") {
+			openIdx := skipPHPWS(src, rhsStart+len("str_replace"))
+			if openIdx < n && src[openIdx] == '(' && replaceCount < maxPHPStrReplaces {
+				args, endIdx, ok := parsePHPCallArgs(src, openIdx)
+				if ok && len(args) >= 3 {
+					needle, ok1 := evalPHPStringExpr(args[0], vars)
+					repl, ok2 := evalPHPStringExpr(args[1], vars)
+					hay, ok3 := evalPHPStringExpr(args[2], vars)
+					if ok1 && ok2 && ok3 && needle != "" && strings.Contains(hay, needle) {
+						resolved := strings.ReplaceAll(hay, needle, repl)
+						replaceCount++
+						out.applied = true
+						if len(vars) < maxPHPVars && len(resolved) <= maxPHPVarBytes {
+							vars[varName] = resolved
+						}
+						lowRes := strings.ToLower(strings.TrimSpace(resolved))
+						if phpDangerousFuncNames[lowRes] {
+							dangerousVars[varName] = lowRes
+							recordFunc(lowRes)
+							recordChunk(resolved)
+						} else if len(resolved) >= 16 {
+							recordChunk(resolved)
+						}
+						i = endIdx
+						continue
+					}
+				}
+			}
+		}
+
+		// Case B: $var = 'literal' . "literal" . $other;
+		if len(vars) < maxPHPVars {
+			val, endIdx, ok := parsePHPStringExprUntilDelim(src, rhsStart, ';', vars)
+			if ok && len(val) <= maxPHPVarBytes {
+				vars[varName] = val
+				lowVal := strings.ToLower(strings.TrimSpace(val))
+				if phpDangerousFuncNames[lowVal] {
+					dangerousVars[varName] = lowVal
+				}
+				i = endIdx
+			}
+		}
+	}
+
+	return out
+}
+
+func isPHPIdentStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+func isPHPIdentChar(c byte) bool {
+	return isPHPIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+func skipPHPWS(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	return i
+}
+
+func hasFoldPrefix(s, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	return strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+// parsePHPStringLiteral parses a single- or double-quoted PHP string literal
+// starting at index i and returns its unescaped contents and the next index.
+func parsePHPStringLiteral(s string, i int) (string, int, bool) {
+	if i >= len(s) || (s[i] != '\'' && s[i] != '"') {
+		return "", i, false
+	}
+	quote := s[i]
+	i++
+	var b strings.Builder
+	for i < len(s) {
+		c := s[i]
+		if c == '\\' && i+1 < len(s) {
+			nxt := s[i+1]
+			if quote == '\'' {
+				if nxt == '\'' || nxt == '\\' {
+					b.WriteByte(nxt)
+					i += 2
+					continue
+				}
+				b.WriteByte('\\')
+				i++
+				continue
+			}
+			switch nxt {
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 't':
+				b.WriteByte('\t')
+			case '\\', '"', '$':
+				b.WriteByte(nxt)
+			default:
+				b.WriteByte('\\')
+				b.WriteByte(nxt)
+			}
+			i += 2
+			continue
+		}
+		if c == quote {
+			return b.String(), i + 1, true
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return "", i, false
+}
+
+// parsePHPCallArgs splits top-level comma-separated argument expressions inside
+// a balanced '(' ... ')' starting at openIdx.
+func parsePHPCallArgs(s string, openIdx int) ([]string, int, bool) {
+	if openIdx >= len(s) || s[openIdx] != '(' {
+		return nil, openIdx, false
+	}
+	depth := 1
+	argStart := openIdx + 1
+	var args []string
+	for i := openIdx + 1; i < len(s); i++ {
+		c := s[i]
+		if c == '\'' || c == '"' {
+			_, nextIdx, ok := parsePHPStringLiteral(s, i)
+			if !ok {
+				return nil, openIdx, false
+			}
+			i = nextIdx - 1
+			continue
+		}
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				args = append(args, strings.TrimSpace(s[argStart:i]))
+				return args, i, true
+			}
+		case ',':
+			if depth == 1 {
+				args = append(args, strings.TrimSpace(s[argStart:i]))
+				argStart = i + 1
+			}
+		}
+	}
+	return nil, openIdx, false
+}
+
+// evalPHPStringExpr evaluates a PHP expression consisting solely of quoted
+// string literals and previously resolved $variables joined by '.'.
+func evalPHPStringExpr(expr string, vars map[string]string) (string, bool) {
+	val, endIdx, ok := parsePHPStringExprUntilDelim(expr, 0, 0, vars)
+	if !ok {
+		return "", false
+	}
+	if skipPHPWS(expr, endIdx) != len(expr) {
+		return "", false
+	}
+	return val, true
+}
+
+func parsePHPStringExprUntilDelim(s string, start int, delim byte, vars map[string]string) (string, int, bool) {
+	var b strings.Builder
+	i := skipPHPWS(s, start)
+	parts := 0
+	for i < len(s) {
+		if s[i] == '\'' || s[i] == '"' {
+			lit, nextIdx, ok := parsePHPStringLiteral(s, i)
+			if !ok {
+				return "", start, false
+			}
+			if b.Len()+len(lit) > maxPHPVarBytes {
+				return "", start, false
+			}
+			b.WriteString(lit)
+			i = skipPHPWS(s, nextIdx)
+			parts++
+		} else if s[i] == '$' && i+1 < len(s) && isPHPIdentStart(s[i+1]) {
+			j := i + 2
+			for j < len(s) && isPHPIdentChar(s[j]) {
+				j++
+			}
+			vname := s[i:j]
+			val, exists := vars[vname]
+			if !exists {
+				return "", start, false
+			}
+			if b.Len()+len(val) > maxPHPVarBytes {
+				return "", start, false
+			}
+			b.WriteString(val)
+			i = skipPHPWS(s, j)
+			parts++
+		} else {
+			return "", start, false
+		}
+
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '.' {
+			i = skipPHPWS(s, i+1)
+			continue
+		}
+		if delim != 0 && s[i] == delim {
+			return b.String(), i, parts > 0
+		}
+		if delim == 0 {
+			return b.String(), i, parts > 0
+		}
+		return "", start, false
+	}
+	if delim != 0 {
+		return "", start, false
+	}
+	return b.String(), i, parts > 0
 }

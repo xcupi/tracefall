@@ -1481,6 +1481,7 @@ const EVENT_CATEGORIES = {
   git_secret: "account",
   network_ldap: "network",
   network_mysql: "network",
+  network_redis: "network",
   disk_ads_stream: "filesystem",
 };
 const EVENT_CATEGORY_LABELS = {

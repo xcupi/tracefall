@@ -2263,6 +2263,14 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Standard HTTP traffic on other ports or URIs is excluded; remote WinRM /wsman sessions are a primary lateral movement channel, and non-native scripting clients or privileged plaintext :5985 sessions are high-confidence operator indicators.",
 		Techniques: []string{"T1021.006"},
 	},
+	"network-redis-abuse": {
+		Title:        "Redis RESP remote code execution, rogue replication, or file-overwrite abuse",
+		Detects:      "A packet capture recording high-risk cleartext Redis RESP commands (MODULE LOAD/EXEC, rogue SLAVEOF/REPLICAOF synchronization, CONFIG SET dir/dbfilename arbitrary file write, SSH key/cron/webshell staging, Lua EVAL/SCRIPT LOAD, FLUSHALL/FLUSHDB, ACL modification, or >= 10 AUTH brute-force attempts).",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"Rogue replication (SLAVEOF/REPLICAOF), MODULE LOAD/EXEC, or CONFIG SET dir/dbfilename file-overwrite attempt (severity and confidence to high)", "Combined rogue replication + MODULE LOAD/EXEC or CONFIG SET dir/dbfilename + SAVE/BGSAVE/payload staging (severity to critical, confidence to high)"},
+		Basis:      "Routine cache reads/heartbeats (PING, GET, SELECT, INFO, SLAVEOF NO ONE) produce zero findings; Redis rogue-master replication, shared-object module loading, and CONFIG SET dir/dbfilename disk flushes are canonical enterprise Linux/cloud RCE vectors.",
+		Techniques: []string{"T1190", "T1059", "T1505", "T1098.004", "T1053.003", "T1485", "T1110"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

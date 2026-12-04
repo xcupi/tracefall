@@ -249,6 +249,9 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 	if len(an.MySQL) > 0 {
 		sum["mysql_queries"] = strconv.Itoa(len(an.MySQL))
 	}
+	if len(an.Redis) > 0 {
+		sum["redis_commands"] = strconv.Itoa(len(an.Redis))
+	}
 	if omitted > 0 {
 		sum["conversations_omitted"] = strconv.Itoa(omitted)
 	}
@@ -1085,6 +1088,37 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			NetworkDestPort: int(mq.ServerPort),
 			Extra:           ex,
 		}, fmt.Sprintf("mysql:%d", i+1), summary)
+	}
+
+	// ---- Redis RESP administrative & abuse commands (TCP/6379 or confirmed RESP2)
+	for i, rd := range an.Redis {
+		ex := map[string]string{
+			"protocol":      "redis",
+			"redis_command": rd.Command,
+			"client_port":   port(rd.ClientPort),
+			"server_port":   port(rd.ServerPort),
+		}
+		if rd.Args != "" {
+			ex["redis_args"] = rd.Args
+		}
+		if len(rd.Indicators) > 0 {
+			ex["redis_indicators"] = strings.Join(rd.Indicators, ",")
+		}
+		cmdLine := rd.Command
+		if rd.Args != "" {
+			cmdLine = rd.Command + " " + rd.Args
+		}
+		summary := fmt.Sprintf("redis %s %s:%d -> %s:%d indicators=%s args=%q",
+			rd.Command, rd.Client, rd.ClientPort, rd.Server, rd.ServerPort, strings.Join(rd.Indicators, ","), rd.Args)
+		b.add(model.Event{
+			Timestamp:       rd.Time.UTC(),
+			EventType:       model.EventNetworkRedis,
+			CommandLine:     cmdLine,
+			NetworkSource:   rd.Client.String(),
+			NetworkDest:     rd.Server.String(),
+			NetworkDestPort: int(rd.ServerPort),
+			Extra:           ex,
+		}, fmt.Sprintf("redis:%d", i+1), summary)
 	}
 	return b.out
 }

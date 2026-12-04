@@ -2083,6 +2083,10 @@ const (
 	// on TCP/3306 in a packet capture.
 	EventNetworkMySQL = "network_mysql"
 
+	// EventNetworkRedis records a security-relevant cleartext Redis RESP
+	// command observed in a packet capture.
+	EventNetworkRedis = "network_redis"
+
 	// EventDiskADS records a named NTFS Alternate Data Stream (other than
 	// Zone.Identifier) discovered inside a disk image or volume.
 	EventDiskADS = "disk_ads_stream"
