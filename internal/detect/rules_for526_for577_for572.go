@@ -514,15 +514,18 @@ func (r netPCAPTransferredExecutableOrMasquerade) Evaluate(events []model.Event)
 		magic := strings.ToLower(strings.TrimSpace(e.Extra["magic_type"]))
 		ent, _ := strconv.ParseFloat(e.Extra["entropy"], 64)
 		sz, _ := strconv.ParseUint(e.Extra["byte_size"], 10, 64)
+		httpHost := strings.ToLower(strings.TrimSpace(e.Extra["http_host"]))
 
 		var reason string
 		isCrit := false
 		if mismatch {
-			reason = fmt.Sprintf("executable (%s) masquerading as %q (%s)", magic, e.Extra["filename"], e.Extra["content_type"])
+			reason = fmt.Sprintf("payload (%s) masquerading as %q (%s)", magic, e.Extra["filename"], e.Extra["content_type"])
 			isCrit = true
 		} else if magic == "pe" || magic == "elf" || magic == "macho" {
-			reason = fmt.Sprintf("binary executable (%s) transferred as %q (%d bytes)", magic, e.Extra["filename"], sz)
-		} else if sz >= 8192 && ent >= 7.5 {
+			if !isVerifiedOSUpdateHost(httpHost) {
+				reason = fmt.Sprintf("binary executable (%s) transferred as %q (%d bytes)", magic, e.Extra["filename"], sz)
+			}
+		} else if sz >= 8192 && ent >= 7.5 && !isBenignHighEntropyMediaOrPackage(magic, httpHost, e.Extra["filename"]) {
 			reason = fmt.Sprintf("high-entropy (%0.2f) payload %q (%d bytes)", ent, e.Extra["filename"], sz)
 		}
 		if reason == "" {

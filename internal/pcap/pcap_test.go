@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/netip"
 	"strings"
@@ -386,10 +387,11 @@ func TestHTTP_OutOfOrderAndRetransmission(t *testing.T) {
 }
 
 func TestHTTP_AGapMeansNoHash(t *testing.T) {
-	body := exeBody(2000)
+	bodySize := 1000 + (maxReorderSegs+4)*20
+	body := exeBody(bodySize)
 	k := newConn("10.0.0.5", "203.0.113.9", 50003, 80)
 	k.data(true, []byte("GET /x HTTP/1.1\r\nHost: h\r\n\r\n"))
-	full := append([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2000\r\n\r\n"), body...)
+	full := append([]byte(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", bodySize)), body...)
 	base := k.sseq
 	send := func(off int, p []byte) {
 		pkt := tcpSeg(80, 50003, base+uint32(off), k.cseq, FlagACK, p)

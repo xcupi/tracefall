@@ -836,6 +836,41 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Extracts installed or sideloaded browser extensions from Preferences, Secure Preferences, and MV2/MV3 manifest.json files along with Native Messaging Host stdio JSON registrations.",
 		note: "Distinguishes built-in browser components from unpacked/sideloaded extensions and flags high-risk permissions (nativeMessaging, cookies, scripting, broad host access) and user-writable native host bridges.",
 	},
+	model.ArtifactEmailMessage: {
+		label: "Email Message & MIME Attachments (.eml)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Parses RFC 5322 email headers, sender authentication metadata, and MIME attachments while triaging embedded HTML smuggling and script payloads.",
+		note: "Uses bounded pure-Go MIME decoding; records attachment SHA-256 hashes, double-extension checks, and static triage indicators.",
+	},
+	model.ArtifactOfficeDocument: {
+		label: "Office Document Macro & Template Triage (.doc/.docm/.xls/.xlsm)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Inspects OOXML and legacy OLE2 Office files for MS-OVBA compressed VBA macros, Excel 4.0 XLM macrosheets, external templates, DDEAUTO fields, and hidden docVars/AlternativeText payloads.",
+		note: "Static pure-Go inspection without executing macros; clean benign documents emit zero events.",
+	},
+	model.ArtifactScriptFile: {
+		label: "Standalone Script, Webshell & Plasmoid Static Triage", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Performs bounded static triage and iterative deobfuscation on standalone PowerShell, Bash, HTA, VBScript, JScript, Batch, server-side webshells, HTML smuggling files, and KDE Plasma plasmoids.",
+		note: "Strict anti-noise gating ensures only files with concrete malicious execution, persistence, or obfuscation indicators emit events.",
+	},
+	model.ArtifactMMCConsole: {
+		label: "Microsoft Management Console (.msc)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Tolerantly parses MMC XML files and StringTables to surface GrimResource (CVE-2024-43572) apds.dll/res:// redirects, XSLT transformNode abuse, and embedded scripts.",
+		note: "Handles malformed inner HTML/XML inside StringTables without failing strict XML parsing.",
+	},
+	model.ArtifactOneNoteDocument: {
+		label: "Microsoft OneNote Embedded Attachments (.one)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Carves MS-ONESTORE FileDataStoreObject attachments from .one files to identify embedded scripts/executables and Unicode filename extension spoofing.",
+		note: "Pure-Go bounded carving with SHA-256 hashing and script indicator extraction.",
+	},
+	model.ArtifactBrowserCredentials: {
+		label: "Browser Saved Credentials Metadata & DPAPI Keys", family: FamilyBrowser, priority: PriorityHigh,
+		why:  "Extracts plaintext origin/username metadata from Chromium Login Data, Firefox logins.json and formhistory.sqlite, and catalogs Windows DPAPI master key GUIDs.",
+		note: "Metadata-only triage; never decrypts or cracks protected password blobs.",
+	},
+	model.ArtifactGitRepository: {
+		label: "Git Repository Commit History Secret Triage", family: FamilyLog, priority: PriorityMedium,
+		why:  "Inspects .git loose objects and reflogs to surface leaked API tokens, private keys, or credential-removal commits retained in git history.",
+		note: "Bounded zlib decompression with secret redaction; routine source blobs emit zero events.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

@@ -147,6 +147,79 @@ func TestMemory_NestedDumpsNeedMemoryMagicAndSize(t *testing.T) {
 	}
 }
 
+func TestMemoryNested_HeaderlessRawDumpAcceptedWhileZipAndDiskMBRRejected(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Small headerless .raw (< 64 MiB) must still be rejected.
+	smallRaw := filepath.Join(dir, "small.raw")
+	if err := os.WriteFile(smallRaw, make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if nestedMemoryCandidate(smallRaw, "small.raw") {
+		t.Fatal("a small .raw file must not be treated as a nested physical memory dump")
+	}
+
+	// 2. Large headerless .raw (page 0 all zeros, >= minNestedDumpBytes) must be accepted.
+	largeRaw := filepath.Join(dir, "memdump.raw")
+	if f, err := os.Create(largeRaw); err != nil {
+		t.Fatal(err)
+	} else {
+		if err := f.Truncate(minNestedDumpBytes); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+	if !nestedMemoryCandidate(largeRaw, "memdump.raw") {
+		t.Fatal("a 64 MiB+ headerless physical RAM .raw dump should be accepted as a nested memory candidate")
+	}
+
+	// 3. Large .raw carrying ZIP magic must be rejected.
+	zipRaw := filepath.Join(dir, "archive.raw")
+	if f, err := os.Create(zipRaw); err != nil {
+		t.Fatal(err)
+	} else {
+		_, _ = f.Write([]byte("PK\x03\x04"))
+		_ = f.Truncate(minNestedDumpBytes)
+		_ = f.Close()
+	}
+	if nestedMemoryCandidate(zipRaw, "archive.raw") {
+		t.Fatal("a .raw file carrying ZIP magic must not be treated as a memory image")
+	}
+
+	// 4. Large .raw carrying a valid MBR disk partition table must be rejected.
+	mbrRaw := filepath.Join(dir, "disk.raw")
+	if f, err := os.Create(mbrRaw); err != nil {
+		t.Fatal(err)
+	} else {
+		var mbr [512]byte
+		// Partition 1 entry at offset 446: NTFS (0x07), start LBA 2048, size 65536 sectors.
+		mbr[446+4] = 0x07
+		mbr[446+8] = 0x00
+		mbr[446+9] = 0x08
+		mbr[446+12] = 0x00
+		mbr[446+13] = 0x00
+		mbr[446+14] = 0x01
+		mbr[510] = 0x55
+		mbr[511] = 0xaa
+		if _, err := f.Write(mbr[:]); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Truncate(minNestedDumpBytes); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+	if !sniffDiskImage(mbrRaw) {
+		t.Fatal("synthetic MBR fixture was not recognized by sniffDiskImage")
+	}
+	if nestedMemoryCandidate(mbrRaw, "disk.raw") {
+		t.Fatal("a .raw file containing an MBR disk partition table must not be treated as a memory image")
+	}
+}
+
 func TestMemory_ResumedPipelineFindsTheNestedImageFromTheCase(t *testing.T) {
 	svc, c, _ := memFixture(t, memDoc(), "unused.vmem")
 	dir, name := nestedMemoryDir(t)

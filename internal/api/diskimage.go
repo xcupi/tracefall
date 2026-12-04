@@ -10,8 +10,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -65,7 +67,243 @@ import (
 // ErrInvalidDiskImage means the image cannot be read as a disk image.
 var ErrInvalidDiskImage = errors.New("the disk image is invalid or cannot be read")
 
-const usnStream = "$J"
+const (
+	usnStream                  = "$J"
+	diskADSParserName          = "diskads@1"
+	maxDiskADSBytes            = 8 << 20 // 8 MiB per named NTFS Alternate Data Stream
+	maxDiskADSEntriesPerVolume = 2000
+)
+
+// benignADSStreams lists common OS/NTFS metadata streams that are not treated
+// as suspicious or user-authored Alternate Data Streams.
+var benignADSStreams = map[string]struct{}{
+	"zone.identifier":            {},
+	"wofcompresseddata":          {},
+	"smartscreen":                {},
+	"oecustomproperty":           {},
+	"summaryinformation":         {},
+	"documentsummaryinformation": {},
+	"encryptable":                {},
+	"afp_afpinfo":                {},
+	"afp_resource":               {},
+	"favicon":                    {},
+	"win32app_1":                 {},
+}
+
+// isInterestingADS reports whether a named NTFS Alternate Data Stream should
+// be preserved, extracted, and emitted as an ADS forensic artifact.
+func isInterestingADS(rel string, st fsvol.Stream) bool {
+	if st.Name == "" || st.Size <= 0 || st.Size > maxDiskADSBytes {
+		return false
+	}
+	// Skip NTFS system metafiles at volume root ($Extend/$UsnJrnl, $Secure, etc.).
+	if strings.HasPrefix(rel, "$") {
+		return false
+	}
+	// Skip internal NTFS metadata streams ($J, $Max, $SDS, $DATA, etc.).
+	if strings.HasPrefix(st.Name, "$") {
+		return false
+	}
+	// Reject path separators or traversal inside stream names.
+	if strings.ContainsAny(st.Name, `/\`) || strings.Contains(st.Name, "..") || strings.ContainsRune(st.Name, 0) {
+		return false
+	}
+	if _, benign := benignADSStreams[strings.ToLower(st.Name)]; benign {
+		return false
+	}
+	return true
+}
+
+// diskExtractedRelPath maps a cataloged evidence path onto a portable relative
+// path under EvidenceDirectory. For NTFS Alternate Data Streams
+// ("vol1/dir/file.dll:hidden.ps1"), ":" is replaced with "__ads__" on disk
+// while the catalog, SourceFile.Path, and emitted events preserve the exact
+// ":stream" NTFS syntax.
+func diskExtractedRelPath(relPath string) string {
+	if !strings.Contains(relPath, ":") {
+		return relPath
+	}
+	return strings.ReplaceAll(relPath, ":", "__ads__")
+}
+
+// splitDiskADSPath splits a cataloged NTFS ADS path ("vol1/dir/file:stream")
+// into its host path ("vol1/dir/file") and stream name ("stream").
+func splitDiskADSPath(relPath string) (hostPath, streamName string, ok bool) {
+	slash := strings.LastIndex(relPath, "/")
+	colon := strings.LastIndex(relPath, ":")
+	if colon <= slash+1 || colon >= len(relPath)-1 {
+		return "", "", false
+	}
+	return relPath[:colon], relPath[colon+1:], true
+}
+
+// classifyDiskADS discovers non-Zone.Identifier named NTFS Alternate Data
+// Streams on an in-use file (0 < size <= 8 MiB) and sniffs each stream's
+// leading bytes so registered parsers can claim matching payloads (e.g.
+// scripts, EVTX, LNK) while unmatched streams still emit EventDiskADS.
+func classifyDiskADS(vol fsvol.Volume, f fsvol.File, registry []parsers.ArtifactParser) []diskEntry {
+	if !f.InUse || f.Orphan || len(f.Streams) == 0 {
+		return nil
+	}
+	rel := strings.TrimPrefix(f.Path, "/")
+	if rel == "" || mirrorOfMFT(rel) {
+		return nil
+	}
+	var out []diskEntry
+	for _, st := range f.Streams {
+		if !isInterestingADS(rel, st) {
+			continue
+		}
+		e := diskEntry{
+			Rel:       rel + ":" + st.Name,
+			Stream:    st.Name,
+			Size:      st.Size,
+			Supported: true,
+		}
+		if vol != nil {
+			if dr, err := vol.OpenStream(f.Record, st.Name); err == nil {
+				buf := make([]byte, parsers.SniffLength)
+				n, _ := dr.ReadAt(buf, 0)
+				if n > 0 {
+					e.Sniff = buf[:n]
+				}
+			}
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// matchDiskADSParser checks whether a registered parser claims a named ADS
+// stream by its full ADS path or by its stream name in the host's directory.
+func matchDiskADSParser(rel, streamName string, header []byte, registry []parsers.ArtifactParser) parsers.ArtifactParser {
+	if p := ingest.MatchParser(rel+":"+streamName, header, registry); p != nil {
+		return p
+	}
+	dir := path.Dir(rel)
+	candidate := streamName
+	if dir != "" && dir != "." {
+		candidate = dir + "/" + streamName
+	}
+	return ingest.MatchParser(candidate, header, registry)
+}
+
+// buildDiskADSEvent constructs a normalized EventDiskADS record and its raw
+// evidence for an extracted NTFS Alternate Data Stream.
+func buildDiskADSEvent(caseID, collectionID string, sf model.SourceFile, absExtractedPath string) (model.Event, model.RawEvidence) {
+	hostPath, streamName, _ := splitDiskADSPath(sf.Path)
+	extra := map[string]string{
+		"ads_host_file":      hostPath,
+		"ads_stream":         streamName,
+		"ads_path":           sf.Path,
+		"ads_size_bytes":     strconv.FormatInt(sf.SizeBytes, 10),
+		"ads_extracted_path": diskExtractedRelPath(sf.Path),
+	}
+	if sf.SHA256 != "" {
+		extra["ads_sha256"] = sf.SHA256
+	}
+	var preview string
+	if absExtractedPath != "" {
+		if f, err := os.Open(absExtractedPath); err == nil {
+			buf := make([]byte, 4096)
+			n, _ := f.Read(buf)
+			_ = f.Close()
+			if n > 0 {
+				preview = printableADSPreview(buf[:n], 512)
+				if preview != "" {
+					extra["ads_preview"] = preview
+				}
+			}
+		}
+	}
+	ref := "ads:" + streamName
+	rawBody := fmt.Sprintf("NTFS Alternate Data Stream %s (size=%d sha256=%s)", sf.Path, sf.SizeBytes, sf.SHA256)
+	if preview != "" {
+		rawBody += "\n" + preview
+	}
+	rawID := uuid.NewString()
+	ev := model.Event{
+		ID:              uuid.NewString(),
+		CaseID:          caseID,
+		CollectionID:    collectionID,
+		SourceFileID:    sf.ID,
+		RawEvidenceID:   rawID,
+		EventType:       model.EventDiskADS,
+		FilePath:        sf.Path,
+		ArtifactType:    model.EventDiskADS,
+		Parser:          diskADSParserName,
+		Confidence:      0.9,
+		SourceReference: ref,
+		Extra:           extra,
+	}
+	raw := model.RawEvidence{
+		ID:              rawID,
+		CaseID:          caseID,
+		SourceFileID:    sf.ID,
+		SourceReference: ref,
+		Raw:             rawBody,
+	}
+	return ev, raw
+}
+
+func printableADSPreview(data []byte, maxRunes int) string {
+	// Skip binary payloads with NUL bytes (excluding UTF-16LE BOM).
+	if len(data) >= 2 && data[0] == 0xff && data[1] == 0xfe {
+		// Decode basic UTF-16LE ASCII text.
+		var sb strings.Builder
+		for i := 2; i+1 < len(data) && sb.Len() < maxRunes; i += 2 {
+			if data[i+1] == 0 && (data[i] == '\n' || data[i] == '\r' || data[i] == '\t' || (data[i] >= 0x20 && data[i] <= 0x7e)) {
+				sb.WriteByte(data[i])
+			}
+		}
+		return strings.TrimSpace(sb.String())
+	}
+	for _, b := range data {
+		if b == 0 {
+			return ""
+		}
+	}
+	text := strings.ToValidUTF8(string(data), "")
+	var sb strings.Builder
+	printable := 0
+	total := 0
+	for _, r := range text {
+		total++
+		if r == '\n' || r == '\r' || r == '\t' || (r >= 0x20 && r != 0x7f) {
+			printable++
+			if utf8.RuneCountInString(sb.String()) < maxRunes {
+				sb.WriteRune(r)
+			}
+		}
+	}
+	if total == 0 || printable*100/total < 80 {
+		return ""
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+// tagADSEvents annotates events produced by a specialized parser running on an
+// extracted NTFS ADS stream so downstream detection rules observe the original
+// ":stream" path and ads_stream metadata.
+func tagADSEvents(sf model.SourceFile, events []model.Event) {
+	hostPath, streamName, ok := splitDiskADSPath(sf.Path)
+	if !ok {
+		return
+	}
+	for i := range events {
+		if events[i].Extra == nil {
+			events[i].Extra = map[string]string{}
+		}
+		if events[i].Extra["ads_stream"] == "" {
+			events[i].Extra["ads_stream"] = streamName
+		}
+		events[i].Extra["ads_host_file"] = hostPath
+		events[i].Extra["ads_path"] = sf.Path
+		if strings.Contains(events[i].FilePath, "__ads__") {
+			events[i].FilePath = strings.ReplaceAll(events[i].FilePath, "__ads__", ":")
+		}
+	}
+}
 
 // maxCompanionLogBytes bounds one transaction log copied out of an image. It is
 // the ceiling the replay reader itself applies, so a log refused here is one the
@@ -610,15 +848,16 @@ func (s *Service) catalogDiskImage(caseID string, collection model.Collection, s
 	}
 	defer img.Close()
 
+	info := img.Info()
 	var ver image.VerifyResult
 	skipVerify := skipDiskImageVerify()
-	if !skipVerify {
+	noStoredDigest := info.StoredMD5 == "" && info.StoredSHA1 == ""
+	if !skipVerify && !noStoredDigest {
 		ver, err = image.Verify(img, nil)
 		if err != nil {
 			return DiscoverResult{}, diskImageReport{}, fmt.Errorf("%w: the image cannot be read to the end: %v", ErrInvalidDiskImage, err)
 		}
 	}
-	info := img.Info()
 	rep := diskImageReport{
 		Format: string(info.Format), Segments: info.Segments, SizeBytes: info.Size, SectorSize: info.SectorSize,
 		Acquisition: info.Meta, StoredMD5: info.StoredMD5, StoredSHA1: info.StoredSHA1,
@@ -627,6 +866,8 @@ func (s *Service) catalogDiskImage(caseID string, collection model.Collection, s
 	}
 	if skipVerify {
 		rep.Notes = append(rep.Notes, "whole-image hash verification was skipped (TRACEFALL_SKIP_IMAGE_VERIFY is set); container hashes were not recomputed")
+	} else if noStoredDigest {
+		rep.Notes = append(rep.Notes, "no acquisition hash stored in the container; whole-image hash recomputation was skipped")
 	}
 	if (ver.MD5Match != nil && !*ver.MD5Match) || (ver.SHA1Match != nil && !*ver.SHA1Match) {
 		rep.Notes = append(rep.Notes, "the decoded image does NOT match the hash recorded when it was acquired: it was altered or damaged after acquisition")
@@ -654,6 +895,7 @@ func (s *Service) catalogDiskImage(caseID string, collection model.Collection, s
 			Serial: fmt.Sprintf("%016X", ov.vol.Info().Serial), ClusterSize: ov.vol.Info().ClusterSize, MFTRecords: ov.vol.Info().Records,
 		}
 		seen := map[string]bool{}
+		adsCount := 0
 		stats, err := ov.vol.Walk(func(f fsvol.File) error {
 			if f.InUse && !f.IsDir {
 				vr.FilesInUse++
@@ -662,60 +904,88 @@ func (s *Service) catalogDiskImage(caseID string, collection model.Collection, s
 				return nil
 			}
 			e, ok := classifyDiskFile(ov.vol, f, registry)
-			if !ok {
-				return nil
-			}
-			full := prefix + "/" + e.Rel
-			if seen[full] {
-				return nil
-			}
-			seen[full] = true
-			// Confirm by content, as the other catalogs do, so a text file that
-			// merely carries a hive's name is not claimed. A file the classifier
-			// already sniffed keeps those bytes; a name-claimed file is read
-			// here; a skipped folder is not read unless the classifier
-			// sniffed a name that needs confirmation (nameNeedsConfirmation).
-			header := e.Sniff
-			if header == nil && e.Size > 0 && !sniffSkipped(e.Rel) && (!sniffExtensionSkipped(e.Rel) || e.Supported) {
-				if dr, err := ov.vol.OpenStream(f.Record, e.Stream); err == nil {
-					buf := make([]byte, parsers.SniffLength)
-					n, _ := dr.ReadAt(buf, 0)
-					header = buf[:n]
+			if ok {
+				full := prefix + "/" + e.Rel
+				if !seen[full] {
+					seen[full] = true
+					// Confirm by content, as the other catalogs do, so a text file that
+					// merely carries a hive's name is not claimed. A file the classifier
+					// already sniffed keeps those bytes; a name-claimed file is read
+					// here; a skipped folder is not read unless the classifier
+					// sniffed a name that needs confirmation (nameNeedsConfirmation).
+					header := e.Sniff
+					if header == nil && e.Size > 0 && !sniffSkipped(e.Rel) && (!sniffExtensionSkipped(e.Rel) || e.Supported) {
+						if dr, err := ov.vol.OpenStream(f.Record, e.Stream); err == nil {
+							buf := make([]byte, parsers.SniffLength)
+							n, _ := dr.ReadAt(buf, 0)
+							header = buf[:n]
+						}
+					}
+					var artifactType, parserName string
+					supportedFile := false
+					if p := ingest.MatchParser(e.Rel, header, registry); p != nil {
+						artifactType, parserName, supportedFile = p.ArtifactType(), p.Name(), true
+					} else {
+						artifactType = ingest.RecognizeUnparsed(e.Rel, header)
+					}
+					name := f.Name
+					if e.Stream != "" {
+						name = e.Stream
+					}
+					sf := model.SourceFile{
+						ID: uuid.NewString(), CaseID: caseID, CollectionID: collection.ID,
+						OriginalFilename: name, Path: full, ArtifactType: artifactType, Parser: parserName,
+						Supported: supportedFile, SizeBytes: e.Size, DiscoveredAt: now,
+					}
+					if supportedFile {
+						sf.ImportStatus = model.SourceFileDiscovered
+						supported++
+					} else {
+						sf.ImportStatus = model.SourceFileUnsupported
+						unsupported++
+					}
+					if supportedFile && artifactType == model.ArtifactRegistryHive {
+						hiveByLower[strings.ToLower(full)] = full
+					} else if !supportedFile && companionLogName(f.Name) {
+						logRows = append(logRows, len(sourceFiles))
+						if e.Stream == "" {
+							logLike++
+						}
+					}
+					sourceFiles = append(sourceFiles, sf)
+					vr.Cataloged++
 				}
 			}
-			var artifactType, parserName string
-			supportedFile := false
-			if p := ingest.MatchParser(e.Rel, header, registry); p != nil {
-				artifactType, parserName, supportedFile = p.ArtifactType(), p.Name(), true
-			} else {
-				artifactType = ingest.RecognizeUnparsed(e.Rel, header)
-			}
-			name := f.Name
-			if e.Stream != "" {
-				name = e.Stream
-			}
-			sf := model.SourceFile{
-				ID: uuid.NewString(), CaseID: caseID, CollectionID: collection.ID,
-				OriginalFilename: name, Path: full, ArtifactType: artifactType, Parser: parserName,
-				Supported: supportedFile, SizeBytes: e.Size, DiscoveredAt: now,
-			}
-			if supportedFile {
-				sf.ImportStatus = model.SourceFileDiscovered
-				supported++
-			} else {
-				sf.ImportStatus = model.SourceFileUnsupported
-				unsupported++
-			}
-			if supportedFile && artifactType == model.ArtifactRegistryHive {
-				hiveByLower[strings.ToLower(full)] = full
-			} else if !supportedFile && companionLogName(f.Name) {
-				logRows = append(logRows, len(sourceFiles))
-				if e.Stream == "" {
-					logLike++
+
+			// Preserve and catalog non-Zone.Identifier named NTFS Alternate Data Streams.
+			if !ov.vssOnlyHighValue && adsCount < maxDiskADSEntriesPerVolume {
+				rel := strings.TrimPrefix(f.Path, "/")
+				for _, ae := range classifyDiskADS(ov.vol, f, registry) {
+					if adsCount >= maxDiskADSEntriesPerVolume {
+						break
+					}
+					fullADS := prefix + "/" + ae.Rel
+					if seen[fullADS] {
+						continue
+					}
+					seen[fullADS] = true
+					artifactType := model.EventDiskADS
+					parserName := diskADSParserName
+					if p := matchDiskADSParser(rel, ae.Stream, ae.Sniff, registry); p != nil {
+						artifactType, parserName = p.ArtifactType(), p.Name()
+					}
+					sf := model.SourceFile{
+						ID: uuid.NewString(), CaseID: caseID, CollectionID: collection.ID,
+						OriginalFilename: f.Name + ":" + ae.Stream, Path: fullADS,
+						ArtifactType: artifactType, Parser: parserName,
+						Supported: true, SizeBytes: ae.Size,
+						ImportStatus: model.SourceFileDiscovered, DiscoveredAt: now,
+					}
+					sourceFiles = append(sourceFiles, sf)
+					supported++
+					adsCount++
 				}
 			}
-			sourceFiles = append(sourceFiles, sf)
-			vr.Cataloged++
 			return nil
 		})
 		if err != nil {
@@ -846,21 +1116,35 @@ func (s *Service) newDiskExtractor(caseID, collectionID string) (*diskExtractor,
 				return nil
 			}
 			e, ok := classifyDiskFile(ov.vol, f, registry)
-			if !ok {
-				return nil
-			}
-			key := prefix + "/" + e.Rel
-			if e.Supported || (e.Stream == "" && wmirepo.BundleRole(strings.ToUpper(filepath.Base(key)))) {
-				if _, dup := x.byPath[key]; !dup {
-					x.byPath[key] = diskLocator{vol: ov.vol, record: f.Record, stream: e.Stream}
+			if ok {
+				key := prefix + "/" + e.Rel
+				if e.Supported || (e.Stream == "" && wmirepo.BundleRole(strings.ToUpper(filepath.Base(key)))) {
+					if _, dup := x.byPath[key]; !dup {
+						x.byPath[key] = diskLocator{vol: ov.vol, record: f.Record, stream: e.Stream}
+					}
+				} else if e.Stream == "" && companionLogName(f.Name) {
+					if x.logCount >= x.companionIndexLimit {
+						x.logsTruncated = true
+					} else {
+						x.logCount++
+						lk := strings.ToLower(key)
+						x.logs[lk] = append(x.logs[lk], companionLog{path: key, loc: diskLocator{vol: ov.vol, record: f.Record}, size: e.Size})
+					}
 				}
-			} else if e.Stream == "" && companionLogName(f.Name) {
-				if x.logCount >= x.companionIndexLimit {
-					x.logsTruncated = true
-				} else {
-					x.logCount++
-					lk := strings.ToLower(key)
-					x.logs[lk] = append(x.logs[lk], companionLog{path: key, loc: diskLocator{vol: ov.vol, record: f.Record}, size: e.Size})
+			}
+			// Index non-Zone.Identifier named NTFS Alternate Data Streams without extra I/O.
+			if !ov.vssOnlyHighValue && f.InUse && !f.Orphan && len(f.Streams) > 0 {
+				rel := strings.TrimPrefix(f.Path, "/")
+				if rel != "" && !mirrorOfMFT(rel) {
+					for _, st := range f.Streams {
+						if !isInterestingADS(rel, st) {
+							continue
+						}
+						akey := prefix + "/" + rel + ":" + st.Name
+						if _, dup := x.byPath[akey]; !dup {
+							x.byPath[akey] = diskLocator{vol: ov.vol, record: f.Record, stream: st.Name}
+						}
+					}
 				}
 			}
 			return nil
@@ -917,13 +1201,14 @@ func (x *diskExtractor) writeFile(relPath string, loc diskLocator) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("resolving evidence directory: %w", err)
 	}
-	dest := filepath.Join(root, filepath.FromSlash(relPath))
+	diskRel := diskExtractedRelPath(relPath)
+	dest := filepath.Join(root, filepath.FromSlash(diskRel))
 	if rel, relErr := filepath.Rel(root, dest); relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("%w: entry path %q would resolve outside the extraction directory", ntfsvol.ErrCorrupt, relPath)
 	}
 	var out *os.File
-	if wmirepo.BundleRole(strings.ToUpper(filepath.Base(relPath))) {
-		out, err = evidencepath.Create(root, relPath)
+	if wmirepo.BundleRole(strings.ToUpper(filepath.Base(diskRel))) {
+		out, err = evidencepath.Create(root, diskRel)
 	} else {
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 			return "", fmt.Errorf("creating destination directory: %w", err)

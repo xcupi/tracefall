@@ -2,14 +2,20 @@ package pcap
 
 import (
 	"bytes"
+	"mime"
 	"net/netip"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	defaultMaxFTP  = 25_000
-	defaultMaxSMTP = 25_000
+	defaultMaxFTP      = 25_000
+	defaultMaxSMTP     = 25_000
+	maxSMTPLineBuf     = 8192
+	maxSMTPHeaderBytes = 4096
+	maxSMTPAttachments = 16
 )
 
 // FTPRecord captures one cleartext FTP control command observed on the wire.
@@ -114,50 +120,120 @@ func (a *analyzer) inspectSMTP(f *flow, toServer bool, t time.Time, p []byte) {
 	if !f.isSMTP && f.server.port != 25 && f.server.port != 587 && f.server.port != 2525 {
 		return
 	}
-	lines := bytes.Split(p, []byte("\n"))
-	for _, raw := range lines {
-		line := strings.TrimRight(string(raw), "\r")
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
+
+	var data []byte
+	if len(f.smtpLineBuf) > 0 {
+		if len(f.smtpLineBuf)+len(p) > maxSMTPLineBuf {
+			// Guard against unbounded partial lines; drop stale partial prefix.
+			f.smtpLineBuf = nil
+			data = p
+		} else {
+			f.smtpLineBuf = append(f.smtpLineBuf, p...)
+			data = f.smtpLineBuf
 		}
-		upper := strings.ToUpper(trimmed)
+	} else {
+		data = p
+	}
 
-		// Skip AUTH credential lines completely.
-		if strings.HasPrefix(upper, "AUTH ") {
-			f.isSMTP = true
-			if f.conv != nil && f.conv.Application == "" {
-				f.conv.Application = "smtp"
+	for len(data) > 0 {
+		nl := bytes.IndexByte(data, '\n')
+		if nl < 0 {
+			// Save partial line across TCP segments (bounded).
+			if len(data) <= maxSMTPLineBuf {
+				f.smtpLineBuf = append([]byte(nil), data...)
+			} else {
+				f.smtpLineBuf = nil
 			}
-			continue
+			return
 		}
+		raw := data[:nl]
+		data = data[nl+1:]
+		a.processSMTPLine(f, t, raw)
+	}
+	f.smtpLineBuf = nil
+}
 
-		if f.smtpInData {
-			if trimmed == "." {
-				f.smtpInData = false
-				a.flushSMTP(f)
-				continue
-			}
-			if f.smtpCur != nil {
-				parseSMTPHeaderLine(f.smtpCur, trimmed)
-			}
-			continue
-		}
+func (a *analyzer) processSMTPLine(f *flow, t time.Time, raw []byte) {
+	line := strings.TrimRight(string(raw), "\r")
+	trimmed := strings.TrimSpace(line)
 
-		switch {
-		case strings.HasPrefix(upper, "EHLO ") || strings.HasPrefix(upper, "HELO "):
-			f.isSMTP = true
-			if f.conv != nil && f.conv.Application == "" {
-				f.conv.Application = "smtp"
+	if f.smtpInData {
+		if line == "." || trimmed == "." {
+			if f.smtpCur != nil && f.smtpPendingHdr != "" {
+				parseSMTPHeaderLine(f.smtpCur, f.smtpPendingHdr)
 			}
-			f.smtpHelo = strings.TrimSpace(trimmed[5:])
-
-		case strings.HasPrefix(upper, "MAIL FROM:"):
-			f.isSMTP = true
-			if f.conv != nil && f.conv.Application == "" {
-				f.conv.Application = "smtp"
-			}
+			f.smtpPendingHdr = ""
+			f.smtpInData = false
 			a.flushSMTP(f)
+			return
+		}
+		if f.smtpCur == nil {
+			return
+		}
+		// RFC 5322 §2.2.3 header unfolding: lines starting with SP or HTAB continue
+		// the immediately preceding header field.
+		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			if f.smtpPendingHdr != "" && trimmed != "" {
+				if len(f.smtpPendingHdr)+1+len(trimmed) <= maxSMTPHeaderBytes {
+					f.smtpPendingHdr += " " + trimmed
+				}
+			}
+			return
+		}
+		// Non-continuation line: finalize any pending header first.
+		if f.smtpPendingHdr != "" {
+			parseSMTPHeaderLine(f.smtpCur, f.smtpPendingHdr)
+			f.smtpPendingHdr = ""
+		}
+		if trimmed == "" || strings.HasPrefix(line, "--") {
+			return
+		}
+		if isTrackedSMTPHeaderLine(line) {
+			f.smtpPendingHdr = clipBounded(line, maxSMTPHeaderBytes)
+		}
+		return
+	}
+
+	if trimmed == "" {
+		return
+	}
+	upper := strings.ToUpper(trimmed)
+
+	// Skip AUTH credential lines completely.
+	if strings.HasPrefix(upper, "AUTH ") {
+		f.isSMTP = true
+		if f.conv != nil && f.conv.Application == "" {
+			f.conv.Application = "smtp"
+		}
+		return
+	}
+
+	switch {
+	case strings.HasPrefix(upper, "EHLO ") || strings.HasPrefix(upper, "HELO "):
+		f.isSMTP = true
+		if f.conv != nil && f.conv.Application == "" {
+			f.conv.Application = "smtp"
+		}
+		f.smtpHelo = strings.TrimSpace(trimmed[5:])
+
+	case strings.HasPrefix(upper, "MAIL FROM:"):
+		f.isSMTP = true
+		if f.conv != nil && f.conv.Application == "" {
+			f.conv.Application = "smtp"
+		}
+		a.flushSMTP(f)
+		f.smtpCur = &SMTPRecord{
+			Time:       t,
+			Client:     f.client.ip,
+			Server:     f.server.ip,
+			ClientPort: f.client.port,
+			ServerPort: f.server.port,
+			Helo:       f.smtpHelo,
+			MailFrom:   cleanSMTPAddr(trimmed[10:]),
+		}
+
+	case strings.HasPrefix(upper, "RCPT TO:"):
+		if f.smtpCur == nil {
 			f.smtpCur = &SMTPRecord{
 				Time:       t,
 				Client:     f.client.ip,
@@ -165,36 +241,50 @@ func (a *analyzer) inspectSMTP(f *flow, toServer bool, t time.Time, p []byte) {
 				ClientPort: f.client.port,
 				ServerPort: f.server.port,
 				Helo:       f.smtpHelo,
-				MailFrom:   cleanSMTPAddr(trimmed[10:]),
 			}
-
-		case strings.HasPrefix(upper, "RCPT TO:"):
-			if f.smtpCur == nil {
-				f.smtpCur = &SMTPRecord{
-					Time:       t,
-					Client:     f.client.ip,
-					Server:     f.server.ip,
-					ClientPort: f.client.port,
-					ServerPort: f.server.port,
-					Helo:       f.smtpHelo,
-				}
-			}
-			if addr := cleanSMTPAddr(trimmed[8:]); addr != "" && len(f.smtpCur.RcptTo) < 32 {
-				f.smtpCur.RcptTo = append(f.smtpCur.RcptTo, addr)
-			}
-
-		case upper == "DATA":
-			if f.smtpCur != nil {
-				f.smtpInData = true
-			}
-
-		case upper == "RSET" || upper == "QUIT":
-			a.flushSMTP(f)
 		}
+		if addr := cleanSMTPAddr(trimmed[8:]); addr != "" && len(f.smtpCur.RcptTo) < 32 {
+			f.smtpCur.RcptTo = append(f.smtpCur.RcptTo, addr)
+		}
+
+	case upper == "DATA":
+		if f.smtpCur != nil {
+			f.smtpInData = true
+			f.smtpPendingHdr = ""
+		}
+
+	case upper == "RSET" || upper == "QUIT":
+		a.flushSMTP(f)
 	}
 }
 
+func isTrackedSMTPHeaderLine(line string) bool {
+	i := strings.IndexByte(line, ':')
+	if i <= 0 || i > 32 {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(line[:i]))
+	switch name {
+	case "from", "to", "subject", "message-id", "x-mailer", "user-agent", "content-disposition", "content-type":
+		return true
+	}
+	return false
+}
+
 func (a *analyzer) flushSMTP(f *flow) {
+	if len(f.smtpLineBuf) > 0 && f.smtpInData && f.smtpCur != nil {
+		rem := f.smtpLineBuf
+		f.smtpLineBuf = nil
+		a.processSMTPLine(f, f.last, rem)
+		if f.smtpCur == nil {
+			return
+		}
+	}
+	if f.smtpCur != nil && f.smtpPendingHdr != "" {
+		parseSMTPHeaderLine(f.smtpCur, f.smtpPendingHdr)
+	}
+	f.smtpPendingHdr = ""
+	f.smtpLineBuf = nil
 	if f.smtpCur == nil {
 		return
 	}
@@ -221,6 +311,18 @@ func parseSMTPHeaderLine(rec *SMTPRecord, line string) {
 	}
 	k = strings.ToLower(strings.TrimSpace(k))
 	v = strings.TrimSpace(v)
+	switch k {
+	case "content-disposition":
+		if fn := extractMIMEFilename(v, "filename"); fn != "" {
+			addSMTPAttachment(rec, fn)
+		}
+		return
+	case "content-type":
+		if fn := extractMIMEFilename(v, "name"); fn != "" {
+			addSMTPAttachment(rec, fn)
+		}
+		return
+	}
 	if len(v) > 512 {
 		v = v[:512]
 	}
@@ -245,19 +347,238 @@ func parseSMTPHeaderLine(rec *SMTPRecord, line string) {
 		if rec.Mailer == "" {
 			rec.Mailer = v
 		}
-	case "content-disposition":
-		if rec.Attachment == "" {
-			low := strings.ToLower(v)
-			if idx := strings.Index(low, "filename="); idx >= 0 {
-				fn := strings.TrimSpace(v[idx+9:])
-				fn = strings.Trim(fn, `"' ;`)
-				if semi := strings.IndexByte(fn, ';'); semi > 0 {
-					fn = strings.Trim(fn[:semi], `"' `)
+	}
+}
+
+type mimeParam struct {
+	key string
+	val string
+}
+
+// parseMIMEParams extracts semicolon-delimited MIME header parameters while
+// respecting double-quoted strings and backslash escapes.
+func parseMIMEParams(headerVal string) []mimeParam {
+	semi := strings.IndexByte(headerVal, ';')
+	if semi < 0 {
+		return nil
+	}
+	s := headerVal[semi+1:]
+	var params []mimeParam
+	for len(s) > 0 && len(params) < 64 {
+		s = strings.TrimLeft(s, " \t;")
+		if len(s) == 0 {
+			break
+		}
+		eq := strings.IndexByte(s, '=')
+		sc := strings.IndexByte(s, ';')
+		if eq < 0 || (sc >= 0 && sc < eq) {
+			if sc < 0 {
+				break
+			}
+			s = s[sc+1:]
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(s[:eq]))
+		s = strings.TrimLeft(s[eq+1:], " \t")
+		var val string
+		if len(s) > 0 && s[0] == '"' {
+			var b strings.Builder
+			i := 1
+			for i < len(s) {
+				if s[i] == '\\' && i+1 < len(s) {
+					b.WriteByte(s[i+1])
+					i += 2
+					continue
 				}
-				rec.Attachment = fn
+				if s[i] == '"' {
+					i++
+					break
+				}
+				b.WriteByte(s[i])
+				i++
+			}
+			val = b.String()
+			s = s[i:]
+			if nextSemi := strings.IndexByte(s, ';'); nextSemi >= 0 {
+				s = s[nextSemi+1:]
+			} else {
+				s = ""
+			}
+		} else {
+			if nextSemi := strings.IndexByte(s, ';'); nextSemi >= 0 {
+				val = strings.TrimSpace(s[:nextSemi])
+				s = s[nextSemi+1:]
+			} else {
+				val = strings.TrimSpace(s)
+				s = ""
+			}
+		}
+		if key != "" {
+			params = append(params, mimeParam{key: key, val: val})
+		}
+	}
+	return params
+}
+
+// extractMIMEFilename parses RFC 2045 and RFC 2231 filename / name parameters,
+// including extended charset'lang'%XX values (filename*=...) and numbered
+// continuations (filename*0=..., filename*1=..., filename*0*=..., filename*1*=...).
+func extractMIMEFilename(headerVal, baseParam string) string {
+	params := parseMIMEParams(headerVal)
+	if len(params) == 0 {
+		return ""
+	}
+	type part struct {
+		idx     int
+		encoded bool
+		val     string
+	}
+	var (
+		plain     string
+		extSingle string
+		parts     []part
+	)
+	prefix := baseParam + "*"
+	for _, p := range params {
+		switch {
+		case p.key == baseParam:
+			if plain == "" {
+				plain = p.val
+			}
+		case p.key == prefix:
+			if extSingle == "" {
+				extSingle = p.val
+			}
+		case strings.HasPrefix(p.key, prefix):
+			rest := p.key[len(prefix):]
+			encoded := strings.HasSuffix(rest, "*")
+			if encoded {
+				rest = rest[:len(rest)-1]
+			}
+			if rest == "" {
+				continue
+			}
+			idx, err := strconv.Atoi(rest)
+			if err != nil || idx < 0 || idx > 1000 {
+				continue
+			}
+			parts = append(parts, part{idx: idx, encoded: encoded, val: p.val})
+		}
+	}
+
+	var result string
+	switch {
+	case len(parts) > 0:
+		sort.SliceStable(parts, func(i, j int) bool { return parts[i].idx < parts[j].idx })
+		var b strings.Builder
+		for _, pt := range parts {
+			v := pt.val
+			if pt.idx == 0 && pt.encoded {
+				v = stripRFC2231CharsetPrefix(v)
+			}
+			if pt.encoded {
+				v = percentDecodeRFC2231(v)
+			}
+			b.WriteString(v)
+		}
+		result = b.String()
+	case extSingle != "":
+		result = percentDecodeRFC2231(stripRFC2231CharsetPrefix(extSingle))
+	case plain != "":
+		result = plain
+		if strings.Contains(result, "=?") {
+			if dec, err := new(mime.WordDecoder).DecodeHeader(result); err == nil && dec != "" {
+				result = dec
 			}
 		}
 	}
+	return sanitizeSMTPFilename(result)
+}
+
+func stripRFC2231CharsetPrefix(s string) string {
+	s = strings.Trim(s, `"`)
+	q1 := strings.IndexByte(s, '\'')
+	if q1 < 0 {
+		return s
+	}
+	q2 := strings.IndexByte(s[q1+1:], '\'')
+	if q2 < 0 {
+		return s
+	}
+	return s[q1+1+q2+1:]
+}
+
+func percentDecodeRFC2231(s string) string {
+	if !strings.ContainsRune(s, '%') {
+		return s
+	}
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			hi, ok1 := unhexNibble(s[i+1])
+			lo, ok2 := unhexNibble(s[i+2])
+			if ok1 && ok2 {
+				out = append(out, hi<<4|lo)
+				i += 2
+				continue
+			}
+		}
+		out = append(out, s[i])
+	}
+	return string(out)
+}
+
+func unhexNibble(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
+func sanitizeSMTPFilename(fn string) string {
+	fn = strings.TrimSpace(strings.Trim(fn, `"' `))
+	if fn == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(fn))
+	for i := 0; i < len(fn); i++ {
+		c := fn[i]
+		if c < 0x20 || c == 0x7f {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	res := strings.TrimSpace(b.String())
+	if len(res) > 255 {
+		res = clipBounded(res, 255)
+	}
+	return res
+}
+
+func addSMTPAttachment(rec *SMTPRecord, fn string) {
+	if rec == nil || fn == "" {
+		return
+	}
+	if rec.Attachment == "" {
+		rec.Attachment = fn
+		return
+	}
+	existing := strings.Split(rec.Attachment, ",")
+	if len(existing) >= maxSMTPAttachments {
+		return
+	}
+	for _, ex := range existing {
+		if ex == fn {
+			return
+		}
+	}
+	rec.Attachment += "," + fn
 }
 
 func cleanSMTPAddr(s string) string {

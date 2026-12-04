@@ -33,6 +33,8 @@ type Limits struct {
 	MaxObjects       int
 	MaxReverseShells int
 	MaxWebSockets    int
+	MaxLDAPOps       int
+	MaxMySQL         int
 	KeyLog           *KeyLog // optional read-only SSLKEYLOGFILE secrets
 }
 
@@ -45,6 +47,7 @@ func DefaultLimits() Limits {
 		MaxDCERPC: defaultMaxDCERPC, MaxDHCP: defaultMaxDHCP, MaxARP: defaultMaxARP, MaxICMP: defaultMaxICMP,
 		MaxTDS: defaultMaxTDS, MaxHTTP2: defaultMaxHTTP2, MaxTunnels: defaultMaxTunnels, MaxObjects: defaultMaxObjects,
 		MaxReverseShells: defaultMaxRevShells, MaxWebSockets: defaultMaxWebSockets,
+		MaxLDAPOps: defaultMaxLDAPOps, MaxMySQL: defaultMaxMySQL,
 	}
 }
 
@@ -124,6 +127,9 @@ func (a *analyzer) recordSession(f *flow) {
 	if f.ws != nil {
 		a.flushWebSocket(f)
 	}
+	if f.mysql != nil {
+		a.flushMySQL(f)
+	}
 	if f.tlsRec != nil {
 		if isKnownDoHHost(f.tlsRec.ServerName) {
 			a.recordTunnel(TunnelRecord{
@@ -187,7 +193,10 @@ type HTTPTransaction struct {
 	Method, URI, Host, UserAgent, Referrer string
 	RequestBodySize                        uint64
 	RequestBodySHA256                      string
-	RequestBodyPreview                     string // printable text/JSON/form-urlencoded preview for POST/PUT/PATCH (<= 1024 bytes)
+	RequestBodyPreview                     string   // printable text/JSON/form-urlencoded preview for POST/PUT/PATCH (<= 1024 bytes)
+	RequestBodyIndicators                  []string // high-risk request body indicators detected in bounded POST/PUT/PATCH inspection
+	RequestBodyMagic                       string   // sniffed magic signature for large (>= 64 KiB) request bodies
+	RequestBodyEntropy                     float64  // Shannon entropy for large (>= 64 KiB) request bodies
 
 	FlaskSession          bool   // true when a Flask/Werkzeug/itsdangerous signed session cookie was decoded
 	FlaskCookieName       string // cookie name (e.g. "session")
@@ -268,6 +277,8 @@ type Analysis struct {
 	Objects       []ExtractedObject
 	ReverseShells []ReverseShellRecord
 	WebSockets    []WebSocketSession
+	LDAP          []LDAPRecord
+	MySQL         []MySQLRecord
 	Clock         []ClockObservation
 	Notes         []string
 	Err           error // set when the read ended early; everything before it is valid
@@ -333,7 +344,15 @@ type flow struct {
 	isSMTP            bool
 	smtpHelo          string
 	smtpInData        bool
+	smtpLineBuf       []byte
+	smtpPendingHdr    string
 	smtpCur           *SMTPRecord
+	isLDAP            bool
+	ldapBuf           []byte
+	isMySQL           bool
+	mysql             *mysqlState
+	isDNSTCP          bool
+	isKerberos        bool
 	rpcCtx            map[uint16]rpcBoundIface
 	rpcSeen           map[string]bool
 	isTDS             bool
@@ -469,14 +488,14 @@ var udpServerPorts = map[uint16]bool{
 var tcpServerPorts = map[uint16]bool{
 	20: true, 21: true, 22: true, 23: true, 25: true, 53: true, 80: true, 88: true, 110: true, 135: true, 139: true,
 	143: true, 389: true, 443: true, 445: true, 465: true, 587: true, 636: true, 993: true, 995: true, 1433: true,
-	3306: true, 3389: true, 5432: true, 5985: true, 5986: true, 8080: true, 8443: true,
+	3268: true, 3306: true, 3389: true, 5432: true, 5985: true, 5986: true, 8080: true, 8443: true,
 }
 
 func hintFor(proto uint8, port uint16) string {
 	names := map[uint16]string{
 		22: "ssh", 23: "telnet", 25: "smtp", 53: "dns", 80: "http", 88: "kerberos", 110: "pop3", 123: "ntp", 135: "msrpc",
 		137: "netbios-ns", 139: "netbios-ssn", 143: "imap", 389: "ldap", 443: "https", 445: "smb", 636: "ldaps", 1433: "mssql",
-		3306: "mysql", 3389: "rdp", 5353: "mdns", 5355: "llmnr", 5432: "postgres", 5985: "winrm", 5986: "winrm-tls", 8080: "http-alt",
+		3268: "ldap-gc", 3306: "mysql", 3389: "rdp", 5353: "mdns", 5355: "llmnr", 5432: "postgres", 5985: "winrm", 5986: "winrm-tls", 8080: "http-alt",
 	}
 	return names[port]
 }
@@ -613,6 +632,8 @@ func (a *analyzer) finish() {
 	sort.SliceStable(a.an.Objects, func(i, j int) bool { return a.an.Objects[i].Time.Before(a.an.Objects[j].Time) })
 	sort.SliceStable(a.an.ReverseShells, func(i, j int) bool { return a.an.ReverseShells[i].Time.Before(a.an.ReverseShells[j].Time) })
 	sort.SliceStable(a.an.WebSockets, func(i, j int) bool { return a.an.WebSockets[i].FirstTS.Before(a.an.WebSockets[j].FirstTS) })
+	sort.SliceStable(a.an.LDAP, func(i, j int) bool { return a.an.LDAP[i].Time.Before(a.an.LDAP[j].Time) })
+	sort.SliceStable(a.an.MySQL, func(i, j int) bool { return a.an.MySQL[i].Time.Before(a.an.MySQL[j].Time) })
 	sort.SliceStable(a.an.ICMP, func(i, j int) bool {
 		if !a.an.ICMP[i].First.Equal(a.an.ICMP[j].First) {
 			return a.an.ICMP[i].First.Before(a.an.ICMP[j].First)

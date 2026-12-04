@@ -58,6 +58,11 @@ var epochLine = regexp.MustCompile(`^#([0-9]{1,12})$`)
 // ": <epoch>:<elapsed>;<command>".
 var zshExtendedLine = regexp.MustCompile(`^: ([0-9]{1,12}):([0-9]+);(.*)$`)
 
+// bracketedISOLine matches history exports with a leading bracketed ISO
+// timestamp: "[YYYY-MM-DD HH:MM:SS] <command>" (also accepting "T" separator,
+// fractional seconds, and optional Z/±HH:MM timezone offset).
+var bracketedISOLine = regexp.MustCompile(`^\[([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?)\]\s+(.*)$`)
+
 // viminfoCmdPipeRe matches Vim 8/9 command-line history metadata records:
 // "|2,0,<epoch>,[sep],<quoted-cmd>". Subtype 0 is strictly command-line history.
 var viminfoCmdPipeRe = regexp.MustCompile(`^\|2,0,([0-9]{1,12}),[^,]*,(.*)$`)
@@ -97,10 +102,10 @@ func (Parser) Detect(relPath string) bool {
 	}
 	base := strings.ToLower(filepath.Base(strings.ReplaceAll(relPath, `\`, "/")))
 	switch base {
-	case ".bash_history", "bash_history",
-		".ash_history", "ash_history",
-		".zsh_history", "zsh_history",
-		".sh_history", "sh_history",
+	case ".bash_history", "bash_history", "bash_history.txt", ".bash_history.txt",
+		".ash_history", "ash_history", "ash_history.txt",
+		".zsh_history", "zsh_history", "zsh_history.txt", ".zsh_history.txt",
+		".sh_history", "sh_history", "sh_history.txt",
 		".psql_history", "psql_history",
 		".mysql_history", "mysql_history",
 		".viminfo", "viminfo",
@@ -108,6 +113,19 @@ func (Parser) Detect(relPath string) bool {
 		".python_history", "python_history",
 		".rediscli_history", "rediscli_history",
 		".sqlite_history", "sqlite_history":
+		return true
+	}
+	if strings.Contains(base, "bash_history") && !hasExcludedHistoryExt(base) {
+		return true
+	}
+	return false
+}
+
+func hasExcludedHistoryExt(lowerBase string) bool {
+	switch path.Ext(lowerBase) {
+	case ".bak", ".old", ".orig", ".swp", ".tmp",
+		".gz", ".bz2", ".xz", ".zip", ".7z", ".tar",
+		".json", ".csv", ".xml", ".evtx":
 		return true
 	}
 	return false
@@ -142,7 +160,8 @@ func shellNameForFile(base string) string {
 	if strings.HasSuffix(lower, ".history") || strings.HasSuffix(lower, ".historynew") {
 		return "zsh"
 	}
-	switch strings.TrimPrefix(lower, ".") {
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(lower, "."), ".txt")
+	switch trimmed {
 	case "ash_history":
 		return "ash"
 	case "zsh_history":
@@ -164,6 +183,9 @@ func shellNameForFile(base string) string {
 	case "sqlite_history":
 		return "sqlite3"
 	default:
+		if strings.Contains(trimmed, "zsh_history") {
+			return "zsh"
+		}
 		return "bash"
 	}
 }
@@ -361,6 +383,16 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 				}
 				known = "true"
 				basis = "epoch from zsh extended_history prefix ': <epoch>:<elapsed>;' on this line"
+			} else if m := bracketedISOLine.FindStringSubmatch(line); m != nil {
+				if parsed, ok := parseBracketedHistoryTime(m[1]); ok {
+					cmd = strings.TrimRight(m[2], " \t\r")
+					if strings.TrimSpace(cmd) == "" {
+						continue
+					}
+					ts = parsed
+					known = "true"
+					basis = "bracketed ISO timestamp prefix '[YYYY-MM-DD HH:MM:SS]' on this line"
+				}
 			} else if !ts.IsZero() {
 				known = "true"
 				basis = "epoch from the '#<epoch>' line " + shellName + " writes under HISTTIMEFORMAT, immediately before this command"
@@ -382,6 +414,22 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		})
 	}
 	return out, nil
+}
+
+func parseBracketedHistoryTime(s string) (time.Time, bool) {
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02T15:04:05.999999999-0700",
+		"2006-01-02 15:04:05.999999999-0700",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02T15:04:05.999999999",
+	} {
+		if ts, err := time.Parse(layout, s); err == nil {
+			return ts.UTC(), true
+		}
+	}
+	return time.Time{}, false
 }
 
 func buildHistoryEvent(ts time.Time, user, shellName, cmd, sourceName string, lineNo int, known, basis, elapsed string) model.Event {

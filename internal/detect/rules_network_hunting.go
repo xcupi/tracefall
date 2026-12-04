@@ -114,6 +114,8 @@ func (r networkDNSTunnelingOrDGARule) Evaluate(events []model.Event) []model.Fin
 		events      []model.Event
 		uniqueSubs  map[string]bool
 		txtSubs     map[string]bool
+		apexTXT     int
+		hexSubs     int
 		totalSubLen int
 		totalSubEnt float64
 		maxLabelLen int
@@ -158,7 +160,25 @@ func (r networkDNSTunnelingOrDGARule) Evaluate(events []model.Event) []model.Fin
 			}
 		}
 
+		qt := strings.ToUpper(e.Extra["query_type"])
 		if sub == "" {
+			if qt == "TXT" || qt == "NULL" {
+				gk := e.CaseID + "|" + src + "|" + base
+				g, ok := byBase[gk]
+				if !ok {
+					g = &domGroup{
+						caseID:     e.CaseID,
+						src:        src,
+						base:       base,
+						uniqueSubs: make(map[string]bool),
+						txtSubs:    make(map[string]bool),
+					}
+					byBase[gk] = g
+					baseKeys = append(baseKeys, gk)
+				}
+				g.events = append(g.events, e)
+				g.apexTXT++
+			}
 			continue
 		}
 		gk := e.CaseID + "|" + src + "|" + base
@@ -181,6 +201,9 @@ func (r networkDNSTunnelingOrDGARule) Evaluate(events []model.Event) []model.Fin
 			cleanSub := strings.ReplaceAll(sub, ".", "")
 			g.totalSubLen += len(cleanSub)
 			g.totalSubEnt += shannonEntropy(cleanSub)
+			if len(cleanSub) >= 16 && isHexEncodedSubdomain(cleanSub) {
+				g.hexSubs++
+			}
 		}
 		for _, lbl := range strings.Split(sub, ".") {
 			if len(lbl) > g.maxLabelLen {
@@ -188,7 +211,6 @@ func (r networkDNSTunnelingOrDGARule) Evaluate(events []model.Event) []model.Fin
 				g.maxLabelEnt = shannonEntropy(lbl)
 			}
 		}
-		qt := strings.ToUpper(e.Extra["query_type"])
 		if (qt == "TXT" || qt == "NULL" || qt == "CNAME") && len(sub) >= 16 {
 			g.txtSubs[sub] = true
 		}
@@ -216,6 +238,10 @@ func (r networkDNSTunnelingOrDGARule) Evaluate(events []model.Event) []model.Fin
 			sev = model.SeverityHigh
 			conf = model.ConfidenceHigh
 			reason = fmt.Sprintf("%d unique high-entropy subdomains (avg len %.1f, avg entropy %.2f)", uCount, avgLen, avgEnt)
+		case uCount >= 10 && g.hexSubs*10 >= uCount*8 && avgLen >= 20 && avgEnt >= 3.35:
+			sev = model.SeverityHigh
+			conf = model.ConfidenceHigh
+			reason = fmt.Sprintf("%d unique hex-encoded tunneling subdomains (avg len %.1f, avg entropy %.2f)", uCount, avgLen, avgEnt)
 		case uCount >= 5 && g.maxLabelLen >= 45 && g.maxLabelEnt >= 3.5:
 			sev = model.SeverityHigh
 			conf = model.ConfidenceHigh
@@ -224,6 +250,10 @@ func (r networkDNSTunnelingOrDGARule) Evaluate(events []model.Event) []model.Fin
 			sev = model.SeverityHigh
 			conf = model.ConfidenceMedium
 			reason = fmt.Sprintf("%d distinct TXT/NULL/CNAME subdomain queries (>=16 chars)", len(g.txtSubs))
+		case g.apexTXT >= 8:
+			sev = model.SeverityMedium
+			conf = model.ConfidenceMedium
+			reason = fmt.Sprintf("%d repeated apex TXT/NULL queries (possible DNS C2 polling)", g.apexTXT)
 		case g.maxLabelLen >= 52 && g.maxLabelEnt >= 3.8:
 			sev = model.SeverityMedium
 			conf = model.ConfidenceMedium
@@ -290,6 +320,10 @@ func (r networkC2BeaconingPeriodicRule) Evaluate(events []model.Event) []model.F
 			continue
 		}
 		if benignPeriodicPorts[e.NetworkDestPort] {
+			continue
+		}
+		// Skip parsed SMTP mail relays (multi-email bursts are handled by SMTP exfil rules).
+		if strings.EqualFold(e.Extra["application"], "smtp") || e.NetworkDestPort == 25 || e.NetworkDestPort == 587 {
 			continue
 		}
 		// Skip loopback/multicast and internal AD infrastructure ports.
@@ -440,9 +474,16 @@ func (r networkSuspiciousTLSCertOrJA3Rule) Evaluate(events []model.Event) []mode
 		)
 
 		if label, ok := knownOffensiveJA3[ja3]; ok {
-			reasonKey = "ja3:" + ja3
-			reason = fmt.Sprintf("known offensive TLS client JA3 fingerprint %s (%s)", ja3, label)
-			sev, conf = model.SeverityHigh, model.ConfidenceHigh
+			// Windows SChannel shares JA3 a0e9f5d64349fb13191bc781f81f42e1 with
+			// some Java/C2 clients; suppress first-party Microsoft SNIs unless
+			// corroborated by an offensive JA3S or certificate subject.
+			if ja3 == "a0e9f5d64349fb13191bc781f81f42e1" && isFirstPartyMicrosoftSNI(sni) {
+				// fall through to JA3S/cert checks
+			} else {
+				reasonKey = "ja3:" + ja3
+				reason = fmt.Sprintf("known offensive TLS client JA3 fingerprint %s (%s)", ja3, label)
+				sev, conf = model.SeverityHigh, model.ConfidenceHigh
+			}
 		} else if label, ok := knownOffensiveJA3S[ja3s]; ok {
 			reasonKey = "ja3s:" + ja3s
 			reason = fmt.Sprintf("known offensive TLS server JA3S fingerprint %s (%s)", ja3s, label)

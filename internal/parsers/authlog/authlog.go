@@ -45,6 +45,7 @@
 package authlog
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -75,6 +76,15 @@ var header = regexp.MustCompile(`^([A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[
 // isoHeader matches ISO-8601 / RFC 3339 syslog lines written by modern rsyslog
 // configurations (e.g. "2025-12-29T05:40:03.123456+00:00 host proc[1]: msg").
 var isoHeader = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})) (\S+) ` + syslogFacilityLevel + `([^:\[ ]+)(?:\[[0-9]+\])?: (.*)$`)
+
+// bracketedISOHeader matches bracketed ISO timestamps without requiring a
+// syslog hostname prefix (e.g. "[2024-05-01 12:34:56] Accepted publickey ..."
+// or "[2024-05-01 12:34:56] sshd[1234]: Failed password ...").
+var (
+	bracketedISOHeader     = regexp.MustCompile(`^\[([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?)\]\s+(.*)$`)
+	bracketedProcPrefix    = regexp.MustCompile(`^` + syslogFacilityLevel + `([^:\[ ]+)(?:\[[0-9]+\])?: (.*)$`)
+	bracketedHostProcPrefx = regexp.MustCompile(`^([A-Za-z0-9._-]+) ` + syslogFacilityLevel + `([^:\[ ]+)(?:\[[0-9]+\])?: (.*)$`)
+)
 
 var (
 	suSuccess = regexp.MustCompile(`^Successful su for (\S+) by (\S+)$`)
@@ -107,32 +117,107 @@ var accountProcs = map[string]bool{
 	"groupmod": true, "gpasswd": true, "passwd": true, "chpasswd": true,
 }
 
-// Parser implements parsers.ArtifactParser.
+// Parser implements parsers.ArtifactParser, parsers.ContextualParser, and
+// parsers.ContentConfirmer.
 type Parser struct{}
+
+var (
+	_ parsers.ArtifactParser   = Parser{}
+	_ parsers.ContextualParser = Parser{}
+	_ parsers.ContentConfirmer = Parser{}
+)
 
 func New() *Parser { return &Parser{} }
 
 func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactAuthLog }
 
-// Detect matches auth.log and its numbered plain rotations (auth.log.1).
-// Compressed rotations (.gz) are not claimed: they are not readable as text
-// and are reported as unsupported rather than guessed at.
+// Detect matches auth.log, its numbered plain rotations (auth.log.1), and
+// SSH authentication logs (sshd.log, *sshd*.log, *ssh*.log and their plain
+// numbered rotations). Compressed rotations (.gz) are not claimed: they are
+// not readable as text and are reported as unsupported rather than guessed at.
+// All matches are confirmed by ConfirmContent.
 func (Parser) Detect(relPath string) bool {
 	base := filepath.Base(strings.ReplaceAll(relPath, `\`, "/"))
-	if strings.EqualFold(base, "auth.log") {
+	lower := strings.ToLower(base)
+	if lower == "auth.log" || authRotation.MatchString(base) {
 		return true
 	}
-	return authRotation.MatchString(base)
+	if strings.Contains(lower, "ssh") && (strings.HasSuffix(lower, ".log") || sshRotation.MatchString(base)) {
+		return true
+	}
+	return false
 }
 
 // authRotation matches the numbered plain rotations. Red Hat's "secure" is
 // the same log, but its name is too common to claim by name alone.
-var authRotation = regexp.MustCompile(`(?i)^auth\.log\.[0-9]+$`)
+var (
+	authRotation = regexp.MustCompile(`(?i)^auth\.log\.[0-9]+$`)
+	sshRotation  = regexp.MustCompile(`(?i)^[^/]*ssh[^/]*\.log\.[0-9]+$`)
+)
 
 // DetectContent returns false: syslog text has no signature to sniff, and
 // claiming any log that looks like one would misclassify other files.
 func (Parser) DetectContent(header []byte) bool { return false }
+
+// ConfirmContent confirms that a name-matched auth.log or *ssh*.log file
+// actually contains plain-text syslog or bracketed-ISO authentication log
+// lines rather than binary data, JSON, XML/HTML, or unrelated prose.
+func (Parser) ConfirmContent(raw []byte) bool {
+	if len(raw) == 0 || bytes.IndexByte(raw, 0) >= 0 {
+		return false
+	}
+	for _, magic := range [][]byte{
+		[]byte("\x7fELF"), []byte("MZ"), []byte("PK\x03\x04"), []byte("PK\x05\x06"),
+		[]byte("%PDF-"), []byte("SQLite format 3"), []byte("regf"), []byte("ElfFile"),
+		[]byte("\x1f\x8b"), []byte("BZh"), []byte("\xfd7zXZ"),
+		[]byte("\x89PNG"), []byte("\xff\xd8\xff"), []byte("GIF8"),
+	} {
+		if bytes.HasPrefix(raw, magic) {
+			return false
+		}
+	}
+	text := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "<?xml") || strings.HasPrefix(strings.ToLower(trimmed), "<!doctype") || strings.HasPrefix(strings.ToLower(trimmed), "<html") {
+		return false
+	}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if line == "" {
+			continue
+		}
+		if header.MatchString(line) || isoHeader.MatchString(line) {
+			return true
+		}
+		if m := bracketedISOHeader.FindStringSubmatch(line); m != nil {
+			if _, ok := parseBracketedISOTime(m[1]); ok && looksLikeAuthLogMessage(m[2]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func looksLikeAuthLogMessage(msg string) bool {
+	if bracketedProcPrefix.MatchString(msg) || bracketedHostProcPrefx.MatchString(msg) {
+		return true
+	}
+	for _, tok := range []string{
+		"Accepted ", "Failed ", "Invalid user ", "Connection closed ",
+		"Disconnected ", "Received disconnect ", "Server listening ",
+		"Did not receive identification", "Successful su ", "FAILED su ",
+		"pam_unix(", "sshd", "sudo", "useradd", "usermod", "userdel", "passwd",
+	} {
+		if strings.Contains(msg, tok) {
+			return true
+		}
+	}
+	return false
+}
 
 // Parse reads an auth log with no evidence path.
 func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
@@ -167,6 +252,7 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		var stamp, host, proc, msg string
 		var parsedTS time.Time
 		isISO := false
+		isoBasis := ""
 		if m := header.FindStringSubmatch(line); m != nil {
 			stamp, host, proc, msg = m[1], m[2], m[3], m[4]
 			stamps = append(stamps, stamp)
@@ -178,6 +264,24 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 			}
 			parsedTS = ts
 			isISO = true
+			isoBasis = "ISO-8601 timestamp with timezone offset in auth.log"
+		} else if m := bracketedISOHeader.FindStringSubmatch(line); m != nil {
+			ts, ok := parseBracketedISOTime(m[1])
+			if !ok {
+				continue
+			}
+			parsedTS = ts
+			isISO = true
+			isoBasis = "bracketed ISO timestamp in auth/ssh log"
+			rest := strings.TrimSpace(m[2])
+			if pm := bracketedProcPrefix.FindStringSubmatch(rest); pm != nil {
+				proc, msg = pm[1], pm[2]
+			} else if hpm := bracketedHostProcPrefx.FindStringSubmatch(rest); hpm != nil {
+				host, proc, msg = hpm[1], hpm[2], hpm[3]
+			} else {
+				// Direct message without hostname/proc prefix (e.g. standalone sshd.log).
+				msg = rest
+			}
 		} else {
 			continue
 		}
@@ -191,6 +295,13 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 			ev = sudoEvent(msg)
 		case "sshd", "sshd-session":
 			ev = sshEvent(proc, msg)
+		case "":
+			// Bracketed ISO line without explicit proc prefix: attempt SSH, su, sudo.
+			if ev = sshEvent("sshd", msg); ev == nil {
+				if ev = suEvent(msg); ev == nil {
+					ev = sudoEvent(msg)
+				}
+			}
 		default:
 			if accountProcs[proc] {
 				ev = accountEvent(proc, msg)
@@ -200,7 +311,9 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 			continue
 		}
 
-		ev.Host = normalize.Host(host)
+		if host != "" {
+			ev.Host = normalize.Host(host)
+		}
 		ev.ArtifactType = model.ArtifactAuthLog
 		ev.Parser = parserName
 		ev.FilePath = sourceName
@@ -208,7 +321,7 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		if isISO {
 			ev.Timestamp = parsedTS
 			ev.Extra["timestamp_known"] = "true"
-			ev.Extra["timestamp_basis"] = "ISO-8601 timestamp with timezone offset in auth.log"
+			ev.Extra["timestamp_basis"] = isoBasis
 		} else {
 			// Zero time, always. The year is not in the file.
 			ev.Extra["timestamp_known"] = "false"
@@ -242,6 +355,22 @@ func parseISOSyslogTime(s string) (time.Time, bool) {
 	}
 	if ts, err := time.Parse("2006-01-02T15:04:05.999999999-0700", s); err == nil {
 		return ts.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+func parseBracketedISOTime(s string) (time.Time, bool) {
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02T15:04:05.999999999-0700",
+		"2006-01-02 15:04:05.999999999-0700",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02T15:04:05.999999999",
+	} {
+		if ts, err := time.Parse(layout, s); err == nil {
+			return ts.UTC(), true
+		}
 	}
 	return time.Time{}, false
 }

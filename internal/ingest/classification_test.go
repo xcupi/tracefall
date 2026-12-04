@@ -143,10 +143,10 @@ func TestClassify_OnlyRealHistoryDatabasesAreBrowserHistory(t *testing.T) {
 		}
 	}
 
-	// Every other database in a browser profile. Each of these was
-	// catalogued as browser history and failed at import.
+	// Every other unsupported database in a browser profile. Each of these
+	// was catalogued as browser history and failed at import.
 	for _, name := range []string{
-		"Cookies", "Favicons", "Login Data", "Media History",
+		"Cookies", "Favicons", "Media History",
 		"Network Action Predictor", "QuotaManager", "Reporting and NEL",
 		"Shortcuts", "Top Sites", "Web Data", "Databases.db",
 		"Safe Browsing Cookies", "heavy_ad_intervention_opt_out.db",
@@ -162,6 +162,10 @@ func TestClassify_OnlyRealHistoryDatabasesAreBrowserHistory(t *testing.T) {
 		if at != model.ArtifactUnsupportedBrowserDB {
 			t.Errorf("%s: artifact=%q, want %q", name, at, model.ArtifactUnsupportedBrowserDB)
 		}
+	}
+	// Login Data is now parsed as browser_credentials (plaintext metadata only).
+	if at, supported := classify(t, chromeProfile+"Login Data", otherBrowserDB(t)); at != model.ArtifactBrowserCredentials || !supported {
+		t.Errorf("Login Data: artifact=%q supported=%v, want %q/true", at, supported, model.ArtifactBrowserCredentials)
 	}
 
 	// Firefox's non-history databases too.

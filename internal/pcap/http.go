@@ -22,13 +22,16 @@ import (
 const (
 	maxHeaderBytes          = 64 << 10
 	maxPendingReqs          = 64
-	maxReorderSegs          = 32
-	maxReorderBytes         = 256 << 10
+	maxReorderSegs          = 256
+	maxReorderBytes         = 4 << 20
 	maxHeaderValue          = 2048
 	maxCookieHeaderBytes    = 8192
 	maxReqBodyPreview       = 1024
+	maxReqBodyInspect       = 32 << 10
+	largePOSTBodyThreshold  = 64 << 10
 	maxRespBodyPreview      = 512
-	maxRespScriptInspect    = 4096
+	maxRespScriptInspect    = 32768
+	maxObjInspectBytes      = 8192
 	maxFlaskDecompressed    = 16 << 10
 	maxCookiePayloadPreview = 512
 	httpDateLayout          = "Mon, 02 Jan 2006 15:04:05 GMT"
@@ -69,6 +72,8 @@ type msg struct {
 	contentLen           int64
 	captureRespScript    bool
 	respBodyBuf          []byte
+	captureObjInspect    bool
+	objInspectBuf        []byte
 	hasher               hash.Hash
 	size                 uint64
 	hist                 [256]uint64
@@ -89,11 +94,14 @@ func (m *msg) bodyWrite(p []byte) {
 	if len(m.sniff) < 64 {
 		m.sniff = append(m.sniff, p[:min(len(p), 64-len(m.sniff))]...)
 	}
-	if m.capturePreview && len(m.reqBodyBuf) < maxReqBodyPreview {
-		m.reqBodyBuf = append(m.reqBodyBuf, p[:min(len(p), maxReqBodyPreview-len(m.reqBodyBuf))]...)
+	if m.capturePreview && len(m.reqBodyBuf) < maxReqBodyInspect {
+		m.reqBodyBuf = append(m.reqBodyBuf, p[:min(len(p), maxReqBodyInspect-len(m.reqBodyBuf))]...)
 	}
 	if m.captureRespScript && len(m.respBodyBuf) < maxRespScriptInspect {
 		m.respBodyBuf = append(m.respBodyBuf, p[:min(len(p), maxRespScriptInspect-len(m.respBodyBuf))]...)
+	}
+	if m.captureObjInspect && len(m.objInspectBuf) < maxObjInspectBytes {
+		m.objInspectBuf = append(m.objInspectBuf, p[:min(len(p), maxObjInspectBytes-len(m.objInspectBuf))]...)
 	}
 	for _, b := range p {
 		m.hist[b]++
@@ -451,6 +459,7 @@ func (a *analyzer) httpHeaders(f *flow, dir *httpDir, head []byte) bool {
 	m.noBody = m.status == 204 || m.status == 304 || (m.req != nil && m.req.method == "HEAD")
 	if !m.noBody {
 		m.captureRespScript = shouldCaptureResponseScriptPreview(m)
+		m.captureObjInspect = shouldCaptureObjectInspect(m)
 	}
 	switch {
 	case m.noBody:
@@ -515,6 +524,7 @@ func (a *analyzer) emitResponse(f *flow, m *msg, t time.Time) {
 		tx.RequestBodySize = r.size
 		tx.RequestBodySHA256 = r.reqBodyHex
 		applyHTTPRequestDeepInspection(&tx, r.cookie, r.reqBodyBuf)
+		applyLargePOSTMetadata(&tx, r)
 	} else {
 		tx.RequestAt, tx.RequestAbsent = m.start, true
 	}
@@ -527,7 +537,11 @@ func (a *analyzer) emitResponse(f *flow, m *msg, t time.Time) {
 		applyHTTPResponseScriptInspection(&tx, m.respBodyBuf)
 	}
 	a.an.HTTP = append(a.an.HTTP, tx)
-	a.recordHTTPObject(tx, m.hist)
+	objSample := m.objInspectBuf
+	if len(objSample) == 0 {
+		objSample = m.respBodyBuf
+	}
+	a.recordHTTPObject(tx, m.hist, m.sniff, objSample)
 	if strings.Contains(strings.ToLower(tx.URI), "/dns-query") || strings.Contains(strings.ToLower(tx.ContentType), "application/dns-message") || isKnownDoHHost(tx.Host) {
 		a.recordTunnel(TunnelRecord{
 			Time: tx.RequestAt, Proto: ProtoTCP,
@@ -574,6 +588,7 @@ func (a *analyzer) endFlow(f *flow, t time.Time, why string) {
 			Incomplete: "no response in the capture",
 		}
 		applyHTTPRequestDeepInspection(&tx, r.cookie, r.reqBodyBuf)
+		applyLargePOSTMetadata(&tx, r)
 		a.an.HTTP = append(a.an.HTTP, tx)
 	}
 	f.reqs = nil
@@ -652,6 +667,9 @@ func applyHTTPRequestDeepInspection(tx *HTTPTransaction, cookieHeader string, re
 		if len(reqBody) > 0 {
 			tx.RequestBodyPreview = sanitizeHTTPBodyPreview(reqBody, maxReqBodyPreview)
 		}
+		if inds := extractRequestBodyIndicators(tx.URI, reqBody); len(inds) > 0 {
+			tx.RequestBodyIndicators = inds
+		}
 	}
 	if cookieHeader != "" {
 		if info, ok := parseFlaskSessionCookies(cookieHeader, tx.URI); ok {
@@ -668,6 +686,74 @@ func applyHTTPRequestDeepInspection(tx *HTTPTransaction, cookieHeader string, re
 			tx.CVEHint = "CVE-2023-27524 (Apache Superset/Flask endpoint)"
 		}
 	}
+}
+
+func applyLargePOSTMetadata(tx *HTTPTransaction, r *msg) {
+	if tx == nil || r == nil {
+		return
+	}
+	switch strings.ToUpper(tx.Method) {
+	case "POST", "PUT", "PATCH":
+		if r.size >= largePOSTBodyThreshold {
+			tx.RequestBodyEntropy = ShannonEntropyHistogram(r.hist, r.size)
+			magic := payload.SniffType(r.sniff)
+			if magic == "" {
+				if isPrintableText(r.sniff) {
+					magic = "text"
+				} else {
+					magic = "binary"
+				}
+			}
+			tx.RequestBodyMagic = magic
+		}
+	}
+}
+
+type reqBodyIndicatorSpec struct {
+	label  string
+	needle string
+	inURI  bool
+}
+
+var reqBodyIndicatorSpecs = []reqBodyIndicatorSpec{
+	{label: "php://input", needle: "php://input", inURI: true},
+	{label: "<?php", needle: "<?php"},
+	{label: "system(", needle: "system("},
+	{label: "shell_exec(", needle: "shell_exec("},
+	{label: "eval(", needle: "eval("},
+	{label: "ProcessBuilder", needle: "processbuilder"},
+	{label: "class.module.classLoader", needle: "class.module.classloader"},
+}
+
+func extractRequestBodyIndicators(uri string, reqBody []byte) []string {
+	if len(reqBody) == 0 && uri == "" {
+		return nil
+	}
+	lowerBody := strings.ToLower(string(reqBody))
+	lowerURI := strings.ToLower(uri)
+	var found []string
+	for _, spec := range reqBodyIndicatorSpecs {
+		matched := strings.Contains(lowerBody, spec.needle)
+		if !matched && spec.inURI && lowerURI != "" {
+			matched = strings.Contains(lowerURI, spec.needle)
+		}
+		if matched {
+			found = append(found, spec.label)
+		}
+	}
+	return found
+}
+
+func shouldCaptureObjectInspect(m *msg) bool {
+	if m == nil || m.cenc != "" {
+		return false
+	}
+	var uri string
+	if m.req != nil {
+		uri = m.req.uri
+	}
+	fname := httpResponseFilename(m.disp, uri)
+	return isTextClaim(m.ctype, fname) || isImageClaim(m.ctype, fname)
 }
 
 // sanitizeHTTPBodyPreview returns a bounded printable UTF-8/ASCII preview of an

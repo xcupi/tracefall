@@ -49,6 +49,7 @@ import (
 	"tracefall/internal/parsers/bodyfile"
 	browsercacheparser "tracefall/internal/parsers/browsercache"
 	browsercacheindexparser "tracefall/internal/parsers/browsercacheindex"
+	"tracefall/internal/parsers/browsercred"
 	"tracefall/internal/parsers/browserext"
 	"tracefall/internal/parsers/browserhistory"
 	"tracefall/internal/parsers/cloudjson"
@@ -61,12 +62,14 @@ import (
 	"tracefall/internal/parsers/defendermplog"
 	"tracefall/internal/parsers/dockercontainer"
 	"tracefall/internal/parsers/elftriage"
+	"tracefall/internal/parsers/emailmsg"
 	evtxnative "tracefall/internal/parsers/evtx"
 	"tracefall/internal/parsers/evtxcsv"
 	"tracefall/internal/parsers/eximlog"
 	"tracefall/internal/parsers/falconnest"
 	filezillaparser "tracefall/internal/parsers/filezilla"
 	"tracefall/internal/parsers/gcpaudit"
+	"tracefall/internal/parsers/gitrepo"
 	"tracefall/internal/parsers/gnometracker"
 	"tracefall/internal/parsers/grafanadb"
 	"tracefall/internal/parsers/grafanalogfile"
@@ -103,6 +106,7 @@ import (
 	"tracefall/internal/parsers/memprocfs"
 	"tracefall/internal/parsers/mft"
 	"tracefall/internal/parsers/minidump"
+	"tracefall/internal/parsers/mmcconsole"
 	"tracefall/internal/parsers/mobilechat"
 	"tracefall/internal/parsers/mongodblog"
 	"tracefall/internal/parsers/msdb"
@@ -115,7 +119,9 @@ import (
 	"tracefall/internal/parsers/netflow"
 	"tracefall/internal/parsers/notepadpp"
 	"tracefall/internal/parsers/ntds"
+	"tracefall/internal/parsers/officedoc"
 	"tracefall/internal/parsers/onedrive"
+	"tracefall/internal/parsers/onenote"
 	"tracefall/internal/parsers/packagelog"
 	"tracefall/internal/parsers/pagefile"
 	"tracefall/internal/parsers/pecmd"
@@ -132,6 +138,7 @@ import (
 	"tracefall/internal/parsers/registry"
 	"tracefall/internal/parsers/rmmlogs"
 	"tracefall/internal/parsers/scheduledtasks"
+	"tracefall/internal/parsers/scripttriage"
 	"tracefall/internal/parsers/setupapi"
 	"tracefall/internal/parsers/slackdesktop"
 	"tracefall/internal/parsers/softether"
@@ -337,6 +344,15 @@ func Registry() []parsers.ArtifactParser {
 		// manifest.json) and Native Messaging Host JSON manifests. Registered
 		// before cloudjson so browser JSON artifacts are claimed accurately.
 		browserext.New(),
+		browsercred.New(),
+		// Office maldocs (OLE2/OOXML VBA, Excel 4.0 XLM, docVars, templates),
+		// MMC (.msc GrimResource), OneNote (.one), RFC 5322 email (.eml/MIME),
+		// Git loose-object secret triage, and standalone script/webshell triage.
+		officedoc.New(),
+		mmcconsole.New(),
+		onenote.New(),
+		emailmsg.New(),
+		gitrepo.New(),
 		// Enterprise/Cloud JSON-array and NDJSON telemetry exports (Okta System
 		// Log, JSON Windows Security/Sysmon, Defender Alerts, SharePoint Audit,
 		// DNS Resolver JSON, NetFlow JSON). Registered after dedicated JSON
@@ -366,6 +382,10 @@ func Registry() []parsers.ArtifactParser {
 		// Both are strictly name/path-scoped so they never pre-empt unrelated files.
 		wpndb.New(),
 		notepadpp.New(),
+		// Standalone script, web-root webshell/HTML-smuggling, and KDE Plasma
+		// plasmoid static triage. Registered after dedicated log/config parsers
+		// so only standalone scripts and web-root files are inspected.
+		scripttriage.New(),
 		// Phase 15: NTFS $MFT. Ordered last among the native parsers
 		// because its content detector is the broadest -- it must not
 		// pre-empt a more specific match on a file that merely happens

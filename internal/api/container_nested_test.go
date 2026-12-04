@@ -364,3 +364,227 @@ func TestUncompressedTar_DirectAndNestedDiscoveryWithSkippedSymlinks(t *testing.
 		t.Fatalf("expected nested .tar to be discovered as related collection, got %+v", parentRes.RelatedCollections)
 	}
 }
+
+func buildZipWithCustomEntries(t *testing.T, entries []struct {
+	name      string
+	data      []byte
+	encrypted bool
+}) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		hdr := &zip.FileHeader{
+			Name:   e.name,
+			Method: zip.Deflate,
+		}
+		if e.encrypted {
+			hdr.Flags |= 0x1
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(e.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestContainerNested_ZipUnpackingSkipsOOXMLAPKZipSlipAndEncrypted(t *testing.T) {
+	svc, c := newImageCase(t)
+	parentDir := t.TempDir()
+	escapeTarget := filepath.Join(filepath.Dir(parentDir), "escaped_zipslip_probe.txt")
+	_ = os.Remove(escapeTarget)
+
+	// 1. Valid nested forensic ZIP ("logs.zip") containing:
+	//    - a synthetic auth.log artifact
+	//    - a malicious ZipSlip entry (must be safely ignored)
+	//    - a password-encrypted entry (must be skipped without aborting)
+	logsZip := buildZipWithCustomEntries(t, []struct {
+		name      string
+		data      []byte
+		encrypted bool
+	}{
+		{
+			name: "var/log/auth.log",
+			data: []byte("Mar 20 11:28:00 host01 sshd[900]: Accepted publickey for alice from 10.0.0.5 port 51234 ssh2\n"),
+		},
+		{
+			name: "../../escaped_zipslip_probe.txt",
+			data: []byte("traversal payload"),
+		},
+		{
+			name:      "secret_encrypted.log",
+			data:      []byte("encrypted bytes"),
+			encrypted: true,
+		},
+	})
+	if err := os.WriteFile(filepath.Join(parentDir, "logs.zip"), logsZip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Office OOXML .docm container (must NOT be unpacked).
+	docmBytes := buildZipWithCustomEntries(t, []struct {
+		name      string
+		data      []byte
+		encrypted bool
+	}{
+		{name: "[Content_Types].xml", data: []byte("<Types/>")},
+		{name: "word/document.xml", data: []byte("<w:document/>")},
+		{name: "word/vbaProject.bin", data: []byte("dummy")},
+	})
+	if err := os.WriteFile(filepath.Join(parentDir, "invoice.docm"), docmBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Android .apk container (must NOT be unpacked).
+	apkBytes := buildZipWithCustomEntries(t, []struct {
+		name      string
+		data      []byte
+		encrypted bool
+	}{
+		{name: "AndroidManifest.xml", data: []byte("<manifest/>")},
+		{name: "classes.dex", data: []byte("dex\n035\x00")},
+	})
+	if err := os.WriteFile(filepath.Join(parentDir, "sample.apk"), apkBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. ZipSlip-only archive (must be ignored safely with no related collection).
+	evilOnlyZip := buildZipWithCustomEntries(t, []struct {
+		name      string
+		data      []byte
+		encrypted bool
+	}{
+		{name: "../../../evil.txt", data: []byte("bad")},
+	})
+	if err := os.WriteFile(filepath.Join(parentDir, "evil_only.zip"), evilOnlyZip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run full pipeline so parent + nested related collection are discovered and imported.
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := svc.StartPipeline(ctx)
+	defer func() { cancel(); stop() }()
+
+	analyzeFalse := false
+	includeAI := false
+	job, err := svc.EnqueueIngest(c.ID, IngestJobParams{
+		LocalPath: parentDir,
+		Analyze:   &analyzeFalse,
+		IncludeAI: &includeAI,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueIngest: %v", err)
+	}
+	finished := waitNestedPipelineJob(t, svc, c.ID, job.ID)
+	if finished.Status != model.JobSucceeded {
+		t.Fatalf("job status = %q, error = %q", finished.Status, finished.Error)
+	}
+
+	if _, err := os.Stat(escapeTarget); err == nil {
+		t.Fatalf("ZipSlip entry wrote outside destination directory: %s", escapeTarget)
+	}
+
+	cols, err := svc.store.ListCollections(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expect exactly 2 collections: parent directory + logs.zip (not invoice.docm, sample.apk, or evil_only.zip).
+	if len(cols) != 2 {
+		t.Fatalf("collections = %d, want 2 (dir + logs.zip): %+v", len(cols), cols)
+	}
+
+	events, err := svc.store.ListEvents(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawAuthLogon := false
+	for _, ev := range events {
+		if ev.ArtifactType == model.ArtifactAuthLog && ev.EventType == model.EventLogonSuccess && ev.User == "alice" {
+			sawAuthLogon = true
+		}
+	}
+	if !sawAuthLogon {
+		t.Fatalf("expected auth.log logon_success event from unpacked nested logs.zip; got %d events", len(events))
+	}
+}
+
+func TestContainerNested_RecursiveZipDepthCappedAtTwo(t *testing.T) {
+	svc, c := newImageCase(t)
+	parentDir := t.TempDir()
+
+	// Build depth 3 (too deep, must NOT unpack) -> depth 2 (must unpack) -> depth 1 (must unpack).
+	depth3Zip := buildZipWithCustomEntries(t, []struct {
+		name      string
+		data      []byte
+		encrypted bool
+	}{
+		{name: "root/.bash_history", data: []byte("echo depth3_should_not_unpack\n")},
+	})
+	depth2Zip := buildZipWithCustomEntries(t, []struct {
+		name      string
+		data      []byte
+		encrypted bool
+	}{
+		{name: "root/.bash_history", data: []byte("echo depth2_unpacked\n")},
+		{name: "depth3.zip", data: depth3Zip},
+	})
+	depth1Zip := buildZipWithCustomEntries(t, []struct {
+		name      string
+		data      []byte
+		encrypted bool
+	}{
+		{name: "inner.zip", data: depth2Zip},
+	})
+
+	if err := os.WriteFile(filepath.Join(parentDir, "outer.zip"), depth1Zip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := svc.StartPipeline(ctx)
+	defer func() { cancel(); stop() }()
+
+	analyzeFalse := false
+	includeAI := false
+	job, err := svc.EnqueueIngest(c.ID, IngestJobParams{
+		LocalPath: parentDir,
+		Analyze:   &analyzeFalse,
+		IncludeAI: &includeAI,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueIngest: %v", err)
+	}
+	finished := waitNestedPipelineJob(t, svc, c.ID, job.ID)
+	if finished.Status != model.JobSucceeded {
+		t.Fatalf("job status = %q, error = %q", finished.Status, finished.Error)
+	}
+
+	events, err := svc.store.ListEvents(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawDepth2, sawDepth3 bool
+	for _, ev := range events {
+		if ev.ArtifactType == model.ArtifactBashHistory {
+			if strings.Contains(ev.CommandLine, "depth2_unpacked") {
+				sawDepth2 = true
+			}
+			if strings.Contains(ev.CommandLine, "depth3_should_not_unpack") {
+				sawDepth3 = true
+			}
+		}
+	}
+	if !sawDepth2 {
+		t.Fatalf("expected depth-2 nested zip artifact to be unpacked and imported")
+	}
+	if sawDepth3 {
+		t.Fatalf("depth-3 nested zip exceeded maxNestedZipDepth and must not be unpacked")
+	}
+}

@@ -2,6 +2,7 @@ package pcap
 
 import (
 	"bytes"
+	"encoding/binary"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -151,15 +152,12 @@ func (d *revShellDir) timeAt(off int) time.Time {
 }
 
 func isKnownNonShellFlow(f *flow) bool {
-	if f.isHTTP || f.isTLS || f.rdp || f.isSSH || f.isSMB || f.isFTP || f.isSMTP || f.isTDS || f.isHTTP2 || f.socks5Confirmed {
-		return true
-	}
-	if f.server.port == 53 || f.server.port == 88 {
+	if f.isHTTP || f.isTLS || f.rdp || f.isSSH || f.isSMB || f.isFTP || f.isSMTP || f.isTDS || f.isHTTP2 || f.isLDAP || f.isMySQL || f.isKerberos || f.socks5Confirmed {
 		return true
 	}
 	if f.conv != nil {
 		switch f.conv.Application {
-		case "http", "http2", "tls", "rdp", "ssh", "smb2", "ftp", "smtp", "dns", "kerberos", "mssql_tds", "socks4", "socks5", "openwire":
+		case "http", "http2", "tls", "rdp", "ssh", "smb2", "ftp", "smtp", "kerberos", "mssql_tds", "ldap", "mysql", "socks4", "socks5", "openwire":
 			return true
 		}
 	}
@@ -203,6 +201,14 @@ func (a *analyzer) flushRevShell(f *flow) {
 	}
 	if len(rs.c2s.buf) == 0 && len(rs.s2c.buf) == 0 {
 		return
+	}
+	// On TCP/53, only skip flows that begin with valid 2-byte length-prefixed
+	// DNS-over-TCP framing and lack interactive shell prompt/command patterns.
+	if f.server.port == 53 {
+		hasShell := hasInteractiveShellPattern(rs.c2s.buf) || hasInteractiveShellPattern(rs.s2c.buf)
+		if !hasShell && (f.isDNSTCP || looksLikeTCPDNS(rs.c2s.buf) || looksLikeTCPDNS(rs.s2c.buf)) {
+			return
+		}
 	}
 	if looksLikeKnownWireProtocol(rs.c2s.buf) || looksLikeKnownWireProtocol(rs.s2c.buf) {
 		return
@@ -575,6 +581,46 @@ func looksLikeKnownWireProtocol(b []byte) bool {
 	// SMTP / FTP banners & greetings
 	if bytes.HasPrefix(b, []byte("220 ")) || bytes.HasPrefix(b, []byte("EHLO ")) || bytes.HasPrefix(b, []byte("HELO ")) || bytes.HasPrefix(b, []byte("MAIL FROM:")) {
 		return true
+	}
+	return false
+}
+
+// looksLikeTCPDNS reports whether b starts with a valid RFC 1035 2-byte
+// length-prefixed DNS-over-TCP message (standard query/response header + QNAME).
+func looksLikeTCPDNS(b []byte) bool {
+	if len(b) < 14 {
+		return false
+	}
+	msgLen := int(binary.BigEndian.Uint16(b[0:2]))
+	if msgLen < 12 || 2+msgLen > len(b) {
+		return false
+	}
+	msg := b[2 : 2+msgLen]
+	flags := binary.BigEndian.Uint16(msg[2:4])
+	qd := int(binary.BigEndian.Uint16(msg[4:6]))
+	an := int(binary.BigEndian.Uint16(msg[6:8]))
+	if qd < 1 || qd > 8 || an > 64 || flags&0x7800 != 0 {
+		return false
+	}
+	_, n, ok := dnsName(msg, 12)
+	return ok && 12+n+4 <= len(msg)
+}
+
+// hasInteractiveShellPattern reports whether b contains clear interactive shell
+// prompt or command patterns (used to prevent bypassing TCP/53 inspection).
+func hasInteractiveShellPattern(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	s := string(b)
+	for _, tok := range []string{
+		"root@", "uid=", "/bin/sh", "/bin/bash", "# ", "$ ",
+		"whoami", "uname", "cat /etc/",
+		"Microsoft Windows [Version ", "C:\\Users\\", "PS C:\\",
+	} {
+		if strings.Contains(s, tok) {
+			return true
+		}
 	}
 	return false
 }

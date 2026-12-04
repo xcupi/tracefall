@@ -384,6 +384,9 @@ func (r browserNativeMessagingHostAbuseRule) Evaluate(events []model.Event) []mo
 
 		hostName := orDash(e.Extra["host_name"])
 		hostPath := orDash(e.Extra["host_path"])
+		if isFirstPartyBrowserNativeHost(hostName, hostPath) {
+			continue
+		}
 		key := e.Host + "|nmh|" + strings.ToLower(hostName) + "|" + strings.ToLower(hostPath)
 		if seen[key] {
 			continue

@@ -13,6 +13,14 @@ import (
 	"tracefall/internal/model"
 	"tracefall/internal/parsers"
 	"tracefall/internal/wmirepo"
+	"unicode/utf8"
+)
+
+const (
+	maxCommandLineBytes = 2048
+	maxScriptTextBytes  = 2048
+	maxQueryBytes       = 1024
+	maxMetaBytes        = 512
 )
 
 var errMissingCompanions = fmt.Errorf("%w: missing companion WMI repository files (INDEX.BTR / MAPPING*.MAP required alongside OBJECTS.DATA)", wmirepo.ErrMissingBundle)
@@ -83,8 +91,71 @@ func (Parser) ParseWithContext(abs string, ctx parsers.ParseContext) (parsers.Pa
 	}
 	for _, o := range decoded.Snapshot.Objects {
 		ns := strings.SplitN(o.NativeKey, "/", 2)[0]
-		extra := map[string]string{"wmi_class": o.Class, "wmi_namespace_id": ns, "wmi_native_key": o.NativeKey, "wmi_repository_sha256": repositoryID, "wmi_record_sha256": o.Record.SHA256, "wmi_property_count": strconv.Itoa(len(o.Properties)), "timestamp_basis": "undated configuration snapshot; repository FILETIMEs retained only as metadata in raw evidence", "wmi_semantics": "configuration only; no firing, execution, actor, maliciousness or authorization established"}
-		if o.Class == "__FilterToConsumerBinding" {
+		extra := map[string]string{
+			"wmi_class":             o.Class,
+			"wmi_namespace_id":      ns,
+			"wmi_native_key":        o.NativeKey,
+			"wmi_repository_sha256": repositoryID,
+			"wmi_record_sha256":     o.Record.SHA256,
+			"wmi_property_count":    strconv.Itoa(len(o.Properties)),
+			"timestamp_basis":       "undated configuration snapshot; repository FILETIMEs retained only as metadata in raw evidence",
+			"wmi_semantics":         "configuration only; no firing, execution, actor, maliciousness or authorization established",
+			"claim_note":            "point-in-time WMI repository snapshot proving configured persistence, not execution timestamp",
+		}
+		var commandLine string
+		switch o.Class {
+		case "CommandLineEventConsumer":
+			extra["wmi_consumer_type"] = "CommandLineEventConsumer"
+			cmdTemplate := boundUTF8(propString(o, "CommandLineTemplate"), maxCommandLineBytes)
+			execPath := boundUTF8(propString(o, "ExecutablePath"), maxCommandLineBytes)
+			consumerName := boundUTF8(propString(o, "Name"), maxMetaBytes)
+			if cmdTemplate != "" {
+				commandLine = cmdTemplate
+				extra["wmi_command_line"] = cmdTemplate
+			} else if execPath != "" {
+				commandLine = execPath
+			}
+			if execPath != "" {
+				extra["wmi_executable_path"] = execPath
+			}
+			if consumerName != "" {
+				extra["wmi_consumer_name"] = consumerName
+			}
+		case "ActiveScriptEventConsumer":
+			extra["wmi_consumer_type"] = "ActiveScriptEventConsumer"
+			scriptText := boundUTF8(propString(o, "ScriptText"), maxScriptTextBytes)
+			scriptFile := boundUTF8(propString(o, "ScriptFileName"), maxMetaBytes)
+			engine := boundUTF8(propString(o, "ScriptingEngine"), maxMetaBytes)
+			consumerName := boundUTF8(propString(o, "Name"), maxMetaBytes)
+			if scriptText != "" {
+				commandLine = scriptText
+				extra["wmi_script_text"] = scriptText
+			} else if scriptFile != "" {
+				commandLine = scriptFile
+			}
+			if scriptFile != "" {
+				extra["wmi_script_filename"] = scriptFile
+			}
+			if engine != "" {
+				extra["wmi_scripting_engine"] = engine
+			}
+			if consumerName != "" {
+				extra["wmi_consumer_name"] = consumerName
+			}
+		case "__EventFilter":
+			filterName := boundUTF8(propString(o, "Name"), maxMetaBytes)
+			query := boundUTF8(propString(o, "Query"), maxQueryBytes)
+			queryLang := boundUTF8(propString(o, "QueryLanguage"), maxMetaBytes)
+			if filterName != "" {
+				extra["wmi_filter_name"] = filterName
+			}
+			if query != "" {
+				extra["wmi_query"] = query
+			}
+			if queryLang != "" {
+				extra["wmi_query_language"] = queryLang
+			}
+		case "__FilterToConsumerBinding":
 			for _, role := range []string{"Filter", "Consumer"} {
 				v, ok := o.Properties[role]
 				literal, isString := v.Value.(string)
@@ -99,6 +170,12 @@ func (Parser) ParseWithContext(abs string, ctx parsers.ParseContext) (parsers.Pa
 					extra[prefix+"_native_key"] = resolved.TargetNativeKey
 				}
 			}
+			if filterRef := boundUTF8(propString(o, "Filter"), maxQueryBytes); filterRef != "" {
+				extra["wmi_filter_ref"] = filterRef
+			}
+			if consumerRef := boundUTF8(propString(o, "Consumer"), maxQueryBytes); consumerRef != "" {
+				extra["wmi_consumer_ref"] = consumerRef
+			}
 		}
 		ref := o.NativeKey
 		raw, err := json.Marshal(struct {
@@ -111,11 +188,18 @@ func (Parser) ParseWithContext(abs string, ctx parsers.ParseContext) (parsers.Pa
 		if err != nil {
 			return parsers.ParseResult{}, err
 		}
-		result.Events = append(result.Events, model.Event{EventType: model.EventWMISnapshot, ArtifactType: model.ArtifactWMIRepository, Parser: "wmirepository@1", SourceReference: ref, Extra: extra})
+		result.Events = append(result.Events, model.Event{
+			EventType:       model.EventWMISnapshot,
+			ArtifactType:    model.ArtifactWMIRepository,
+			Parser:          "wmirepository@1",
+			CommandLine:     commandLine,
+			SourceReference: ref,
+			Extra:           extra,
+		})
 		result.Raw = append(result.Raw, model.RawEvidence{SourceReference: ref, Raw: string(raw)})
 	}
 	n := len(result.Events)
-	result.Coverage = &model.ParseCoverage{RecordsRead: n, Mapped: n, Undated: n, EmittedEvents: &n, Notes: []string{"Active indexed instances of seven selected standard classes only; no deleted carving, firing or OS execution evidence.", "Namespace literals are not resolved: all present active namespace IDs are enumerated and retained as hash IDs.", "Configuration values, exact keys, commands/scripts/SIDs and raw FILETIME metadata remain in authorized raw evidence; default projections are structural only."}}
+	result.Coverage = &model.ParseCoverage{RecordsRead: n, Mapped: n, Undated: n, EmittedEvents: &n, Notes: []string{"Active indexed instances of seven selected standard classes only; no deleted carving, firing or OS execution evidence.", "Namespace literals are not resolved: all present active namespace IDs are enumerated and retained as hash IDs.", "Bounded consumer commands/scripts, filter queries, and binding references are projected onto EventWMISnapshot; full properties, SIDs, and raw FILETIME metadata remain in raw evidence."}}
 	unavailable := 0
 	for _, c := range decoded.Snapshot.Coverage {
 		if c.Status == "schema_unavailable" {
@@ -124,4 +208,39 @@ func (Parser) ParseWithContext(abs string, ctx parsers.ParseContext) (parsers.Pa
 	}
 	result.Coverage.Notes = append(result.Coverage.Notes, fmt.Sprintf("Namespace IDs: %d; selected-class namespace combinations without available schema: %d. Missing schema for present indexed instances fails the source, never a successful zero.", len(decoded.Snapshot.NamespaceIDs), unavailable))
 	return result, nil
+}
+
+func propString(o wmirepo.Instance, name string) string {
+	if v, ok := o.Properties[name]; ok {
+		if v.Presence == "uninitialized" {
+			return ""
+		}
+		if s, ok := v.Value.(string); ok {
+			return strings.TrimSpace(s)
+		}
+		return ""
+	}
+	for k, v := range o.Properties {
+		if strings.EqualFold(k, name) {
+			if v.Presence == "uninitialized" {
+				return ""
+			}
+			if s, ok := v.Value.(string); ok {
+				return strings.TrimSpace(s)
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+func boundUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

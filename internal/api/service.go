@@ -1594,6 +1594,12 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 	//
 	// The whole step is skipped when the batch holds no registry hive.
 	batchFiles, _ := s.store.GetSourceFiles(sourceFileIDs)
+	// Prioritize lightweight high-signal artifacts (EVTX, registry hives,
+	// Prefetch, LNK, Scheduled Tasks, shell histories, browsers, scripts,
+	// PCAPs, small logs) ahead of multi-tens-of-MB NTFS filesystem journals
+	// ($MFT, $LogFile, $UsnJrnl:$J), preserving deterministic caller order
+	// within each tier.
+	sourceFileIDs = prioritizeImportOrder(sourceFileIDs, batchFiles)
 	// Host time zone: resolved from this collection's SYSTEM hive before any
 	// parse. A failure is recorded as the reason, never replaced by a guess.
 	tz, tzErr := s.resolveCollectionTimeZone(caseID, collectionID, collection)
@@ -1766,16 +1772,31 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 
 		prog.startFile(sf.Path)
 
+		// Do not redundantly parse an already-expanded disk image container as
+		// diskimage@1 when a SourceTypeDiskImage collection for the same image
+		// already exists in this case (which avoids re-walking multi-GB VHDX/E01
+		// images and risking timeouts while all inner artifacts are imported
+		// from the expanded disk-image collection).
+		if sf.Parser == "diskimage@1" && s.diskImageAlreadyExpanded(caseID, collection, sf) {
+			skipped = append(skipped, ImportSkip{SourceFileID: id, Reason: "already expanded as a disk-image collection"})
+			prog.fileParsed(0, true)
+			continue
+		}
+
 		// nativeForSource is what the native memory pass wrote for THIS
 		// source; it feeds the job's counter and the source's admitted event
 		// count. It stays 0 for every non-memory source.
 		nativeForSource := 0
-		p := findParserFor(registry, sf.Parser)
-		if p == nil {
-			_ = s.store.MarkSourceFileFailed(id)
-			skipped = append(skipped, ImportSkip{SourceFileID: id, Reason: "no parser available"})
-			prog.fileParsed(0, true)
-			continue
+		isDiskADSOnly := collection.SourceType == model.SourceTypeDiskImage && sf.Parser == diskADSParserName
+		var p parsers.ArtifactParser
+		if !isDiskADSOnly {
+			p = findParserFor(registry, sf.Parser)
+			if p == nil {
+				_ = s.store.MarkSourceFileFailed(id)
+				skipped = append(skipped, ImportSkip{SourceFileID: id, Reason: "no parser available"})
+				prog.fileParsed(0, true)
+				continue
+			}
 		}
 
 		if collection.SourceType == model.SourceTypeMemoryImage {
@@ -1825,13 +1846,23 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			}
 		}
 
+		diskRel := sf.Path
+		_, _, isDiskADSPath := splitDiskADSPath(sf.Path)
+		if collection.SourceType == model.SourceTypeDiskImage && isDiskADSPath {
+			diskRel = diskExtractedRelPath(sf.Path)
+			if fresh, ferr := s.store.GetSourceFile(sf.ID); ferr == nil {
+				sf.SHA256 = fresh.SHA256
+			}
+		}
+		absExtractedPath := filepath.Join(collection.EvidenceDirectory, filepath.FromSlash(diskRel))
+
 		// An EMPTY file is reported as empty, not handed to a parser
 		// that will call it corrupt. A triage collection routinely holds
 		// zero-length entries -- a file that was resident-only, purged,
 		// or recorded with no content -- and "this Prefetch file is
 		// corrupt" is a false statement about a file that simply has
 		// nothing in it.
-		if info, statErr := os.Stat(filepath.Join(collection.EvidenceDirectory, filepath.FromSlash(sf.Path))); statErr == nil && info.Size() == 0 {
+		if info, statErr := os.Stat(absExtractedPath); statErr == nil && info.Size() == 0 {
 			_ = s.store.MarkSourceFileFailed(id)
 			failures = append(failures, ParseFailure{
 				SourceFileID: sf.ID, Path: sf.Path, Filename: sf.OriginalFilename,
@@ -1841,6 +1872,28 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 				Message:  "This file has no content. It was collected as a zero-length entry, so there is nothing to parse -- this is not damage and not an unsupported format.",
 			})
 			prog.fileParsed(0, true)
+			continue
+		}
+
+		if isDiskADSOnly {
+			adsEv, adsRaw := buildDiskADSEvent(caseID, collectionID, sf, absExtractedPath)
+			pending = append(pending, pendingImport{
+				sourceFile:   sf,
+				events:       []model.Event{adsEv},
+				raw:          []model.RawEvidence{adsRaw},
+				nativeEvents: nativeForSource,
+			})
+			pendingEvents++
+			prog.fileParsed(1, false)
+			if len(pending) >= incrementalFlushFiles || pendingEvents >= incrementalFlushEvents {
+				if err := flushPending(); err != nil {
+					return ImportResult{}, err
+				}
+				if cancelled {
+					unprocessed += len(sourceFileIDs) - (i + 1)
+					break
+				}
+			}
 			continue
 		}
 
@@ -1855,56 +1908,63 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 				continue
 			}
 		}
-		if info, statErr := os.Stat(filepath.Join(collection.EvidenceDirectory, filepath.FromSlash(sf.Path))); statErr == nil && s.wantsSegmented(info.Size(), p) {
-			// Too large for one transaction: admitted in bounded segments
-			// after the ordinary sources, once the collection's persisted
-			// hosts are known. See import_segmented.go.
-			segQueue = append(segQueue, segmentedJob{sf: sf, p: p, pc: fileCtx})
-			continue
+		if sf.ArtifactType == model.ArtifactNetworkCapture {
+			if kls := s.sslKeyLogBundle(collection, sf); len(kls) > 0 {
+				fileCtx.BundleFiles = append(fileCtx.BundleFiles, kls...)
+			}
 		}
-		if _, streaming := p.(parsers.StreamingParser); streaming {
-			// Fresh budget for this source: it is released when the spool
-			// is closed after persistence, so no byte of one source is ever
-			// charged to the next one.
-			budget := &stagingBudget{limit: stagingLimit}
-			pf, err := s.stageStreamContext(ctx, caseID, collectionID, sf, collection.EvidenceDirectory, p, fileCtx, prog, budget)
-			if err != nil {
-				if prog.cancelled() || ctx.Err() != nil {
-					cancelled = true
-					unprocessed = len(sourceFileIDs) - i
-					break
-				}
-				// The whole-file read produced more than the one-pass path
-				// can hold (the runner's result bound or this source's
-				// staging ceiling). Nothing of this source was written, and
-				// the segmented path neither stages nor holds more than one
-				// parsed batch, so the same source is read again in segments
-				// instead of being reported failed. See import_segmented.go.
-				if s.segmentedFallback(p, err) {
-					segQueue = append(segQueue, segmentedJob{sf: sf, p: p, pc: fileCtx})
-					continue
-				}
-				s.markStagedFailure(id, err)
-				errs = append(errs, fmt.Sprintf("%s: %v", sf.Path, err))
-				failures = append(failures, parseFailure(sf, ParseStageParse, err))
-				prog.fileParsed(0, true)
+		if !isDiskADSPath {
+			if info, statErr := os.Stat(absExtractedPath); statErr == nil && s.wantsSegmented(info.Size(), p) {
+				// Too large for one transaction: admitted in bounded segments
+				// after the ordinary sources, once the collection's persisted
+				// hosts are known. See import_segmented.go.
+				segQueue = append(segQueue, segmentedJob{sf: sf, p: p, pc: fileCtx})
 				continue
 			}
-			pending = append(pending, pf)
-			pendingEvents += pf.eventCount()
-			prog.fileParsed(pf.eventCount(), false)
-			if len(pending) >= incrementalFlushFiles || pendingEvents >= incrementalFlushEvents {
-				if err := flushPending(); err != nil {
-					return ImportResult{}, err
+			if _, streaming := p.(parsers.StreamingParser); streaming {
+				// Fresh budget for this source: it is released when the spool
+				// is closed after persistence, so no byte of one source is ever
+				// charged to the next one.
+				budget := &stagingBudget{limit: stagingLimit}
+				pf, err := s.stageStreamContext(ctx, caseID, collectionID, sf, collection.EvidenceDirectory, p, fileCtx, prog, budget)
+				if err != nil {
+					if prog.cancelled() || ctx.Err() != nil {
+						cancelled = true
+						unprocessed = len(sourceFileIDs) - i
+						break
+					}
+					// The whole-file read produced more than the one-pass path
+					// can hold (the runner's result bound or this source's
+					// staging ceiling). Nothing of this source was written, and
+					// the segmented path neither stages nor holds more than one
+					// parsed batch, so the same source is read again in segments
+					// instead of being reported failed. See import_segmented.go.
+					if s.segmentedFallback(p, err) {
+						segQueue = append(segQueue, segmentedJob{sf: sf, p: p, pc: fileCtx})
+						continue
+					}
+					s.markStagedFailure(id, err)
+					errs = append(errs, fmt.Sprintf("%s: %v", sf.Path, err))
+					failures = append(failures, parseFailure(sf, ParseStageParse, err))
+					prog.fileParsed(0, true)
+					continue
 				}
-				if cancelled {
-					unprocessed += len(sourceFileIDs) - (i + 1)
-					break
+				pending = append(pending, pf)
+				pendingEvents += pf.eventCount()
+				prog.fileParsed(pf.eventCount(), false)
+				if len(pending) >= incrementalFlushFiles || pendingEvents >= incrementalFlushEvents {
+					if err := flushPending(); err != nil {
+						return ImportResult{}, err
+					}
+					if cancelled {
+						unprocessed += len(sourceFileIDs) - (i + 1)
+						break
+					}
 				}
+				continue
 			}
-			continue
 		}
-		parsed, err := ingest.ParseFileWithContextCancel(ctx, caseID, collectionID, id, collection.EvidenceDirectory, sf.Path, p, fileCtx)
+		parsed, err := ingest.ParseFileWithContextCancel(ctx, caseID, collectionID, id, collection.EvidenceDirectory, diskRel, p, fileCtx)
 		if err != nil {
 			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && (prog.cancelled() || ctx.Err() != nil) {
 				cancelled = true
@@ -1916,6 +1976,12 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			failures = append(failures, parseFailure(sf, ParseStageParse, err))
 			prog.fileParsed(0, true)
 			continue
+		}
+		if collection.SourceType == model.SourceTypeDiskImage && isDiskADSPath {
+			tagADSEvents(sf, parsed.Events)
+			adsEv, adsRaw := buildDiskADSEvent(caseID, collectionID, sf, absExtractedPath)
+			parsed.Events = append(parsed.Events, adsEv)
+			parsed.Raw = append(parsed.Raw, adsRaw)
 		}
 		sf.ParseCoverage = parsed.Coverage
 		if diskExtractor != nil {
@@ -3842,4 +3908,277 @@ func classifyParseError(err error) (category, message string) {
 	default:
 		return ParseFailureInternal, "The file could not be parsed."
 	}
+}
+
+const (
+	// importLargeArtifactThreshold separates lightweight/medium artifacts from
+	// very large non-journal files during import priority ordering.
+	importLargeArtifactThreshold = 64 << 20 // 64 MiB
+
+	// maxSSLKeyLogBytes caps companion NSS Key Log files automatically wired
+	// into netcapture@1 bundles.
+	maxSSLKeyLogBytes = 64 << 20 // 64 MiB
+	maxSSLKeyLogFiles = 16
+)
+
+// prioritizeImportOrder stably sorts sourceFileIDs so lightweight high-signal
+// artifacts (EVTX, registry hives, Prefetch, LNK/JumpLists, Scheduled Tasks,
+// shell histories, browser DBs/extensions, scripts, PCAPs, ADS streams, logs)
+// are imported BEFORE giant NTFS filesystem metadata/journals ($MFT, $LogFile,
+// $UsnJrnl:$J), while preserving exact deterministic caller order within each
+// priority tier.
+func prioritizeImportOrder(sourceFileIDs []string, batchFiles []model.SourceFile) []string {
+	if len(sourceFileIDs) <= 1 || len(batchFiles) == 0 {
+		return sourceFileIDs
+	}
+	byID := make(map[string]model.SourceFile, len(batchFiles))
+	for _, sf := range batchFiles {
+		byID[sf.ID] = sf
+	}
+	ordered := append([]string(nil), sourceFileIDs...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		a, okA := byID[ordered[i]]
+		b, okB := byID[ordered[j]]
+		if !okA || !okB {
+			return false
+		}
+		return importPriorityTier(a) < importPriorityTier(b)
+	})
+	return ordered
+}
+
+// importPriorityTier assigns a coarse import priority (lower runs earlier):
+//   - 0: lightweight/medium high-signal artifacts (<= 64 MiB)
+//   - 1: other lightweight/medium artifacts (<= 64 MiB)
+//   - 2: large non-journal artifacts (> 64 MiB) and pagefile/hiberfil triage
+//   - 3: bulk NTFS filesystem metadata/journals ($MFT, $LogFile, $UsnJrnl:$J)
+func importPriorityTier(sf model.SourceFile) int {
+	switch sf.ArtifactType {
+	case model.ArtifactMFT, model.ArtifactLogFile, model.ArtifactUsnJournal:
+		return 3
+	case model.ArtifactWindowsPagefile:
+		return 2
+	}
+	switch sf.Parser {
+	case "mft@1", "logfile@1", "usnjrnl@1":
+		return 3
+	}
+	if sf.SizeBytes > importLargeArtifactThreshold {
+		return 2
+	}
+	switch sf.ArtifactType {
+	case model.ArtifactWindowsEventLog,
+		model.ArtifactRegistryHive,
+		model.ArtifactRegistryRunKey,
+		model.ArtifactPrefetch,
+		model.ArtifactLNK,
+		model.ArtifactJumpListAutomatic,
+		model.ArtifactJumpListCustom,
+		model.ArtifactScheduledTask,
+		model.ArtifactPowerShellHistory,
+		model.ArtifactPowerShellTranscript,
+		model.ArtifactBashHistory,
+		model.ArtifactBrowserHistory,
+		model.ArtifactBrowserExtension,
+		model.ArtifactAuthLog,
+		model.ArtifactSyslog,
+		model.ArtifactLinuxAuditLog,
+		model.ArtifactWebAccessLog,
+		model.ArtifactIISLog,
+		model.ArtifactNetworkCapture,
+		model.ArtifactScriptFile,
+		model.ArtifactWMIRepository,
+		model.ArtifactSRUM,
+		model.ArtifactDefenderMPLog,
+		model.ArtifactDefenderCmdLog,
+		model.ArtifactDefenderHistory,
+		model.EventDiskADS:
+		return 0
+	}
+	return 1
+}
+
+// diskImageAlreadyExpanded reports whether a cataloged disk-image file inside
+// a directory/archive collection has already been expanded into its own
+// SourceTypeDiskImage collection in the same case.
+func (s *Service) diskImageAlreadyExpanded(caseID string, parent model.Collection, sf model.SourceFile) bool {
+	cols, err := s.store.ListCollections(caseID)
+	if err != nil {
+		return false
+	}
+	candidateAbs := ""
+	if parent.EvidenceDirectory != "" && sf.Path != "" {
+		p := filepath.Join(parent.EvidenceDirectory, filepath.FromSlash(sf.Path))
+		if resolved, rerr := filepath.EvalSymlinks(p); rerr == nil {
+			p = resolved
+		}
+		candidateAbs = filepath.Clean(p)
+	}
+	for _, c := range cols {
+		if c.ID == parent.ID || c.SourceType != model.SourceTypeDiskImage {
+			continue
+		}
+		if sf.SHA256 != "" && c.ArchiveHash != "" && strings.EqualFold(sf.SHA256, c.ArchiveHash) {
+			return true
+		}
+		if candidateAbs != "" && c.OriginalFilename != "" {
+			orig := c.OriginalFilename
+			if resolved, rerr := filepath.EvalSymlinks(orig); rerr == nil {
+				orig = resolved
+			}
+			if filepath.Clean(orig) == candidateAbs {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var sslKeyLogSkipExts = map[string]struct{}{
+	".pcap": {}, ".pcapng": {}, ".cap": {}, ".evtx": {}, ".evt": {},
+	".exe": {}, ".dll": {}, ".sys": {}, ".zip": {}, ".gz": {}, ".tar": {},
+	".7z": {}, ".rar": {}, ".png": {}, ".jpg": {}, ".jpeg": {}, ".gif": {},
+	".pdf": {}, ".sqlite": {}, ".sqlite3": {}, ".db": {}, ".pf": {}, ".lnk": {},
+	".vhdx": {}, ".vhd": {}, ".vmdk": {}, ".e01": {}, ".ad1": {},
+	".raw": {}, ".vmem": {}, ".mem": {}, ".dmp": {}, ".bin": {},
+}
+
+// sslKeyLogBundle locates companion NSS SSLKEYLOGFILE text/log files (<= 64 MiB)
+// in the same collection whose leading 4096 bytes contain valid NSS Key Log
+// lines (CLIENT_RANDOM / TLS 1.3 traffic secrets) and returns them as
+// BundleFile{Role: "sslkeylog"} entries for netcapture@1 TLS decryption.
+func (s *Service) sslKeyLogBundle(collection model.Collection, primary model.SourceFile) []parsers.BundleFile {
+	if collection.EvidenceDirectory == "" {
+		return nil
+	}
+	rows, err := s.store.ListSourceFilesByCollection(primary.CollectionID)
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	rootClean := filepath.Clean(collection.EvidenceDirectory)
+	primaryDir := filepath.Dir(filepath.FromSlash(primary.Path))
+
+	type candidate struct {
+		row     model.SourceFile
+		sameDir bool
+	}
+	var cands []candidate
+	for _, row := range rows {
+		if row.ID == primary.ID || row.DeletedAt != nil || row.CaseID != primary.CaseID || row.CollectionID != primary.CollectionID {
+			continue
+		}
+		if row.SizeBytes <= 0 || row.SizeBytes > maxSSLKeyLogBytes {
+			continue
+		}
+		if row.ArtifactType == model.ArtifactNetworkCapture ||
+			row.ArtifactType == model.ArtifactWindowsEventLog ||
+			row.ArtifactType == model.ArtifactRegistryHive ||
+			row.ArtifactType == model.ArtifactMFT ||
+			row.ArtifactType == model.ArtifactUsnJournal ||
+			row.ArtifactType == model.ArtifactLogFile {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(row.OriginalFilename))
+		if _, skip := sslKeyLogSkipExts[ext]; skip {
+			continue
+		}
+		cands = append(cands, candidate{
+			row:     row,
+			sameDir: filepath.Dir(filepath.FromSlash(row.Path)) == primaryDir,
+		})
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	// Deterministic ordering: files in the same directory as the PCAP first,
+	// then lexicographical path order.
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].sameDir != cands[j].sameDir {
+			return cands[i].sameDir
+		}
+		return cands[i].row.Path < cands[j].row.Path
+	})
+
+	var out []parsers.BundleFile
+	buf := make([]byte, 4096)
+	for _, c := range cands {
+		if len(out) >= maxSSLKeyLogFiles {
+			break
+		}
+		target := filepath.Clean(filepath.Join(rootClean, filepath.FromSlash(c.row.Path)))
+		if !strings.HasPrefix(target, rootClean+string(os.PathSeparator)) {
+			continue
+		}
+		f, err := os.Open(target)
+		if err != nil {
+			continue
+		}
+		n, _ := f.Read(buf)
+		_ = f.Close()
+		if n <= 0 || !looksLikeSSLKeyLog(buf[:n]) {
+			continue
+		}
+		out = append(out, parsers.BundleFile{
+			Role:         "sslkeylog",
+			Path:         c.row.Path,
+			SourceFileID: c.row.ID,
+			SHA256:       c.row.SHA256,
+		})
+	}
+	return out
+}
+
+// looksLikeSSLKeyLog checks whether the leading bytes of a text/log file
+// contain at least one valid NSS Key Log line (CLIENT_RANDOM or TLS 1.3
+// handshake/application traffic secret with a 64-hex-char client random).
+func looksLikeSSLKeyLog(head []byte) bool {
+	if len(head) == 0 {
+		return false
+	}
+	for _, b := range head {
+		if b == 0 {
+			return false
+		}
+	}
+	text := strings.TrimPrefix(string(head), "\xef\xbb\xbf")
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			continue
+		}
+		switch fields[0] {
+		case "CLIENT_RANDOM",
+			"CLIENT_HANDSHAKE_TRAFFIC_SECRET",
+			"SERVER_HANDSHAKE_TRAFFIC_SECRET",
+			"CLIENT_TRAFFIC_SECRET_0",
+			"SERVER_TRAFFIC_SECRET_0":
+		default:
+			continue
+		}
+		if len(fields[1]) != 64 || !isASCIIHex(fields[1]) {
+			continue
+		}
+		if len(fields[2]) < 64 || len(fields[2])%2 != 0 || !isASCIIHex(fields[2]) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func isASCIIHex(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }

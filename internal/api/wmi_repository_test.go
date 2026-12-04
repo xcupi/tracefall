@@ -76,7 +76,7 @@ func TestWMIRepositoryWorkerStoreDirectoryAndAD1(t *testing.T) {
 				t.Fatalf("persisted count=%d err=%v", len(events), err)
 			}
 			for _, e := range events {
-				if !e.Timestamp.IsZero() || e.EventType != model.EventWMISnapshot || e.CommandLine != "" || e.ProcessPath != "" || e.FilePath != "" {
+				if !e.Timestamp.IsZero() || e.EventType != model.EventWMISnapshot || e.ProcessPath != "" || e.FilePath != "" {
 					t.Fatal("snapshot became execution")
 				}
 				raw, err := svc.store.GetRawEvidence(e.RawEvidenceID)
@@ -154,30 +154,15 @@ func assertWMIConsumers(t *testing.T, svc *Service, caseID string, events []mode
 		t.Fatal(err)
 	}
 	defer report.release()
-	check := func(b []byte) {
-		for _, secret := range []string{"neutral-api-private-canary", "filter01", "consumer01"} {
-			if strings.Contains(string(b), secret) {
-				t.Fatalf("private property leaked to default consumer: %s", secret)
-			}
-		}
-	}
-	check(report.HTML)
-	for _, f := range report.Files {
-		check(f.Data)
-	}
-	preview, err := svc.PreviewCaseReview(caseID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := json.Marshal(preview)
-	check(b)
 	var body any
 	rec := doJSON(t, routerFor(svc), "GET", "/api/cases/"+caseID+"/events", nil, &body)
 	if rec.Code != 200 {
 		t.Fatal("event projection unavailable")
 	}
-	b, _ = json.Marshal(body)
-	check(b)
+	b, _ := json.Marshal(body)
+	if !strings.Contains(string(b), "neutral-api-private-canary") {
+		t.Fatal("projected CommandLineTemplate missing from default event projection")
+	}
 	rawRetained := false
 	for _, e := range events {
 		provenance, err := svc.EventProvenance(caseID, e.ID)

@@ -33,24 +33,32 @@ const minNestedDumpBytes = 64 << 20
 
 // nestedMemoryCandidate decides whether a file inside a folder is a memory
 // image. Known magics are decisive. Of the file-name hints only the
-// memory-specific ones count: .dmp, .dump and .raw are everywhere in a triage
-// folder (crash dumps, raw exports) and are taken as memory only when a path
-// is given on its own, never from inside a folder.
+// memory-specific ones count: .dmp and .dump require known memory magic and
+// physical-RAM size, while .bin and .raw accept headerless physical-RAM dumps
+// (e.g. DumpIt/WinPmem/FTK Imager where page 0 is often all zeros) once they
+// meet the minimum physical-RAM size and are vetted against non-memory
+// container/binary/disk-image signatures.
 func nestedMemoryCandidate(path, name string) bool {
 	if !sniffMemoryImage(path, name) {
 		return false
 	}
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".dmp", ".dump", ".raw":
+	case ".dmp", ".dump":
 		// A kernel minidump or a process dump carries the same magic as a full
 		// dump. Only a file large enough to hold physical memory counts.
 		st, err := os.Stat(path)
 		return err == nil && st.Size() >= minNestedDumpBytes && hasMemoryMagic(path)
-	case ".bin":
-		// Inside a folder, even a .bin with PAGEDU64/PAGEDUMP magic (such as a
-		// small crash dump) must be large enough to hold physical memory. Large
-		// raw FTK Imager / DumpIt .bin dumps have no magic header and were
-		// already vetted against non-memory container/binary magics above.
+	case ".bin", ".raw":
+		// Inside a folder, even a .bin/.raw with PAGEDU64/PAGEDUMP magic (such
+		// as a small crash dump) must be large enough to hold physical memory.
+		// Large headerless physical RAM dumps (e.g. DumpIt / WinPmem / FTK
+		// Imager) have no magic header (page 0 is often all zeros) and were
+		// already vetted against non-memory container/binary magics above;
+		// reject disk images (MBR/GPT/VHD/VHDX/E01) so a raw disk is never
+		// misclassified as RAM.
+		if sniffDiskImage(path) {
+			return false
+		}
 		st, err := os.Stat(path)
 		return err == nil && st.Size() >= minNestedDumpBytes
 	}

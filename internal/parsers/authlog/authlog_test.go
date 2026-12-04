@@ -334,3 +334,78 @@ func TestParse_ISO8601SSHDSessionFacilityLevelAndUseraddFrom(t *testing.T) {
 		t.Errorf("event 3 = %+v", e3)
 	}
 }
+
+func TestDetectAndConfirm_SSHDLogs(t *testing.T) {
+	p := New()
+	for _, ok := range []string{
+		"sshd.log", "var/log/sshd.log", "SSHD.LOG", "ssh_auth.log", "openssh-server.log", "sshd.log.1",
+	} {
+		if !p.Detect(ok) {
+			t.Errorf("Detect(%q) = false, want true", ok)
+		}
+	}
+	for _, no := range []string{"sshd.log.gz", "sshd.log.bak", "ssh.txt", "sshd_config"} {
+		if p.Detect(no) {
+			t.Errorf("Detect(%q) = true, want false", no)
+		}
+	}
+	for _, valid := range [][]byte{
+		[]byte("Mar 20 11:28:00 host01 sshd[900]: Accepted password for alice from 10.0.0.5 port 51234 ssh2\n"),
+		[]byte("2025-12-29T05:40:03Z host01 sshd[12]: Accepted publickey for ops from 198.51.100.2 port 40000 ssh2\n"),
+		[]byte("[2024-05-01 12:34:56] Accepted publickey for alice from 10.0.0.5 port 51234 ssh2\n"),
+		[]byte("[2024-05-01 12:34:56] sshd[1234]: Failed password for root from 203.0.113.9 port 44321 ssh2\n"),
+	} {
+		if !p.ConfirmContent(valid) {
+			t.Errorf("ConfirmContent(%q) = false, want true", string(valid))
+		}
+	}
+	for _, invalid := range [][]byte{
+		nil,
+		[]byte("plain notes about ssh\n"),
+		[]byte(`{"event":"sshd_login","user":"alice"}`),
+		[]byte("\x7fELF\x02\x01\x01\x00"),
+		[]byte("[2024-05-01 12:34:56] ordinary unrelated application startup message\n"),
+	} {
+		if p.ConfirmContent(invalid) {
+			t.Errorf("ConfirmContent(%q) = true, want false", string(invalid))
+		}
+	}
+}
+
+func TestParse_BracketedISOTimestampsInSSHDLog(t *testing.T) {
+	body := "" +
+		"[2024-05-01 12:34:56] Accepted publickey for alice from 10.0.0.5 port 51234 ssh2\n" +
+		"[2024-05-01 12:35:02] sshd[1234]: Failed password for invalid user bob from 203.0.113.9 port 40022 ssh2\n" +
+		"[2024-05-01 12:36:10] host01 sshd[1235]: Accepted password for ops from 198.51.100.7 port 52000 ssh2\n"
+	res, err := New().ParseWithContext(writeLog(t, "sshd.log", body), parsers.ParseContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Events) != 3 {
+		t.Fatalf("got %d events, want 3", len(res.Events))
+	}
+
+	e0 := res.Events[0]
+	want0 := time.Date(2024, 5, 1, 12, 34, 56, 0, time.UTC)
+	if !e0.Timestamp.Equal(want0) || e0.Extra["timestamp_known"] != "true" {
+		t.Errorf("event 0 timestamp = %v (known=%q), want %v", e0.Timestamp, e0.Extra["timestamp_known"], want0)
+	}
+	if e0.EventType != model.EventLogonSuccess || e0.User != "alice" || e0.NetworkSource != "10.0.0.5" || e0.ProcessName != "sshd" || e0.Extra["auth_method"] != "publickey" {
+		t.Errorf("event 0 = %+v", e0)
+	}
+	if e0.Host != "" {
+		t.Errorf("event 0 host = %q, want empty when no hostname prefix is present", e0.Host)
+	}
+
+	e1 := res.Events[1]
+	want1 := time.Date(2024, 5, 1, 12, 35, 2, 0, time.UTC)
+	if !e1.Timestamp.Equal(want1) || e1.EventType != model.EventLogonFailure || e1.User != "bob" || e1.Extra["invalid_user"] != "true" {
+		t.Errorf("event 1 = %+v", e1)
+	}
+
+	e2 := res.Events[2]
+	want2 := time.Date(2024, 5, 1, 12, 36, 10, 0, time.UTC)
+	if !e2.Timestamp.Equal(want2) || e2.Host != "HOST01" || e2.User != "ops" || e2.EventType != model.EventLogonSuccess {
+		t.Errorf("event 2 = %+v", e2)
+	}
+}

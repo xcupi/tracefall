@@ -534,8 +534,11 @@ func (r pcapHTTPRawIPC2BeaconRule) Evaluate(events []model.Event) []model.Findin
 	type endpointGroup struct {
 		events      []model.Event
 		keyExchange bool
+		uniqueURIs  map[string]bool
+		postCount   int
 	}
 	groups := make(map[string]*endpointGroup)
+	hostGroups := make(map[string]*endpointGroup)
 	for _, e := range byType(events, model.EventWebRequest) {
 		if e.ArtifactType != model.ArtifactNetworkCapture {
 			continue
@@ -544,24 +547,38 @@ func (r pcapHTTPRawIPC2BeaconRule) Evaluate(events []model.Event) []model.Findin
 		if method == "" {
 			method = strings.ToUpper(strings.TrimSpace(e.Extra["method"]))
 		}
-		if method != "POST" {
-			continue
-		}
 		host := stripPort(strings.TrimSpace(e.Extra["http_host"]))
 		if host == "" {
 			host = stripPort(strings.TrimSpace(e.NetworkDest))
-		}
-		if !isExternalIP(host) {
-			continue
 		}
 		uri := strings.TrimSpace(e.Extra["http_uri"])
 		if uri == "" {
 			uri = strings.TrimSpace(e.Extra["uri"])
 		}
+		isBareIP := net.ParseIP(host) != nil
+		nonStdPort := e.NetworkDestPort != 0 && e.NetworkDestPort != 80 && e.NetworkDestPort != 443
+		if (isBareIP || nonStdPort) && !isLoopbackIP(e.NetworkDest) {
+			hk := fmt.Sprintf("%s:%d", orDash(e.NetworkDest), e.NetworkDestPort)
+			hg := hostGroups[hk]
+			if hg == nil {
+				hg = &endpointGroup{uniqueURIs: make(map[string]bool)}
+				hostGroups[hk] = hg
+			}
+			hg.events = append(hg.events, e)
+			if uri != "" {
+				hg.uniqueURIs[uri] = true
+			}
+			if method == "POST" {
+				hg.postCount++
+			}
+		}
+		if method != "POST" || !isExternalIP(host) {
+			continue
+		}
 		key := host + "|" + uri
 		g := groups[key]
 		if g == nil {
-			g = &endpointGroup{}
+			g = &endpointGroup{uniqueURIs: make(map[string]bool)}
 			groups[key] = g
 		}
 		g.events = append(g.events, e)
@@ -578,6 +595,7 @@ func (r pcapHTTPRawIPC2BeaconRule) Evaluate(events []model.Event) []model.Findin
 	sort.Strings(keys)
 
 	var out []model.Finding
+	alertedHosts := make(map[string]bool)
 	for _, k := range keys {
 		g := groups[k]
 		if !g.keyExchange && len(g.events) < 5 {
@@ -591,12 +609,41 @@ func (r pcapHTTPRawIPC2BeaconRule) Evaluate(events []model.Event) []model.Findin
 		if len(sample) > 20 {
 			sample = sample[:20]
 		}
+		alertedHosts[fmt.Sprintf("%s:%d", orDash(g.events[0].NetworkDest), g.events[0].NetworkDestPort)] = true
 		out = append(out, newFinding(
 			g.events[0].CaseID, r.ID(),
 			fmt.Sprintf("Raw-IP HTTP POST C2 beaconing to %s (%d requests)", strings.ReplaceAll(k, "|", ""), len(g.events)),
 			sev, model.ConfidenceHigh,
 			fmt.Sprintf("Network capture recorded %d HTTP POST requests to external raw IP endpoint %s (key_exchange=%t), matching mobile/host C2 API beaconing.",
 				len(g.events), strings.ReplaceAll(k, "|", ""), g.keyExchange),
+			[]string{"T1071.001", "T1573"},
+			sample,
+		))
+	}
+
+	hKeys := make([]string, 0, len(hostGroups))
+	for hk := range hostGroups {
+		hKeys = append(hKeys, hk)
+	}
+	sort.Strings(hKeys)
+	for _, hk := range hKeys {
+		if alertedHosts[hk] {
+			continue
+		}
+		hg := hostGroups[hk]
+		if len(hg.events) < 10 || len(hg.uniqueURIs) < 5 || hg.postCount < 2 {
+			continue
+		}
+		sample := hg.events
+		if len(sample) > 20 {
+			sample = sample[:20]
+		}
+		out = append(out, newFinding(
+			hg.events[0].CaseID, r.ID(),
+			fmt.Sprintf("Rotating-URI HTTP C2 beaconing to %s (%d requests across %d URIs)", hk, len(hg.events), len(hg.uniqueURIs)),
+			model.SeverityHigh, model.ConfidenceHigh,
+			fmt.Sprintf("Network capture recorded %d HTTP requests (%d POST) across %d distinct rotating URIs to %s, matching malleable HTTP C2 beaconing.",
+				len(hg.events), hg.postCount, len(hg.uniqueURIs), hk),
 			[]string{"T1071.001", "T1573"},
 			sample,
 		))

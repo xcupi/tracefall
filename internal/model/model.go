@@ -1025,6 +1025,35 @@ const (
 	// inventory (Preferences, Secure Preferences, extension manifest.json)
 	// and Native Messaging Host manifest JSON registrations.
 	ArtifactBrowserExtension = "browser_extension"
+
+	// ArtifactEmailMessage covers RFC 5322 email messages (.eml) and MIME
+	// attachment triage (headers, auth results, HTML smuggling, script payloads).
+	ArtifactEmailMessage = "email_message"
+
+	// ArtifactOfficeDocument covers OLE2 and OOXML Office documents (.doc,
+	// .docm, .xls, .xlsm, .ppt, .pptm) with VBA macros, Excel 4.0 XLM
+	// macrosheets, docVars, or external template relationships.
+	ArtifactOfficeDocument = "office_document"
+
+	// ArtifactScriptFile covers standalone malicious script, HTA, web-root
+	// webshell/HTML-smuggling, and KDE Plasma plasmoid static triage.
+	ArtifactScriptFile = "script_file"
+
+	// ArtifactMMCConsole covers Microsoft Management Console (.msc) XML files
+	// including GrimResource (CVE-2024-43572) apds.dll/XSLT/script abuse.
+	ArtifactMMCConsole = "mmc_console"
+
+	// ArtifactOneNoteDocument covers Microsoft OneNote (.one / MS-ONESTORE)
+	// embedded FileDataStoreObject attachment carving and extension spoofing.
+	ArtifactOneNoteDocument = "onenote_document"
+
+	// ArtifactBrowserCredentials covers Chromium Login Data plaintext metadata,
+	// Firefox logins.json/formhistory, and Windows DPAPI master-key inventory.
+	ArtifactBrowserCredentials = "browser_credentials"
+
+	// ArtifactGitRepository covers bounded .git loose-object commit history
+	// secret and deleted-token triage.
+	ArtifactGitRepository = "git_repository"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -2009,6 +2038,54 @@ const (
 	// EventBrowserNativeHost records a browser Native Messaging Host JSON
 	// manifest bridging a browser extension to an OS executable via stdio.
 	EventBrowserNativeHost = "browser_native_host"
+
+	// EventEmailMessage records an RFC 5322 / MIME email message with sender,
+	// recipient, routing, authentication, and attachment summary metadata.
+	EventEmailMessage = "email_message"
+
+	// EventEmailAttachment records a decoded MIME attachment inside an email,
+	// including hash, double-extension checks, and static script/HTML triage.
+	EventEmailAttachment = "email_attachment"
+
+	// EventOfficeMacro records a VBA macro, Excel 4.0 XLM macrosheet, hidden
+	// docVar/AlternativeText payload, or external template in an Office file.
+	EventOfficeMacro = "office_macro"
+
+	// EventScriptTriage records a suspicious standalone script (.ps1, .sh,
+	// .hta, .vbs, .js, .bat, .qml) with deobfuscated indicators and sinks.
+	EventScriptTriage = "script_triage"
+
+	// EventWebShellFile records a suspicious server-side webshell (.php/.aspx/
+	// .jsp) or client-side HTML smuggling file discovered in a web root.
+	EventWebShellFile = "webshell_file"
+
+	// EventMMCConsole records a Microsoft Management Console (.msc) file with
+	// suspicious StringTables, apds.dll/res:// references, XSLT, or scripts.
+	EventMMCConsole = "mmc_console"
+
+	// EventOneNoteAttachment records an embedded FileDataStoreObject carved
+	// from a Microsoft OneNote (.one) container.
+	EventOneNoteAttachment = "onenote_attachment"
+
+	// EventBrowserCredential records plaintext metadata for a saved browser
+	// credential (Chromium Login Data / Firefox logins.json) or DPAPI key.
+	EventBrowserCredential = "browser_credential"
+
+	// EventGitSecret records a credential, token, or private key recovered
+	// from .git loose object history.
+	EventGitSecret = "git_secret"
+
+	// EventNetworkLDAP records an ASN.1/BER LDAP bind, search, add, modify,
+	// or delete operation observed on TCP/389 or 3268 in a packet capture.
+	EventNetworkLDAP = "network_ldap"
+
+	// EventNetworkMySQL records a MySQL/MariaDB COM_QUERY statement observed
+	// on TCP/3306 in a packet capture.
+	EventNetworkMySQL = "network_mysql"
+
+	// EventDiskADS records a named NTFS Alternate Data Stream (other than
+	// Zone.Identifier) discovered inside a disk image or volume.
+	EventDiskADS = "disk_ads_stream"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

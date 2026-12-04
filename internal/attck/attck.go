@@ -1012,6 +1012,36 @@ var registry = map[string]Technique{
 		Tactic: "Collection",
 		URL:    "https://attack.mitre.org/techniques/T1417/002/",
 	},
+	"T1218.014": {
+		ID: "T1218.014", Name: "System Binary Proxy Execution: MMC",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1218/014/",
+	},
+	"T1036.007": {
+		ID: "T1036.007", Name: "Masquerading: Double File Extension",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1036/007/",
+	},
+	"T1027.006": {
+		ID: "T1027.006", Name: "Obfuscated Files or Information: HTML Smuggling",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1027/006/",
+	},
+	"T1505": {
+		ID: "T1505", Name: "Server Software Component",
+		Tactic: "Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1505/",
+	},
+	"T1550.002": {
+		ID: "T1550.002", Name: "Use Alternate Authentication Material: Pass the Hash",
+		Tactic: "Lateral Movement",
+		URL:    "https://attack.mitre.org/techniques/T1550/002/",
+	},
+	"T1552.001": {
+		ID: "T1552.001", Name: "Unsecured Credentials: Credentials In Files",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1552/001/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.

@@ -46,6 +46,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"tracefall/internal/model"
 	"tracefall/internal/parsers"
@@ -242,6 +243,12 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 	if len(an.WebSockets) > 0 {
 		sum["websocket_sessions"] = strconv.Itoa(len(an.WebSockets))
 	}
+	if len(an.LDAP) > 0 {
+		sum["ldap_operations"] = strconv.Itoa(len(an.LDAP))
+	}
+	if len(an.MySQL) > 0 {
+		sum["mysql_queries"] = strconv.Itoa(len(an.MySQL))
+	}
 	if omitted > 0 {
 		sum["conversations_omitted"] = strconv.Itoa(omitted)
 	}
@@ -371,9 +378,20 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		}
 		if h.RequestBodySize > 0 {
 			ex["request_body_size"] = strconv.FormatUint(h.RequestBodySize, 10)
+			ex["req_bytes"] = strconv.FormatUint(h.RequestBodySize, 10)
 			set("request_body_sha256", h.RequestBodySHA256)
 		}
 		set("http_request_body", h.RequestBodyPreview)
+		if h.RequestBodyPreview != "" {
+			ex["req_body_preview"] = clipUTF8(h.RequestBodyPreview, 512)
+		}
+		if len(h.RequestBodyIndicators) > 0 {
+			ex["req_body_indicators"] = strings.Join(h.RequestBodyIndicators, ",")
+		}
+		set("req_body_magic", h.RequestBodyMagic)
+		if h.RequestBodyEntropy > 0 {
+			ex["req_body_entropy"] = fmt.Sprintf("%.3f", h.RequestBodyEntropy)
+		}
 		if h.FlaskSession {
 			ex["http_flask_session"] = "true"
 			set("cookie_name", h.FlaskCookieName)
@@ -980,7 +998,76 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			Extra:           ex,
 		}, fmt.Sprintf("websocket:%d", i+1), summary)
 	}
+
+	// ---- LDAP operations (TCP/389 & TCP/3268)
+	for i, ld := range an.LDAP {
+		ex := map[string]string{
+			"protocol":    "ldap",
+			"ldap_op":     ld.Op,
+			"client_port": port(ld.ClientPort),
+			"server_port": port(ld.ServerPort),
+		}
+		set := func(k, v string) {
+			if v != "" {
+				ex[k] = v
+			}
+		}
+		set("ldap_dn", ld.DN)
+		set("ldap_auth", ld.Auth)
+		set("ldap_scope", ld.Scope)
+		set("ldap_filter", ld.Filter)
+		if len(ld.Attributes) > 0 {
+			ex["ldap_attributes"] = strings.Join(ld.Attributes, ",")
+		}
+		summary := fmt.Sprintf("ldap %s %s:%d -> %s:%d dn=%q filter=%q attrs=%s",
+			ld.Op, ld.Client, ld.ClientPort, ld.Server, ld.ServerPort, ld.DN, ld.Filter, strings.Join(ld.Attributes, ","))
+		b.add(model.Event{
+			Timestamp:       ld.Time.UTC(),
+			EventType:       model.EventNetworkLDAP,
+			NetworkSource:   ld.Client.String(),
+			NetworkDest:     ld.Server.String(),
+			NetworkDestPort: int(ld.ServerPort),
+			Extra:           ex,
+		}, fmt.Sprintf("ldap:%d", i+1), summary)
+	}
+
+	// ---- MySQL/MariaDB COM_QUERY wire statements (TCP/3306)
+	for i, mq := range an.MySQL {
+		ex := map[string]string{
+			"protocol":      "mysql",
+			"mysql_command": mq.Command,
+			"sql_query":     mq.Query,
+			"query_bytes":   strconv.FormatUint(mq.QueryBytes, 10),
+			"client_port":   port(mq.ClientPort),
+			"server_port":   port(mq.ServerPort),
+		}
+		if len(mq.Indicators) > 0 {
+			ex["mysql_indicators"] = strings.Join(mq.Indicators, ",")
+		}
+		summary := fmt.Sprintf("mysql %s %s:%d -> %s:%d bytes=%d indicators=%s query=%q",
+			mq.Command, mq.Client, mq.ClientPort, mq.Server, mq.ServerPort, mq.QueryBytes, strings.Join(mq.Indicators, ","), mq.Query)
+		b.add(model.Event{
+			Timestamp:       mq.Time.UTC(),
+			EventType:       model.EventNetworkMySQL,
+			CommandLine:     mq.Query,
+			NetworkSource:   mq.Client.String(),
+			NetworkDest:     mq.Server.String(),
+			NetworkDestPort: int(mq.ServerPort),
+			Extra:           ex,
+		}, fmt.Sprintf("mysql:%d", i+1), summary)
+	}
 	return b.out
+}
+
+func clipUTF8(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	b := []byte(s[:maxLen])
+	for len(b) > 0 && !utf8.Valid(b) {
+		b = b[:len(b)-1]
+	}
+	return string(b)
 }
 
 func hostIsIPLiteral(host string) bool {

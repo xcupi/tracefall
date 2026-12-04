@@ -843,8 +843,14 @@ func TestRunWithExtraRules_DeterministicAndNoShadowing(t *testing.T) {
 	if mustJSON(t, withoutCreatedAt(first)) != mustJSON(t, withoutCreatedAt(second)) {
 		t.Fatalf("non-deterministic output across runs:\nfirst=%+v\nsecond=%+v", first, second)
 	}
-	if len(first) != 2 || first[0].ID == "" || first[0].ID == first[1].ID {
-		t.Fatalf("unexpected findings: %+v", first)
+	var customOnly []model.Finding
+	for _, f := range first {
+		if f.RuleID == "custom-suspicious-rclone-exfil" {
+			customOnly = append(customOnly, f)
+		}
+	}
+	if len(customOnly) != 2 || customOnly[0].ID == "" || customOnly[0].ID == customOnly[1].ID {
+		t.Fatalf("unexpected custom findings: %+v (all=%+v)", customOnly, first)
 	}
 
 	// CatalogWithExtraRules and DocForWithExtraRules must distinguish builtin vs custom.

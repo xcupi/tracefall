@@ -134,6 +134,8 @@ func Normalize(ev *model.Event, in Input) bool {
 		setExtra(ev, "subject_logon_id", payload["SubjectLogonId"])
 		setExtra(ev, "logon_process", payload["LogonProcessName"])
 		setExtra(ev, "auth_package", payload["AuthenticationPackageName"])
+		setExtra(ev, "lm_package_name", payload["LmPackageName"])
+		setExtra(ev, "key_length", payload["KeyLength"])
 		setExtra(ev, "source_port", payload["IpPort"])
 		setExtra(ev, "linked_logon_id", payload["LinkedLogonId"])
 		return true
@@ -149,6 +151,8 @@ func Normalize(ev *model.Event, in Input) bool {
 		setExtra(ev, "target_domain", payload["TargetDomainName"])
 		setExtra(ev, "logon_process", payload["LogonProcessName"])
 		setExtra(ev, "auth_package", payload["AuthenticationPackageName"])
+		setExtra(ev, "lm_package_name", payload["LmPackageName"])
+		setExtra(ev, "key_length", payload["KeyLength"])
 		setExtra(ev, "source_port", payload["IpPort"])
 		return true
 

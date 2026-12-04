@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"tracefall/internal/fsvol"
+	"tracefall/internal/ingest"
 	"tracefall/internal/model"
 )
 
@@ -35,6 +37,9 @@ type imageManifest struct {
 		Files map[string]struct {
 			SHA256 string `json:"sha256"`
 		} `json:"files"`
+		Streams map[string]struct {
+			SHA256 string `json:"sha256"`
+		} `json:"streams"`
 	} `json:"volume"`
 }
 
@@ -431,5 +436,211 @@ func TestDiskImage_HTTPUploadOfAWholeImageIsCataloged(t *testing.T) {
 	rec := uploadAD1(t, mux, c.ID, raw, "disk.dd")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"source_type":"disk_image"`) {
 		t.Errorf("status %d body %.300s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDiskImage_SkipsWholeImageHashWhenNoAcquisitionDigestStored(t *testing.T) {
+	svc, c := newImageCase(t)
+	res, err := svc.DiscoverEvidenceFromPath(c.ID, rawFixture(t, "gpt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawReport, err := os.ReadFile(svc.files.DiskImageReportPath(c.ID, res.Collection.ID))
+	if err != nil {
+		t.Fatalf("reading disk image report: %v", err)
+	}
+	var rep diskImageReport
+	if err := json.Unmarshal(rawReport, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.StoredMD5 != "" || rep.StoredSHA1 != "" {
+		t.Fatalf("raw fixture unexpectedly had stored digests: %+v", rep)
+	}
+	if rep.ComputedMD5 != "" || rep.ComputedSHA1 != "" || rep.ComputedSHA256 != "" {
+		t.Fatalf("raw image without stored digests should skip whole-image hash recomputation, got md5=%q sha1=%q sha256=%q",
+			rep.ComputedMD5, rep.ComputedSHA1, rep.ComputedSHA256)
+	}
+	joined := strings.Join(rep.Notes, " ")
+	if !strings.Contains(joined, "no acquisition hash stored") {
+		t.Errorf("expected skip note in report, got notes=%v", rep.Notes)
+	}
+}
+
+func TestDiskImage_NonZoneIdentifierADSExtractedAndEmitsEventDiskADS(t *testing.T) {
+	svc, c := newImageCase(t)
+	m := loadImageManifest(t)
+	res, err := svc.DiscoverEvidenceFromPath(c.ID, filepath.Join(imageFixtures, "gpt.E01"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := catalogPaths(t, svc, res.Collection.ID)
+
+	// Zone.Identifier must NOT be cataloged as an ADS artifact.
+	if _, foundZone := files["vol1/ads.txt:Zone.Identifier"]; foundZone {
+		t.Fatal("Zone.Identifier ADS must be skipped, not cataloged")
+	}
+
+	// Non-Zone.Identifier named ADS (/ads.txt:secret) MUST be cataloged with exact :stream path.
+	adsSF, ok := files["vol1/ads.txt:secret"]
+	if !ok {
+		t.Fatal("expected vol1/ads.txt:secret to be cataloged as an ADS artifact")
+	}
+	if !adsSF.Supported || adsSF.ImportStatus != model.SourceFileDiscovered {
+		t.Fatalf("ads.txt:secret catalog row = %+v, want supported/discovered", adsSF)
+	}
+
+	// Import just the ADS entry and confirm safe on-disk extraction (__ads__) + EventDiskADS emission.
+	imp, err := svc.ImportEvidence(c.ID, res.Collection.ID, []string{adsSF.ID})
+	if err != nil {
+		t.Fatalf("ImportEvidence(ADS): %v", err)
+	}
+	if len(imp.Imported) != 1 || imp.EventCount == 0 {
+		t.Fatalf("ADS import result = imported %d events %d failures %+v", len(imp.Imported), imp.EventCount, imp.ParseFailures)
+	}
+
+	wantSHA := m.Volume.Streams["/ads.txt:secret"].SHA256
+	extractedDiskPath := filepath.Join(res.Collection.EvidenceDirectory, filepath.FromSlash(diskExtractedRelPath(adsSF.Path)))
+	if !strings.Contains(extractedDiskPath, "__ads__") {
+		t.Fatalf("expected __ads__ sanitized filename on disk, got %q", extractedDiskPath)
+	}
+	if gotSHA := fileSHA256(t, extractedDiskPath); gotSHA != wantSHA {
+		t.Errorf("extracted ADS sha256 = %s, want %s", gotSHA, wantSHA)
+	}
+
+	events, err := svc.store.ListEvents(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawADS bool
+	for _, ev := range events {
+		if ev.EventType == model.EventDiskADS &&
+			ev.FilePath == "vol1/ads.txt:secret" &&
+			ev.Extra["ads_stream"] == "secret" &&
+			ev.Extra["ads_host_file"] == "vol1/ads.txt" &&
+			ev.Extra["ads_sha256"] == wantSHA {
+			sawADS = true
+		}
+	}
+	if !sawADS {
+		t.Fatalf("expected EventDiskADS with exact :secret path and metadata; got events=%+v", events)
+	}
+
+	// Also verify classifyDiskADS preserves script-like ADS (e.g. ActiveSyncProvider.dll:hidden.ps1)
+	// while filtering Zone.Identifier and $J.
+	f := fsvol.File{
+		Record: 42,
+		Name:   "ActiveSyncProvider.dll",
+		Path:   "/Windows/System32/ActiveSyncProvider.dll",
+		InUse:  true,
+		Size:   4096,
+		Streams: []fsvol.Stream{
+			{Name: "", Size: 4096},
+			{Name: "Zone.Identifier", Size: 26},
+			{Name: "$J", Size: 1024},
+			{Name: "hidden.ps1", Size: 128},
+		},
+	}
+	adsEntries := classifyDiskADS(nil, f, ingest.Registry())
+	if len(adsEntries) != 1 || adsEntries[0].Rel != "Windows/System32/ActiveSyncProvider.dll:hidden.ps1" || adsEntries[0].Stream != "hidden.ps1" {
+		t.Fatalf("classifyDiskADS = %+v, want only hidden.ps1", adsEntries)
+	}
+	if got := diskExtractedRelPath("vol1/" + adsEntries[0].Rel); got != "vol1/Windows/System32/ActiveSyncProvider.dll__ads__hidden.ps1" {
+		t.Errorf("diskExtractedRelPath = %q", got)
+	}
+}
+
+func TestDiskImage_ImportPriorityOrdersHighSignalBeforeNTFSJournals(t *testing.T) {
+	files := []model.SourceFile{
+		{ID: "mft", Path: "vol1/$MFT", ArtifactType: model.ArtifactMFT, Parser: "mft@1", SizeBytes: 120 << 20},
+		{ID: "logf", Path: "vol1/$LogFile", ArtifactType: model.ArtifactLogFile, Parser: "logfile@1", SizeBytes: 64 << 20},
+		{ID: "usn", Path: "vol1/$Extend/$UsnJrnl/$J", ArtifactType: model.ArtifactUsnJournal, Parser: "usnjrnl@1", SizeBytes: 90 << 20},
+		{ID: "evtx", Path: "vol1/Windows/System32/winevt/Logs/Security.evtx", ArtifactType: model.ArtifactWindowsEventLog, Parser: "evtx@1", SizeBytes: 2 << 20},
+		{ID: "hive", Path: "vol1/Windows/System32/config/SYSTEM", ArtifactType: model.ArtifactRegistryHive, Parser: "registry@1", SizeBytes: 12 << 20},
+		{ID: "ads", Path: "vol1/ads.txt:secret", ArtifactType: model.EventDiskADS, Parser: diskADSParserName, SizeBytes: 64},
+	}
+	// Caller order begins with $MFT, $LogFile, $J (NTFS walk order).
+	in := []string{"mft", "logf", "usn", "evtx", "hive", "ads"}
+	got := prioritizeImportOrder(in, files)
+	want := []string{"evtx", "hive", "ads", "mft", "logf", "usn"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("prioritizeImportOrder = %v, want %v", got, want)
+	}
+}
+
+func TestSSLKeylog_CompanionAttachedToNetcaptureBundle(t *testing.T) {
+	svc, c := newImageCase(t)
+	dir := t.TempDir()
+
+	// Minimal valid classic PCAP global header (24 bytes, little-endian magic d4 c3 b2 a1).
+	pcapHeader := []byte{
+		0xd4, 0xc3, 0xb2, 0xa1, // magic
+		0x02, 0x00, 0x04, 0x00, // version 2.4
+		0x00, 0x00, 0x00, 0x00, // thiszone
+		0x00, 0x00, 0x00, 0x00, // sigfigs
+		0xff, 0xff, 0x00, 0x00, // snaplen 65535
+		0x01, 0x00, 0x00, 0x00, // linktype Ethernet
+	}
+	if err := os.WriteFile(filepath.Join(dir, "capture.pcap"), pcapHeader, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	clientRand := strings.Repeat("ab", 32)
+	masterSec := strings.Repeat("cd", 48)
+	appSec := strings.Repeat("ef", 32)
+	keylogBody := "# NSS SSLKEYLOGFILE\n" +
+		"CLIENT_RANDOM " + clientRand + " " + masterSec + "\n" +
+		"CLIENT_TRAFFIC_SECRET_0 " + clientRand + " " + appSec + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "secrets.log"), []byte(keylogBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("ordinary investigator notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	disc, err := svc.DiscoverEvidenceFromPath(c.ID, dir)
+	if err != nil {
+		t.Fatalf("DiscoverEvidenceFromPath: %v", err)
+	}
+	files := catalogPaths(t, svc, disc.Collection.ID)
+	pcapSF, ok := files["capture.pcap"]
+	if !ok || pcapSF.ArtifactType != model.ArtifactNetworkCapture {
+		t.Fatalf("capture.pcap not cataloged as network_capture: %+v", pcapSF)
+	}
+	secretsSF, ok := files["secrets.log"]
+	if !ok {
+		t.Fatal("secrets.log not found in catalog")
+	}
+
+	bundle := svc.sslKeyLogBundle(disc.Collection, pcapSF)
+	if len(bundle) != 1 {
+		t.Fatalf("sslKeyLogBundle returned %d entries, want 1: %+v", len(bundle), bundle)
+	}
+	bf := bundle[0]
+	if bf.Role != "sslkeylog" || bf.Path != "secrets.log" || bf.SourceFileID != secretsSF.ID || bf.SHA256 != secretsSF.SHA256 {
+		t.Errorf("unexpected sslkeylog BundleFile: %+v", bf)
+	}
+
+	// Verify looksLikeSSLKeyLog accepts TLS 1.3 handshake/app labels and rejects junk.
+	for _, valid := range []string{
+		"CLIENT_RANDOM " + clientRand + " " + masterSec + "\n",
+		"CLIENT_HANDSHAKE_TRAFFIC_SECRET " + clientRand + " " + appSec + "\n",
+		"SERVER_HANDSHAKE_TRAFFIC_SECRET " + clientRand + " " + appSec + "\n",
+		"CLIENT_TRAFFIC_SECRET_0 " + clientRand + " " + appSec + "\n",
+		"SERVER_TRAFFIC_SECRET_0 " + clientRand + " " + appSec + "\n",
+	} {
+		if !looksLikeSSLKeyLog([]byte(valid)) {
+			t.Errorf("looksLikeSSLKeyLog rejected valid line %q", valid)
+		}
+	}
+	for _, invalid := range [][]byte{
+		nil,
+		[]byte("CLIENT_RANDOM shorthex " + masterSec + "\n"),
+		[]byte("CLIENT_RANDOM " + strings.Repeat("zz", 32) + " " + masterSec + "\n"),
+		[]byte("UNKNOWN_LABEL " + clientRand + " " + masterSec + "\n"),
+		[]byte("binary\x00dataCLIENT_RANDOM " + clientRand + " " + masterSec),
+	} {
+		if looksLikeSSLKeyLog(invalid) {
+			t.Errorf("looksLikeSSLKeyLog accepted invalid input %q", string(invalid))
+		}
 	}
 }
