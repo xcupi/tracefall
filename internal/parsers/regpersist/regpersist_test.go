@@ -42,3 +42,23 @@ func TestClassify(t *testing.T) {
 		})
 	}
 }
+
+func TestIsBaselinePrintMonitorFxsmon(t *testing.T) {
+	cases := []struct {
+		name     string
+		valData  string
+		baseline bool
+	}{
+		{"stock bare fxsmon.dll", "fxsmon.dll", true},
+		{"stock bare FXSMON.DLL case-insensitive", "FXSMON.DLL", true},
+		{"non-baseline full path fxsmon.dll in user-writable dir", `C:\Users\Public\fxsmon.dll`, false},
+		{"non-baseline full path fxsmon.dll in Temp", `C:\Windows\Temp\fxsmon.dll`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsBaselinePersistenceValue(KindPrintMonitor, "Driver", tc.valData); got != tc.baseline {
+				t.Errorf("IsBaselinePersistenceValue(KindPrintMonitor, Driver, %q) = %v, want %v", tc.valData, got, tc.baseline)
+			}
+		})
+	}
+}

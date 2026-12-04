@@ -2,11 +2,14 @@ package scripttriage
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -40,6 +43,8 @@ type TriageResult struct {
 	Suspicious           bool
 	EventType            string
 	ScriptKind           string
+	ScriptLang           string
+	HighRisk             bool
 	Indicators           []string
 	SeverityHint         string
 	DeobfuscationApplied bool
@@ -52,6 +57,13 @@ type TriageResult struct {
 	ArrayCount           int
 	EncodedBlobCount     int
 	DecodedText          string
+
+	// HTML smuggling payload metadata (when an embedded payload is extracted).
+	SmuggledFilename string
+	SmuggledMIME     string
+	SmuggledSize     int
+	SmuggledMagic    string
+	SmuggledSHA256   string
 }
 
 // Parser implements parsers.ArtifactParser, parsers.ContextualParser, and
@@ -127,6 +139,35 @@ var bulkSkipPathFragments = []string{
 	"/packages/microsoft.windows.",
 }
 
+var (
+	// Chromium-family (Chrome, Edge, Brave, Vivaldi, Opera, Chromium) installed
+	// browser extension directories (32-char extension ID under profile Extensions/).
+	reChromiumUserDataExt = regexp.MustCompile(`/user data/[^/]+/extensions/[a-z]{32}/`)
+	reChromiumNixExt      = regexp.MustCompile(`/(?:google/chrome|google-chrome|chromium|microsoft[ -]edge|brave-browser|opera|vivaldi)/[^/]+/extensions/[a-z]{32}/`)
+	// Firefox-family installed browser extension directories.
+	reFirefoxProfileExt = regexp.MustCompile(`/profiles/[^/]+/extensions/`)
+	reFirefoxLinuxExt   = regexp.MustCompile(`/\.mozilla/firefox/[^/]+/extensions/`)
+)
+
+// isBrowserExtensionJSPath reports whether normPath (already lowercased and
+// slash-normalized) refers to a .js file inside an installed browser profile's
+// extensions directory. Browser extension JS executes in the browser sandbox
+// rather than Windows Script Host, and large minified extension bundles
+// routinely embed benign references to shell/ActiveX tokens.
+func isBrowserExtensionJSPath(normPath string) bool {
+	if normPath == "" {
+		return false
+	}
+	check := "/" + strings.TrimPrefix(normPath, "/")
+	if path.Ext(path.Base(check)) != ".js" {
+		return false
+	}
+	return reChromiumUserDataExt.MatchString(check) ||
+		reChromiumNixExt.MatchString(check) ||
+		reFirefoxProfileExt.MatchString(check) ||
+		reFirefoxLinuxExt.MatchString(check)
+}
+
 // Detect matches standalone script, web-root, and KDE Plasma plasmoid file
 // extensions. Every match is verified by ConfirmContent.
 func (Parser) Detect(relPath string) bool {
@@ -139,6 +180,9 @@ func (Parser) Detect(relPath string) bool {
 		if strings.Contains(checkPath, frag) {
 			return false
 		}
+	}
+	if isBrowserExtensionJSPath(norm) {
+		return false
 	}
 	base := path.Base(norm)
 	if base == "" || base == "." || base == ".." || strings.HasPrefix(base, "._") {
@@ -250,6 +294,12 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		"deobfuscation_applied": strconv.FormatBool(triage.DeobfuscationApplied),
 		"obfuscation_score":     triage.ObfuscationScore,
 	}
+	if triage.ScriptLang != "" {
+		extra["script_lang"] = triage.ScriptLang
+	}
+	if triage.HighRisk {
+		extra["high_risk"] = "true"
+	}
 	if len(triage.DeobfuscationStages) > 0 {
 		extra["deobfuscation_stages"] = clip(strings.Join(triage.DeobfuscationStages, ","), maxFieldLen)
 	}
@@ -261,6 +311,21 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	}
 	if triage.DecodedPreview != "" {
 		extra["decoded_preview"] = triage.DecodedPreview
+	}
+	if triage.SmuggledFilename != "" {
+		extra["smuggled_filename"] = clip(triage.SmuggledFilename, maxFieldLen)
+	}
+	if triage.SmuggledMIME != "" {
+		extra["smuggled_mime"] = clip(triage.SmuggledMIME, maxFieldLen)
+	}
+	if triage.SmuggledSize > 0 {
+		extra["smuggled_size"] = strconv.Itoa(triage.SmuggledSize)
+	}
+	if triage.SmuggledMagic != "" {
+		extra["smuggled_magic"] = triage.SmuggledMagic
+	}
+	if triage.SmuggledSHA256 != "" {
+		extra["smuggled_sha256"] = triage.SmuggledSHA256
 	}
 
 	ref := "script:" + path.Base(strings.ReplaceAll(logicalPath, `\`, "/"))
@@ -312,6 +377,11 @@ func AnalyzeContent(filename string, data []byte) *TriageResult {
 	normName := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(filename), `\`, "/"))
 	ext := path.Ext(path.Base(normName))
 
+	// Suppress WSH triage on browser-sandboxed extension .js bundles.
+	if ext == ".js" && isBrowserExtensionJSPath(normName) {
+		return res
+	}
+
 	deob := deobfuscate(ext, data)
 	res.DeobfuscationApplied = deob.Applied
 	res.DeobfuscationStages = deob.Stages
@@ -330,6 +400,7 @@ func AnalyzeContent(filename string, data []byte) *TriageResult {
 	var sev string
 	var kind string
 	var evType string
+	var smRes *htmlSmugglingResult
 
 	switch ext {
 	case ".php", ".phtml", ".php5":
@@ -337,9 +408,10 @@ func AnalyzeContent(filename string, data []byte) *TriageResult {
 		kind = "php_webshell"
 		evType = model.EventWebShellFile
 		if len(inds) == 0 {
-			if smInds, smSev := detectHTMLSmugglingBlob(deob.NormalizedOriginal, combined); len(smInds) > 0 {
-				inds, sev = smInds, smSev
+			if sm := detectHTMLSmugglingFull(deob.NormalizedOriginal, combined, false); len(sm.indicators) > 0 {
+				inds, sev = sm.indicators, sm.severity
 				kind = "html_smuggling"
+				smRes = &sm
 			}
 		}
 
@@ -354,17 +426,22 @@ func AnalyzeContent(filename string, data []byte) *TriageResult {
 		evType = model.EventWebShellFile
 
 	case ".html", ".htm":
-		inds, sev = detectHTMLSmuggling(deob.NormalizedOriginal, combined)
+		sm := detectHTMLSmugglingFull(deob.NormalizedOriginal, combined, true)
+		inds, sev = sm.indicators, sm.severity
 		kind = "html_smuggling"
 		evType = model.EventWebShellFile
+		if len(inds) > 0 {
+			smRes = &sm
+		}
 
 	case ".hta":
-		// HTA can carry HTML smuggling (Blob/createObjectURL) OR standalone
-		// WSH/VBS/JScript/PowerShell execution.
-		if smInds, smSev := detectHTMLSmugglingBlob(deob.NormalizedOriginal, combined); len(smInds) > 0 {
-			inds, sev = smInds, smSev
+		// HTA can carry HTML smuggling (data: URI / Blob / createObjectURL) OR
+		// standalone WSH/VBS/JScript/PowerShell execution.
+		if sm := detectHTMLSmugglingFull(deob.NormalizedOriginal, combined, false); len(sm.indicators) > 0 {
+			inds, sev = sm.indicators, sm.severity
 			kind = "html_smuggling"
 			evType = model.EventWebShellFile
+			smRes = &sm
 		} else {
 			inds, sev = detectHTA(deob.NormalizedOriginal, combined, deob)
 			kind = "hta"
@@ -413,11 +490,18 @@ func AnalyzeContent(filename string, data []byte) *TriageResult {
 	default:
 		// Content-based fallback when called directly by emailmsg on an
 		// attachment with a generic or missing extension (e.g. .txt).
-		inds, sev, kind, evType = detectGenericContent(deob.NormalizedOriginal, combined, deob)
+		inds, sev, kind, evType, smRes = detectGenericContent(deob.NormalizedOriginal, combined, deob)
 	}
 
 	if len(inds) == 0 {
 		return res
+	}
+
+	if smRes != nil {
+		applyHTMLSmugglingResult(res, smRes)
+		if smRes.decodedScript != "" {
+			combined = combined + "\n" + smRes.decodedScript
+		}
 	}
 
 	sort.Strings(inds)
@@ -427,7 +511,7 @@ func AnalyzeContent(filename string, data []byte) *TriageResult {
 	res.Indicators = inds
 	res.SeverityHint = sev
 	res.URLs = extractURLs(combined)
-	res.IPs = extractExternalIPs(combined)
+	res.IPs = extractScriptIPs(combined)
 
 	previewSrc := deob.NormalizedOriginal
 	if res.DecodedText != "" {
@@ -578,20 +662,83 @@ func detectJSPWebshell(orig, combined string) ([]string, string) {
 }
 
 // 4. HTML Smuggling
-var (
-	reHTMLBlobOrU8        = regexp.MustCompile(`(?i)(?:new\s+Blob\s*\(|new\s+Uint8Array\s*\(|Uint8Array\.from\s*\()`)
-	reHTMLObjectURL       = regexp.MustCompile(`(?i)(?:URL\.createObjectURL\s*\(|webkitURL\.createObjectURL\s*\(|msSaveOrOpenBlob\s*\(|msSaveBlob\s*\()`)
-	reHTMLDownloadAttr    = regexp.MustCompile(`(?i)(?:\.download\s*=|setAttribute\s*\(\s*['"]download['"])`)
-	reHTMLSmuggleExt      = regexp.MustCompile(`(?i)\.(?:iso|img|zip|lnk|exe|hta|vbs|vbe|js|jse|msi|cab|dll|scr|bat|cmd|ps1|vhd|vhdx|rar|7z|svg)\b`)
-	reHTMLBinaryDecode    = regexp.MustCompile(`(?i)(?:\batob\s*\(|charCodeAt\s*\(|application/octet-stream|octet/stream|fromCharCode|base64)`)
-	reHTMLXORLoop         = regexp.MustCompile(`(?is)(?:for\s*\([^)]*\)|\.map\s*\()[^\n]{0,300}\^[^\n]{0,120}`)
-	reHTMLScriptTag       = regexp.MustCompile(`(?i)<script\b`)
-	reHTMLUnescapeCall    = regexp.MustCompile(`(?i)\b(?:unescape|decodeURIComponent)\s*\(`)
-	reHTMLUnescapeExec    = regexp.MustCompile(`(?i)(?:ActiveXObject|WScript\.Shell|Win32_Process|powershell|Scripting\.FileSystemObject|ADODB\.Stream|mshta|cmd\.exe)`)
-	reHTMLWSHActiveX      = regexp.MustCompile(`(?i)(?:ActiveXObject|CreateObject)\s*\(\s*['"](?:WScript\.Shell|Shell\.Application|Scripting\.FileSystemObject|ADODB\.Stream|MSXML2\.ServerXMLHTTP)['"]\s*\)`)
-	reHTMLOctetDataURI    = regexp.MustCompile(`(?i)data:application/octet-stream;base64,[A-Za-z0-9+/=]{32,}`)
-	reHTMLSmuggleAutoTrig = regexp.MustCompile(`(?i)(?:\.click\s*\(\s*\)|window\.location|msSaveOrOpenBlob)`)
+const (
+	maxHTMLTags        = 50000
+	maxHTMLScriptBytes = 256 << 10
 )
+
+var (
+	reHTMLBlobOrU8           = regexp.MustCompile(`(?i)(?:new\s+Blob\s*\(|new\s+Uint8Array\s*\(|Uint8Array\.from\s*\()`)
+	reHTMLObjectURL          = regexp.MustCompile(`(?i)(?:URL\.createObjectURL\s*\(|webkitURL\.createObjectURL\s*\(|msSaveOrOpenBlob\s*\(|msSaveBlob\s*\()`)
+	reHTMLDownloadAttr       = regexp.MustCompile(`(?i)(?:\.download\s*=|setAttribute\s*\(\s*['"]download['"])`)
+	reHTMLJSDownloadFilename = regexp.MustCompile(`(?i)(?:\.download\s*=\s*['"]([^'"\r\n]{1,256})['"]|setAttribute\s*\(\s*['"]download['"]\s*,\s*['"]([^'"\r\n]{1,256})['"]\s*\))`)
+	reHTMLSmuggleExt         = regexp.MustCompile(`(?i)\.(?:iso|img|zip|lnk|exe|hta|vbs|vbe|js|jse|msi|cab|dll|scr|bat|cmd|ps1|vhd|vhdx|rar|7z|svg|xlsm|xls|xlsb|docm|docx|pptm|chm|one|msc|jar)\b`)
+	reHTMLBinaryDecode       = regexp.MustCompile(`(?i)(?:\batob\s*\(|charCodeAt\s*\(|application/octet-stream|octet/stream|fromCharCode|base64)`)
+	reHTMLXORLoop            = regexp.MustCompile(`(?is)(?:for\s*\([^)]*\)|\.map\s*\()[^\n]{0,300}\^[^\n]{0,120}`)
+	reHTMLScriptTag          = regexp.MustCompile(`(?i)<script\b`)
+	reHTMLUnescapeCall       = regexp.MustCompile(`(?i)\b(?:unescape|decodeURIComponent)\s*\(`)
+	reHTMLUnescapeExec       = regexp.MustCompile(`(?i)(?:ActiveXObject|WScript\.Shell|Win32_Process|powershell|Scripting\.FileSystemObject|ADODB\.Stream|mshta|cmd\.exe)`)
+	reHTMLWSHActiveX         = regexp.MustCompile(`(?i)(?:ActiveXObject|CreateObject)\s*\(\s*['"](?:WScript\.Shell|Shell\.Application|Scripting\.FileSystemObject|ADODB\.Stream|MSXML2\.ServerXMLHTTP)['"]\s*\)`)
+	reHTMLOctetDataURI       = regexp.MustCompile(`(?i)data:application/octet-stream;base64,[A-Za-z0-9+/=]{32,}`)
+	reHTMLSmuggleAutoTrig    = regexp.MustCompile(`(?i)(?:\.click\s*\(\s*\)|window\.location|msSaveOrOpenBlob)`)
+)
+
+var dangerousSmuggleExtensions = map[string]bool{
+	".xlsm": true, ".xls": true, ".xlsb": true, ".xltm": true, ".xlam": true,
+	".docm": true, ".docx": true, ".doc": true, ".dotm": true,
+	".pptm": true, ".pptx": true,
+	".zip": true, ".iso": true, ".img": true, ".vhd": true, ".vhdx": true,
+	".lnk": true, ".exe": true, ".dll": true, ".msi": true, ".msp": true,
+	".scr": true, ".com": true, ".pif": true, ".cpl": true,
+	".hta": true, ".js": true, ".jse": true, ".vbs": true, ".vbe": true,
+	".wsf": true, ".wsh": true, ".ps1": true, ".psm1": true,
+	".bat": true, ".cmd": true, ".cab": true, ".7z": true, ".rar": true,
+	".svg": true, ".jar": true, ".chm": true, ".one": true, ".msc": true,
+	".sh": true, ".elf": true, ".dmg": true, ".pkg": true, ".apk": true,
+	".gz": true, ".tgz": true, ".tar": true, ".xz": true, ".bz2": true,
+}
+
+type htmlSmugglingResult struct {
+	indicators       []string
+	severity         string
+	highRisk         bool
+	entityObfuscated bool
+	filename         string
+	mime             string
+	size             int
+	magic            string
+	sha256Hex        string
+	decodedScript    string
+}
+
+type htmlTag struct {
+	name        string
+	attrs       map[string]string
+	hasDownload bool
+}
+
+func applyHTMLSmugglingResult(res *TriageResult, sm *htmlSmugglingResult) {
+	res.ScriptLang = "html"
+	res.HighRisk = sm.highRisk
+	res.SmuggledFilename = sm.filename
+	res.SmuggledMIME = sm.mime
+	res.SmuggledSize = sm.size
+	res.SmuggledMagic = sm.magic
+	res.SmuggledSHA256 = sm.sha256Hex
+	if sm.entityObfuscated {
+		res.DeobfuscationApplied = true
+		hasStage := false
+		for _, st := range res.DeobfuscationStages {
+			if st == "html_entity" {
+				hasStage = true
+				break
+			}
+		}
+		if !hasStage {
+			res.DeobfuscationStages = append(res.DeobfuscationStages, "html_entity")
+		}
+	}
+}
 
 func detectHTMLSmugglingBlob(orig, combined string) ([]string, string) {
 	seen := map[string]bool{}
@@ -616,22 +763,642 @@ func detectHTMLSmugglingBlob(orig, combined string) ([]string, string) {
 	return mapKeys(seen), "high"
 }
 
-func detectHTMLSmuggling(orig, combined string) ([]string, string) {
+func detectHTMLSmugglingFull(orig, combined string, includeScriptExecRules bool) htmlSmugglingResult {
+	var out htmlSmugglingResult
 	seen := map[string]bool{}
-	blobInds, _ := detectHTMLSmugglingBlob(orig, combined)
-	for _, ind := range blobInds {
-		seen[ind] = true
+
+	// 1. Scan HTML tags (<a>, <area>, <iframe>, <embed>, <object>) for data: URI
+	// smuggling (including HTML entity-obfuscated data: URIs and download attrs)
+	// and capture <script> blocks for entity unescaping.
+	tags, scriptBlocks := scanHTMLTagsAndScripts(orig)
+
+	var unescapedScripts strings.Builder
+	scriptHadEntities := false
+	for _, sb := range scriptBlocks {
+		if !strings.Contains(sb, "&") {
+			continue
+		}
+		dec, changed := unescapeHTMLBounded(sb, 4)
+		if changed && dec != sb {
+			if unescapedScripts.Len()+len(dec)+1 <= maxHTMLScriptBytes {
+				if unescapedScripts.Len() > 0 {
+					unescapedScripts.WriteByte('\n')
+				}
+				unescapedScripts.WriteString(dec)
+				scriptHadEntities = true
+			}
+		}
 	}
-	if reHTMLScriptTag.MatchString(orig) && reHTMLUnescapeCall.MatchString(orig) && reHTMLUnescapeExec.MatchString(combined) {
-		seen["html_script_unescape_exec"] = true
+
+	evalCombined := combined
+	if scriptHadEntities {
+		out.decodedScript = unescapedScripts.String()
+		evalCombined = combined + "\n" + out.decodedScript
 	}
-	if reHTMLScriptTag.MatchString(combined) && reHTMLWSHActiveX.MatchString(combined) {
-		seen["html_embedded_wsh_activex"] = true
+
+	// Inspect parsed HTML tags for smuggled data: URIs.
+	bestScore := -1
+	for _, tag := range tags {
+		var uriAttr string
+		switch tag.name {
+		case "a", "area":
+			uriAttr = "href"
+		case "iframe", "embed":
+			uriAttr = "src"
+		case "object":
+			uriAttr = "data"
+		default:
+			continue
+		}
+		rawURI, ok := tag.attrs[uriAttr]
+		if !ok || strings.TrimSpace(rawURI) == "" {
+			continue
+		}
+
+		uriDec, uriEntities := unescapeHTMLBounded(rawURI, 4)
+		uriDec = strings.TrimSpace(uriDec)
+		if !hasFoldPrefix(uriDec, "data:") {
+			continue
+		}
+
+		dlDec, dlEntities := unescapeHTMLBounded(tag.attrs["download"], 4)
+		dlDec = strings.TrimSpace(dlDec)
+
+		cand, suspicious := inspectDataURICandidate(tag.name, tag.hasDownload, dlDec, uriDec, uriEntities || dlEntities)
+		if !suspicious {
+			continue
+		}
+
+		seen["html_smuggling"] = true
+		seen["html_smuggling_data_uri"] = true
+		if cand.entityObfuscated {
+			seen["html_entity_obfuscation"] = true
+			out.entityObfuscated = true
+		}
+		if cand.highRisk {
+			out.highRisk = true
+		}
+		if cand.score > bestScore || (cand.score == bestScore && cand.size > out.size) {
+			bestScore = cand.score
+			out.filename = cand.filename
+			out.mime = cand.mime
+			out.size = cand.size
+			out.magic = cand.magic
+			out.sha256Hex = cand.sha256Hex
+		}
 	}
+
+	// 2. Run JS Blob / createObjectURL / XOR / data: URI smuggling rules.
+	blobInds, _ := detectHTMLSmugglingBlob(orig, evalCombined)
+	if len(blobInds) > 0 {
+		seen["html_smuggling"] = true
+		out.highRisk = true
+		for _, ind := range blobInds {
+			seen[ind] = true
+		}
+		if scriptHadEntities {
+			// Check whether entity unescaping in <script> actually contributed.
+			if origBlobInds, _ := detectHTMLSmugglingBlob(orig, combined); len(origBlobInds) == 0 {
+				seen["html_entity_obfuscation"] = true
+				out.entityObfuscated = true
+			}
+		}
+		if out.filename == "" {
+			if m := reHTMLJSDownloadFilename.FindStringSubmatch(evalCombined); len(m) >= 3 {
+				if m[1] != "" {
+					out.filename = strings.TrimSpace(m[1])
+				} else if m[2] != "" {
+					out.filename = strings.TrimSpace(m[2])
+				}
+			}
+		}
+	}
+
+	// 3. Embedded HTML script unescape / WSH ActiveX rules (for .html/.htm).
+	if includeScriptExecRules {
+		if reHTMLScriptTag.MatchString(orig) && reHTMLUnescapeCall.MatchString(orig) && reHTMLUnescapeExec.MatchString(evalCombined) {
+			seen["html_script_unescape_exec"] = true
+			out.highRisk = true
+		}
+		if reHTMLScriptTag.MatchString(evalCombined) && reHTMLWSHActiveX.MatchString(evalCombined) {
+			seen["html_embedded_wsh_activex"] = true
+			out.highRisk = true
+		}
+	}
+
 	if len(seen) == 0 {
-		return nil, ""
+		return out
 	}
-	return mapKeys(seen), "high"
+	out.indicators = mapKeys(seen)
+	out.severity = "high"
+	return out
+}
+
+type dataURICandidate struct {
+	filename         string
+	mime             string
+	size             int
+	magic            string
+	sha256Hex        string
+	entityObfuscated bool
+	highRisk         bool
+	score            int
+}
+
+func inspectDataURICandidate(tagName string, hasDownloadAttr bool, downloadFilename, uriDecoded string, entityObf bool) (dataURICandidate, bool) {
+	var c dataURICandidate
+	rest := uriDecoded[len("data:"):]
+	meta, payloadRaw, hasComma := strings.Cut(rest, ",")
+	if !hasComma {
+		return c, false
+	}
+
+	var mime string
+	isBase64 := false
+	filename := downloadFilename
+	for idx, seg := range strings.Split(meta, ";") {
+		tok := strings.TrimSpace(seg)
+		low := strings.ToLower(tok)
+		if idx == 0 && strings.Contains(low, "/") {
+			mime = low
+			continue
+		}
+		if low == "base64" {
+			isBase64 = true
+			continue
+		}
+		if filename == "" {
+			if hasFoldPrefix(tok, "name=") {
+				filename = strings.Trim(strings.TrimSpace(tok[len("name="):]), `"'`)
+			} else if hasFoldPrefix(tok, "filename=") {
+				filename = strings.Trim(strings.TrimSpace(tok[len("filename="):]), `"'`)
+			}
+		}
+	}
+
+	var payload []byte
+	if isBase64 {
+		dec, ok := decodeSmuggledBase64(payloadRaw)
+		if !ok || len(dec) == 0 {
+			return c, false
+		}
+		payload = dec
+	} else {
+		rawTrim := payloadRaw
+		if len(rawTrim) > maxHTMLScriptBytes {
+			rawTrim = rawTrim[:maxHTMLScriptBytes]
+		}
+		if u, err := url.PathUnescape(rawTrim); err == nil {
+			payload = []byte(u)
+		} else {
+			payload = []byte(rawTrim)
+		}
+		if len(payload) == 0 {
+			return c, false
+		}
+	}
+
+	magic := classifyPayloadMagic(payload)
+	sum := sha256.Sum256(payload)
+	shaHex := hex.EncodeToString(sum[:])
+
+	hasDangerousExt := isDangerousSmuggleFilename(filename)
+	hasSuspiciousMagic := isSuspiciousSmuggleMagic(magic, tagName, hasDownloadAttr, payload)
+	hasSuspiciousMIME := isSuspiciousSmuggleMIME(mime, tagName, hasDownloadAttr, hasDangerousExt, entityObf, payload)
+	isBenignMedia := isBenignMediaMIME(mime) && isBenignMediaMagic(magic)
+
+	suspicious := false
+	score := 0
+	if hasDangerousExt {
+		suspicious = true
+		score += 4
+	}
+	if hasSuspiciousMagic {
+		suspicious = true
+		score += 4
+	}
+	if hasSuspiciousMIME && isBase64 && len(payload) >= 8 {
+		suspicious = true
+		score += 2
+	}
+	if entityObf && !isBenignMedia && isBase64 && len(payload) >= 16 {
+		suspicious = true
+		score += 3
+	}
+	if !suspicious {
+		return c, false
+	}
+
+	c.filename = filename
+	c.mime = mime
+	c.size = len(payload)
+	c.magic = magic
+	c.sha256Hex = shaHex
+	c.entityObfuscated = entityObf
+	c.highRisk = true
+	c.score = score
+	return c, true
+}
+
+// scanHTMLTagsAndScripts performs a linear, bounded single-pass scan over HTML
+// source extracting target smuggling tags (a, area, iframe, embed, object) and
+// <script> bodies. Handles arbitrary attribute ordering, single/double/unquoted
+// values, whitespace/newlines, and EOF truncation on large files.
+func scanHTMLTagsAndScripts(src string) ([]htmlTag, []string) {
+	if len(src) == 0 || !strings.Contains(src, "<") {
+		return nil, nil
+	}
+	var tags []htmlTag
+	var scripts []string
+	scriptBytes := 0
+	n := len(src)
+	tagCount := 0
+
+	for i := 0; i < n && tagCount < maxHTMLTags; {
+		lt := strings.IndexByte(src[i:], '<')
+		if lt < 0 {
+			break
+		}
+		i += lt
+		if i+1 >= n {
+			break
+		}
+		// Skip HTML comments <!-- ... -->
+		if i+3 < n && src[i+1] == '!' && src[i+2] == '-' && src[i+3] == '-' {
+			end := strings.Index(src[i+4:], "-->")
+			if end < 0 {
+				break
+			}
+			i += 4 + end + 3
+			continue
+		}
+		// Must start with ASCII letter to be an opening tag.
+		if !isASCIIAlpha(src[i+1]) {
+			i++
+			continue
+		}
+		nameStart := i + 1
+		j := nameStart
+		for j < n && (isASCIIAlpha(src[j]) || isASCIIDigit(src[j]) || src[j] == '-' || src[j] == ':') {
+			j++
+		}
+		tagName := strings.ToLower(src[nameStart:j])
+		tagCount++
+
+		// Advance past <style> blocks without parsing CSS.
+		if tagName == "style" {
+			gt := findHTMLTagEnd(src, j)
+			if gt < 0 {
+				break
+			}
+			closeIdx := indexFoldASCII(src[gt+1:], "</style")
+			if closeIdx < 0 {
+				break
+			}
+			i = gt + 1 + closeIdx + len("</style")
+			continue
+		}
+
+		// Capture <script> block body.
+		if tagName == "script" {
+			gt := findHTMLTagEnd(src, j)
+			if gt < 0 {
+				break
+			}
+			closeIdx := indexFoldASCII(src[gt+1:], "</script")
+			bodyEnd := n
+			nextPos := n
+			if closeIdx >= 0 {
+				bodyEnd = gt + 1 + closeIdx
+				nextPos = bodyEnd + len("</script")
+			}
+			body := src[gt+1 : bodyEnd]
+			if len(body) > 0 && scriptBytes < maxHTMLScriptBytes {
+				remain := maxHTMLScriptBytes - scriptBytes
+				if len(body) > remain {
+					body = body[:remain]
+				}
+				scripts = append(scripts, body)
+				scriptBytes += len(body)
+			}
+			i = nextPos
+			continue
+		}
+
+		// Only parse attributes on smuggling-relevant tags.
+		switch tagName {
+		case "a", "area", "iframe", "embed", "object":
+			tag, nextPos := parseHTMLOpeningTag(src, tagName, j)
+			tags = append(tags, tag)
+			i = nextPos
+		default:
+			gt := findHTMLTagEnd(src, j)
+			if gt < 0 {
+				i = n
+			} else {
+				i = gt + 1
+			}
+		}
+	}
+	return tags, scripts
+}
+
+func findHTMLTagEnd(src string, start int) int {
+	n := len(src)
+	var quote byte
+	for i := start; i < n; i++ {
+		c := src[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '>' {
+			return i
+		}
+	}
+	return -1
+}
+
+func parseHTMLOpeningTag(src, tagName string, pos int) (htmlTag, int) {
+	tag := htmlTag{
+		name:  tagName,
+		attrs: make(map[string]string, 4),
+	}
+	n := len(src)
+	i := pos
+	for i < n {
+		// Skip whitespace
+		for i < n && isHTMLSpace(src[i]) {
+			i++
+		}
+		if i >= n {
+			return tag, n
+		}
+		if src[i] == '>' {
+			return tag, i + 1
+		}
+		if src[i] == '/' {
+			i++
+			continue
+		}
+
+		// Read attribute name
+		aStart := i
+		for i < n && !isHTMLSpace(src[i]) && src[i] != '=' && src[i] != '>' && src[i] != '/' {
+			i++
+		}
+		attrName := strings.ToLower(src[aStart:i])
+		if attrName == "" {
+			i++
+			continue
+		}
+
+		// Skip whitespace after name
+		for i < n && isHTMLSpace(src[i]) {
+			i++
+		}
+
+		var val string
+		if i < n && src[i] == '=' {
+			i++ // consume '='
+			for i < n && isHTMLSpace(src[i]) {
+				i++
+			}
+			if i < n && (src[i] == '"' || src[i] == '\'') {
+				q := src[i]
+				i++
+				vStart := i
+				for i < n && src[i] != q {
+					i++
+				}
+				val = src[vStart:i]
+				if i < n && src[i] == q {
+					i++
+				}
+			} else {
+				vStart := i
+				for i < n && !isHTMLSpace(src[i]) && src[i] != '>' {
+					i++
+				}
+				val = src[vStart:i]
+			}
+		}
+
+		switch attrName {
+		case "href", "src", "data", "type":
+			if _, exists := tag.attrs[attrName]; !exists {
+				tag.attrs[attrName] = val
+			}
+		case "download":
+			tag.hasDownload = true
+			if _, exists := tag.attrs[attrName]; !exists {
+				tag.attrs[attrName] = val
+			}
+		}
+	}
+	return tag, n
+}
+
+func isHTMLSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f'
+}
+
+func indexFoldASCII(s, substr string) int {
+	if len(substr) == 0 || len(s) < len(substr) {
+		return -1
+	}
+	subLow := strings.ToLower(substr)
+	firstLo := subLow[0]
+	firstHi := firstLo
+	if firstLo >= 'a' && firstLo <= 'z' {
+		firstHi = firstLo - 'a' + 'A'
+	}
+	limit := len(s) - len(subLow)
+	for i := 0; i <= limit; i++ {
+		if s[i] != firstLo && s[i] != firstHi {
+			continue
+		}
+		if strings.EqualFold(s[i:i+len(subLow)], subLow) {
+			return i
+		}
+	}
+	return -1
+}
+
+// classifyPayloadMagic identifies common binary, archive, Office, disk-image,
+// executable, and script formats from decoded payload bytes.
+func classifyPayloadMagic(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	switch {
+	case bytes.HasPrefix(b, []byte("PK\x03\x04")),
+		bytes.HasPrefix(b, []byte("PK\x05\x06")),
+		bytes.HasPrefix(b, []byte("PK\x07\x08")):
+		return "ooxml_or_zip"
+	case bytes.HasPrefix(b, []byte{0xd0, 0xcf, 0x11, 0xe0}):
+		return "ole2"
+	case len(b) >= 2 && b[0] == 'M' && b[1] == 'Z':
+		return "pe_executable"
+	case bytes.HasPrefix(b, []byte{0x4c, 0x00, 0x00, 0x00, 0x01, 0x14, 0x02, 0x00}):
+		return "lnk"
+	case bytes.HasPrefix(b, []byte("\x7fELF")):
+		return "elf"
+	case bytes.HasPrefix(b, []byte{0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c}):
+		return "7z"
+	case bytes.HasPrefix(b, []byte{'R', 'a', 'r', '!', 0x1a, 0x07}):
+		return "rar"
+	case len(b) >= 2 && b[0] == 0x1f && b[1] == 0x8b:
+		return "gzip"
+	case bytes.HasPrefix(b, []byte("MSCF")):
+		return "cab"
+	case bytes.HasPrefix(b, []byte("BZh")):
+		return "bzip2"
+	case bytes.HasPrefix(b, []byte{0xfd, '7', 'z', 'X', 'Z', 0x00}):
+		return "xz"
+	case bytes.HasPrefix(b, []byte("vhdxfile")), bytes.HasPrefix(b, []byte("conectix")):
+		return "vhd_or_vhdx"
+	case bytes.HasPrefix(b, []byte{0xcf, 0xfa, 0xed, 0xfe}),
+		bytes.HasPrefix(b, []byte{0xce, 0xfa, 0xed, 0xfe}),
+		bytes.HasPrefix(b, []byte{0xca, 0xfe, 0xba, 0xbe}):
+		return "macho"
+	case bytes.HasPrefix(b, []byte("%PDF-")):
+		return "pdf"
+	case bytes.HasPrefix(b, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
+		return "png"
+	case bytes.HasPrefix(b, []byte{0xff, 0xd8, 0xff}):
+		return "jpeg"
+	case bytes.HasPrefix(b, []byte("GIF87a")), bytes.HasPrefix(b, []byte("GIF89a")):
+		return "gif"
+	case len(b) >= 12 && bytes.HasPrefix(b, []byte("RIFF")) && bytes.Equal(b[8:12], []byte("WEBP")):
+		return "webp"
+	case bytes.HasPrefix(b, []byte("wOFF")), bytes.HasPrefix(b, []byte("wOF2")):
+		return "woff"
+	}
+
+	// ISO 9660 / UDF volume descriptor signatures at standard sector offsets.
+	for _, off := range []int{0x8001, 0x8801, 0x9001} {
+		if len(b) >= off+5 {
+			sig := b[off : off+5]
+			if bytes.Equal(sig, []byte("CD001")) || bytes.Equal(sig, []byte("BEA01")) || bytes.Equal(sig, []byte("NSR02")) || bytes.Equal(sig, []byte("NSR03")) {
+				return "iso"
+			}
+		}
+	}
+
+	trimmed := bytes.TrimSpace(b)
+	if bytes.HasPrefix(trimmed, []byte("#!/")) {
+		return "shell_script"
+	}
+	head := trimmed
+	if len(head) > 512 {
+		head = head[:512]
+	}
+	lowHead := strings.ToLower(string(head))
+	if strings.Contains(lowHead, "<svg") {
+		return "svg"
+	}
+	if strings.HasPrefix(lowHead, "<!doctype html") || strings.HasPrefix(lowHead, "<html") ||
+		strings.HasPrefix(lowHead, "<script") || strings.Contains(lowHead, "<hta:application") {
+		return "html_or_script"
+	}
+	return "unknown"
+}
+
+func isDangerousSmuggleFilename(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(path.Base(strings.ReplaceAll(name, `\`, "/"))))
+	return dangerousSmuggleExtensions[ext]
+}
+
+func isSuspiciousSmuggleMagic(magic, tagName string, hasDownload bool, payload []byte) bool {
+	switch magic {
+	case "ooxml_or_zip", "ole2", "pe_executable", "lnk", "iso", "elf", "macho",
+		"7z", "rar", "gzip", "cab", "bzip2", "xz", "vhd_or_vhdx", "shell_script":
+		return true
+	case "svg":
+		if hasDownload {
+			return true
+		}
+		sample := strings.ToLower(string(payload[:minInt(len(payload), 8192)]))
+		return strings.Contains(sample, "<script") || strings.Contains(sample, "onload=") || strings.Contains(sample, "onerror=")
+	case "html_or_script":
+		sample := strings.ToLower(string(payload[:minInt(len(payload), 8192)]))
+		return strings.Contains(sample, "<script") || strings.Contains(sample, "activexobject") ||
+			strings.Contains(sample, "createobjecturl") || strings.Contains(sample, "new blob") ||
+			strings.Contains(sample, "wscript.shell") || strings.Contains(sample, "window.location")
+	}
+	return false
+}
+
+func isSuspiciousSmuggleMIME(mime, tagName string, hasDownload, hasDangerousExt, entityObf bool, payload []byte) bool {
+	if mime == "" {
+		return false
+	}
+	switch mime {
+	case "application/octet-stream", "octet/stream", "binary/octet-stream",
+		"application/x-msdownload", "application/x-dosexec", "application/x-executable",
+		"application/x-msi", "application/x-ms-shortcut", "application/hta",
+		"application/x-iso9660-image", "application/x-cd-image", "application/iso",
+		"application/zip", "application/x-zip-compressed", "application/x-7z-compressed",
+		"application/x-rar-compressed", "application/vnd.rar", "application/gzip",
+		"application/x-gzip", "application/vnd.ms-cab-compressed",
+		"application/msword", "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+		"application/javascript", "text/javascript", "application/x-javascript",
+		"text/vbscript", "application/x-sh", "application/x-powershell", "application/x-bat":
+		return true
+	case "image/svg+xml":
+		if hasDownload || hasDangerousExt || entityObf {
+			return true
+		}
+		sample := strings.ToLower(string(payload[:minInt(len(payload), 8192)]))
+		return strings.Contains(sample, "<script") || strings.Contains(sample, "onload=")
+	}
+	if strings.HasPrefix(mime, "application/vnd.ms-excel.") ||
+		strings.HasPrefix(mime, "application/vnd.ms-word.") ||
+		strings.HasPrefix(mime, "application/vnd.ms-powerpoint.") ||
+		strings.HasPrefix(mime, "application/vnd.openxmlformats-officedocument.") {
+		return true
+	}
+	return false
+}
+
+func isBenignMediaMIME(mime string) bool {
+	switch mime {
+	case "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp",
+		"image/x-icon", "image/vnd.microsoft.icon", "image/bmp", "image/avif",
+		"text/css":
+		return true
+	}
+	return strings.HasPrefix(mime, "font/") ||
+		strings.HasPrefix(mime, "application/font-") ||
+		strings.HasPrefix(mime, "application/x-font-") ||
+		strings.HasPrefix(mime, "audio/") ||
+		strings.HasPrefix(mime, "video/")
+}
+
+func isBenignMediaMagic(magic string) bool {
+	switch magic {
+	case "png", "jpeg", "gif", "webp", "woff":
+		return true
+	}
+	return false
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 // 5. PowerShell
@@ -917,35 +1684,35 @@ func detectKDEPlasmoid(orig, combined string) ([]string, string) {
 }
 
 // Generic fallback for AnalyzeContent called with an unknown extension (e.g. from emailmsg).
-func detectGenericContent(orig, combined string, deob deobfuscateResult) ([]string, string, string, string) {
-	if inds, sev := detectHTMLSmuggling(orig, combined); len(inds) > 0 {
-		return inds, sev, "html_smuggling", model.EventWebShellFile
+func detectGenericContent(orig, combined string, deob deobfuscateResult) ([]string, string, string, string, *htmlSmugglingResult) {
+	if sm := detectHTMLSmugglingFull(orig, combined, true); len(sm.indicators) > 0 {
+		return sm.indicators, sm.severity, "html_smuggling", model.EventWebShellFile, &sm
 	}
 	if reHTAApplicationTag.MatchString(orig) {
 		if inds, sev := detectHTA(orig, combined, deob); len(inds) > 0 {
-			return inds, sev, "hta", model.EventScriptTriage
+			return inds, sev, "hta", model.EventScriptTriage, nil
 		}
 	}
 	if inds, sev := detectPowerShell(orig, combined, deob); len(inds) > 0 {
-		return inds, sev, "powershell", model.EventScriptTriage
+		return inds, sev, "powershell", model.EventScriptTriage, nil
 	}
 	if inds, sev := detectBash(orig, combined); len(inds) > 0 {
-		return inds, sev, "bash", model.EventScriptTriage
+		return inds, sev, "bash", model.EventScriptTriage, nil
 	}
 	if inds, sev := detectVBScript(orig, combined, deob); len(inds) > 0 {
-		return inds, sev, "vbscript", model.EventScriptTriage
+		return inds, sev, "vbscript", model.EventScriptTriage, nil
 	}
 	if inds, sev := detectPHPWebshell(orig, combined, deob); len(inds) > 0 {
-		return inds, sev, "php_webshell", model.EventWebShellFile
+		return inds, sev, "php_webshell", model.EventWebShellFile, nil
 	}
-	return nil, "", "", ""
+	return nil, "", "", "", nil
 }
 
 // ---------------- IOC Extraction & Helpers ----------------
 
 var (
-	reURL = regexp.MustCompile(`(?i)\b(?:https?|stratum\+(?:tcp|ssl))://[^\s"'<>` + "`" + `\)\]\};,]+`)
-	reIP4 = regexp.MustCompile(`(?:^|[^0-9A-Za-z.])(\d{1,3}(?:\.\d{1,3}){3})(?:[^0-9.]|$)`)
+	reURL      = regexp.MustCompile(`(?i)\b(?:https?|stratum\+(?:tcp|ssl))://[^\s"'<>` + "`" + `\)\]\};,]+`)
+	reIP4Token = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}`)
 )
 
 func extractURLs(text string) []string {
@@ -970,19 +1737,28 @@ func extractURLs(text string) []string {
 	return out
 }
 
-func extractExternalIPs(text string) []string {
-	matches := reIP4.FindAllStringSubmatch(text, maxIPs*8)
-	if len(matches) == 0 {
+// extractScriptIPs extracts plausible IPv4 IOCs from suspicious script content,
+// rejecting dot-quads embedded inside longer dotted numeric sequences (such as
+// X.509/ASN.1 OIDs 1.2.840.113549.1.1.11 or 1.3.6.1.5.5.7), standalone
+// 4-component X.509/ASN.1 OIDs (2.5.4.*, 2.5.29.*, 1.3.6.*, etc.), leading-zero
+// octets, and 0.x.x.x / loopback / link-local / multicast / reserved ranges.
+func extractScriptIPs(text string) []string {
+	locs := reIP4Token.FindAllStringIndex(text, 4096)
+	if len(locs) == 0 {
 		return nil
 	}
 	seen := map[string]bool{}
 	var out []string
-	for _, m := range matches {
-		candidate := m[1]
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		if !hasValidIPv4Boundaries(text, start, end) {
+			continue
+		}
+		candidate := text[start:end]
 		if seen[candidate] {
 			continue
 		}
-		if !IsExternalIPv4(candidate) {
+		if !isPlausibleScriptIPv4(candidate) {
 			continue
 		}
 		seen[candidate] = true
@@ -995,11 +1771,71 @@ func extractExternalIPs(text string) []string {
 	return out
 }
 
-// IsExternalIPv4 reports whether s is a valid, non-private, non-loopback,
-// non-link-local, non-multicast, non-reserved IPv4 address (documentation
-// ranges such as 198.51.100.0/24 are treated as external).
-func IsExternalIPv4(s string) bool {
-	ip := net.ParseIP(strings.TrimSpace(s))
+func hasValidIPv4Boundaries(text string, start, end int) bool {
+	if start > 0 {
+		prev := text[start-1]
+		if isASCIIDigit(prev) || isASCIIAlpha(prev) || prev == '.' {
+			return false
+		}
+	}
+	if end < len(text) {
+		next := text[end]
+		if isASCIIDigit(next) || isASCIIAlpha(next) {
+			return false
+		}
+		// Reject dot-quads followed by "." + digit/letter (e.g. 1.3.6.1.4.1,
+		// 1.2.840.113549.1.1.11, or DNS labels).
+		if next == '.' && end+1 < len(text) && (isASCIIDigit(text[end+1]) || isASCIIAlpha(text[end+1])) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasLeadingZeroOctet(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) != 4 {
+		return true
+	}
+	for _, p := range parts {
+		if len(p) == 0 || (len(p) > 1 && p[0] == '0') {
+			return true
+		}
+	}
+	return false
+}
+
+// isASN1OIDQuad reports whether a 4-component dotted quad falls into common
+// standalone X.509 / ASN.1 OID arcs that otherwise parse as public IPv4 space.
+func isASN1OIDQuad(s string, v4 net.IP) bool {
+	if strings.HasPrefix(s, "2.5.4.") ||
+		strings.HasPrefix(s, "2.5.29.") ||
+		strings.HasPrefix(s, "1.2.840.") ||
+		strings.HasPrefix(s, "1.3.6.") ||
+		strings.HasPrefix(s, "1.3.14.") ||
+		strings.HasPrefix(s, "2.16.840.") ||
+		strings.HasPrefix(s, "2.23.140.") {
+		return true
+	}
+	if len(v4) == 4 {
+		switch {
+		case v4[0] == 2 && v4[1] == 5 && (v4[2] == 4 || v4[2] == 29):
+			return true
+		case v4[0] == 1 && v4[1] == 3 && (v4[2] == 6 || v4[2] == 14):
+			return true
+		case v4[0] == 2 && v4[1] == 23 && v4[2] == 140:
+			return true
+		}
+	}
+	return false
+}
+
+func isPlausibleScriptIPv4(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if hasLeadingZeroOctet(trimmed) {
+		return false
+	}
+	ip := net.ParseIP(trimmed)
 	if ip == nil {
 		return false
 	}
@@ -1008,6 +1844,39 @@ func IsExternalIPv4(s string) bool {
 		return false
 	}
 	if v4[0] == 0 || v4[0] >= 240 {
+		return false
+	}
+	if isASN1OIDQuad(trimmed, v4) {
+		return false
+	}
+	if v4.IsLoopback() || v4.IsLinkLocalUnicast() ||
+		v4.IsLinkLocalMulticast() || v4.IsMulticast() || v4.IsUnspecified() {
+		return false
+	}
+	return true
+}
+
+// IsExternalIPv4 reports whether s is a valid, non-private, non-loopback,
+// non-link-local, non-multicast, non-reserved, non-OID IPv4 address
+// (documentation ranges such as 198.51.100.0/24 and 203.0.113.0/24 are treated
+// as external).
+func IsExternalIPv4(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if hasLeadingZeroOctet(trimmed) {
+		return false
+	}
+	ip := net.ParseIP(trimmed)
+	if ip == nil {
+		return false
+	}
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
+	}
+	if v4[0] == 0 || v4[0] >= 240 {
+		return false
+	}
+	if isASN1OIDQuad(trimmed, v4) {
 		return false
 	}
 	if v4.IsLoopback() || v4.IsPrivate() || v4.IsLinkLocalUnicast() ||
@@ -1019,6 +1888,14 @@ func IsExternalIPv4(s string) bool {
 		return false
 	}
 	return true
+}
+
+func isASCIIAlpha(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isASCIIDigit(c byte) bool {
+	return c >= '0' && c <= '9'
 }
 
 func mapKeys(m map[string]bool) []string {

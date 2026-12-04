@@ -234,3 +234,72 @@ func normalizeControlSetPath(raw string) string {
 	}
 	return controlSetSegmentRe.ReplaceAllString(p, `\currentcontrolset\`)
 }
+
+// isRoutineBaselinePersistence suppresses low-value execution-persistence
+// temporal pairings for stock OS / hypervisor / official vendor updater entries
+// located strictly in protected OS or Program Files paths with benign arguments.
+func isRoutineBaselinePersistence(p model.Event) bool {
+	if p.EventType == model.EventRegistryRunKey {
+		valData := strings.TrimSpace(firstNonEmptyStr(p.Extra["value_data"], p.Extra["registry_value_data"], p.FilePath, p.CommandLine))
+		if isBenignOneDriveCleanupRunKey(valData) ||
+			isBenignOneDriveAutoStartRunKey(valData) ||
+			isBenignTeamsAutoStartRunKey(valData) ||
+			isBenignEdgeUpdateAutoStartRunKey(valData) ||
+			isBenignEnterpriseTrayRunKey(valData) {
+			return true
+		}
+		return false
+	}
+
+	isService := p.EventType == model.EventServiceInstall ||
+		(p.EventType == model.EventRegistryPersistence && strings.EqualFold(p.Extra["registry_persistence_type"], "service_image_path"))
+	if !isService {
+		return false
+	}
+
+	raw := strings.TrimSpace(firstNonEmptyStr(p.Extra["registry_value_data"], p.Extra["value_data"], p.CommandLine, p.FilePath))
+	if raw == "" || strings.ContainsAny(raw, ";&|`<>^\r\n") || strings.Contains(raw, "..") {
+		return false
+	}
+	exe, args := splitWindowsImagePath(raw)
+	if !isBenignSimpleSwitchArgs(args) {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(strings.Trim(strings.TrimSpace(exe), `"`), `\`, "/"))
+	if norm == "" || strings.Contains(norm, "..") || strongUserWritablePath(exe) {
+		return false
+	}
+	inProgramFiles := func(s string) bool {
+		if strings.HasPrefix(s, "%programfiles%/") || strings.HasPrefix(s, "%programfiles(x86)%/") {
+			return true
+		}
+		if len(s) >= 3 && s[0] >= 'a' && s[0] <= 'z' && s[1] == ':' {
+			rest := s[2:]
+			return strings.HasPrefix(rest, "/program files/") || strings.HasPrefix(rest, "/program files (x86)/")
+		}
+		return false
+	}
+	inWindowsServicing := func(s string) bool {
+		if strings.HasPrefix(s, "%windir%/servicing/") || strings.HasPrefix(s, "%systemroot%/servicing/") {
+			return true
+		}
+		if len(s) >= 3 && s[0] >= 'a' && s[0] <= 'z' && s[1] == ':' {
+			return strings.HasPrefix(s[2:], "/windows/servicing/")
+		}
+		return false
+	}
+	base := norm
+	if idx := strings.LastIndexByte(norm, '/'); idx >= 0 {
+		base = norm[idx+1:]
+	}
+	switch base {
+	case "trustedinstaller.exe":
+		return inWindowsServicing(norm)
+	case "vmtoolsd.exe":
+		return inProgramFiles(norm) && strings.Contains(norm, "/vmware/vmware tools/vmtoolsd.exe")
+	case "updater.exe":
+		return inProgramFiles(norm) && (strings.Contains(norm, "/google/googleupdater/") || strings.Contains(norm, "/microsoft/edgeupdate/"))
+	default:
+		return false
+	}
+}

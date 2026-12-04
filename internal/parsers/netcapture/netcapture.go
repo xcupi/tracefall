@@ -955,22 +955,51 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		}, fmt.Sprintf("tunnel:%d:%s", i+1, tun.Protocol), summary)
 	}
 	for i, obj := range an.Objects {
+		uri := firstNonEmpty(obj.URI, obj.HTTPURI)
+		httpHost := firstNonEmpty(obj.HTTPHost, obj.Host)
+		sizeStr := strconv.FormatUint(obj.Size, 10)
 		ex := map[string]string{
 			"protocol":       obj.Protocol,
 			"filename":       obj.Filename,
-			"uri":            obj.URI,
+			"uri":            uri,
 			"content_type":   obj.ContentType,
 			"magic_type":     obj.MagicType,
-			"byte_size":      strconv.FormatUint(obj.Size, 10),
+			"byte_size":      sizeStr,
+			"payload_size":   sizeStr,
 			"sha256":         obj.SHA256,
 			"entropy":        fmt.Sprintf("%.3f", obj.Entropy),
 			"magic_mismatch": strconv.FormatBool(obj.MagicMismatch),
 		}
-		if obj.Host != "" {
-			ex["http_host"] = obj.Host
+		if obj.Direction != "" {
+			ex["transfer_direction"] = obj.Direction
+		}
+		if obj.Mechanism != "" {
+			ex["transfer_mechanism"] = obj.Mechanism
+		}
+		if obj.HTTPMethod != "" {
+			ex["http_method"] = obj.HTTPMethod
+		}
+		if uri != "" {
+			ex["http_uri"] = uri
+		}
+		if httpHost != "" {
+			ex["http_host"] = httpHost
+		}
+		if obj.HTTPUserAgent != "" {
+			ex["http_user_agent"] = obj.HTTPUserAgent
+		}
+		if obj.HTTPStatus > 0 {
+			ex["http_status"] = strconv.Itoa(obj.HTTPStatus)
+		}
+		if len(obj.ScriptMarkers) > 0 {
+			ex["script_markers"] = strings.Join(obj.ScriptMarkers, ",")
 		}
 		summary := fmt.Sprintf("PCAP %s object %q magic=%s ct=%s size=%d entropy=%.3f mismatch=%t sha256=%s",
 			obj.Protocol, obj.Filename, obj.MagicType, obj.ContentType, obj.Size, obj.Entropy, obj.MagicMismatch, obj.SHA256)
+		if obj.Direction == "upload" {
+			summary = fmt.Sprintf("PCAP %s upload %q via %s %s%s magic=%s ct=%s size=%d sha256=%s",
+				obj.Protocol, obj.Filename, obj.HTTPMethod, httpHost, uri, obj.MagicType, obj.ContentType, obj.Size, obj.SHA256)
+		}
 		b.add(model.Event{
 			Timestamp:       obj.Time.UTC(),
 			EventType:       model.EventNetworkFileTransfer,

@@ -164,17 +164,23 @@ func (r officeMaliciousMacroOrTemplateRule) Evaluate(events []model.Event) []mod
 
 		sev := model.SeverityMedium
 		conf := model.ConfidenceMedium
-		if (hasAuto && hasSink) || mtype == "xlm4" || dde != "" || extTargets != "" || (hasSink && obf != "") {
+		if (hasAuto && hasSink) || mtype == "xlm4" || mtype == "xlm_macro" || dde != "" || extTargets != "" || (hasSink && obf != "") {
 			sev = model.SeverityHigh
 			conf = model.ConfidenceHigh
+		}
+
+		autoHooks := firstNonEmptyStr(e.Extra["auto_exec_hooks"], e.Extra["auto_exec"])
+		xlmInfo := ""
+		if vis := strings.TrimSpace(e.Extra["xlm_visibility"]); vis != "" {
+			xlmInfo = fmt.Sprintf(", xlm_visibility=%s, xlm_sheets=%s", vis, orDash(e.Extra["xlm_sheets"]))
 		}
 
 		out = append(out, newFinding(
 			e.CaseID, r.ID(),
 			fmt.Sprintf("Suspicious Office %s content in %s", orDash(strings.ToUpper(mtype)), orDash(path.Base(strings.ReplaceAll(e.FilePath, `\`, "/")))),
 			sev, conf,
-			fmt.Sprintf("Office document %s on host %s (%s/%s) contains suspicious active content (auto_exec=%s, sinks=%s, obfuscation=%s, external=%s, urls=%s). Office macros, Excel 4.0 XLM sheets, DDE fields, and remote template injections are primary initial-access execution vectors (T1566.001, T1204.002).",
-				orDash(e.FilePath), orDash(e.Host), orDash(e.Extra["doc_format"]), orDash(mtype), orDash(e.Extra["auto_exec_hooks"]), orDash(e.Extra["execution_sinks"]), orDash(obf), orDash(extTargets), orDash(e.Extra["urls"])),
+			fmt.Sprintf("Office document %s on host %s (%s/%s) contains suspicious active content (auto_exec=%s, sinks=%s, obfuscation=%s, external=%s, urls=%s%s). Office macros, Excel 4.0 XLM sheets, DDE fields, and remote template injections are primary initial-access execution vectors (T1566.001, T1204.002).",
+				orDash(e.FilePath), orDash(e.Host), orDash(e.Extra["doc_format"]), orDash(mtype), orDash(autoHooks), orDash(e.Extra["execution_sinks"]), orDash(obf), orDash(extTargets), orDash(e.Extra["urls"]), xlmInfo),
 			[]string{"T1566.001", "T1204.002"},
 			[]model.Event{e},
 		))
@@ -416,12 +422,18 @@ func (r webrootWebshellOrHTMLSmugglingRule) Evaluate(events []model.Event) []mod
 			conf = model.ConfidenceMedium
 		}
 
+		smugInfo := ""
+		if sf := strings.TrimSpace(e.Extra["smuggled_filename"]); sf != "" || strings.TrimSpace(e.Extra["smuggled_magic"]) != "" {
+			smugInfo = fmt.Sprintf("; smuggled_file=%s, smuggled_magic=%s, smuggled_size=%s",
+				orDash(sf), orDash(e.Extra["smuggled_magic"]), orDash(e.Extra["smuggled_size"]))
+		}
+
 		out = append(out, newFinding(
 			e.CaseID, r.ID(),
 			fmt.Sprintf("Web-root %s detected: %s", kind, orDash(e.FilePath)),
 			sev, conf,
-			fmt.Sprintf("Static web-root inspection of %s on host %s identified %s indicators (%s; deobfuscated=%s, urls=%s, ips=%s).",
-				orDash(e.FilePath), orDash(e.Host), kind, orDash(e.Extra["indicators"]), orDash(e.Extra["deobfuscation_stages"]), orDash(e.Extra["urls"]), orDash(e.Extra["ips"])),
+			fmt.Sprintf("Static web-root inspection of %s on host %s identified %s indicators (%s; deobfuscated=%s, urls=%s, ips=%s%s).",
+				orDash(e.FilePath), orDash(e.Host), kind, orDash(e.Extra["indicators"]), orDash(e.Extra["deobfuscation_stages"]), orDash(e.Extra["urls"]), orDash(e.Extra["ips"]), smugInfo),
 			[]string{"T1505.003", "T1027.006"},
 			[]model.Event{e},
 		))

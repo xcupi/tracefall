@@ -2271,6 +2271,30 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Routine cache reads/heartbeats (PING, GET, SELECT, INFO, SLAVEOF NO ONE) produce zero findings; Redis rogue-master replication, shared-object module loading, and CONFIG SET dir/dbfilename disk flushes are canonical enterprise Linux/cloud RCE vectors.",
 		Techniques: []string{"T1190", "T1059", "T1505", "T1098.004", "T1053.003", "T1485", "T1110"},
 	},
+	"browser-extension-orphaned-or-suspicious-sw": {
+		Title:        "Orphaned, policy-backed, or suspicious Service Worker browser extension artifacts",
+		Detects:      "Chromium extension forensics correlating installed manifest.json inventories against Service Worker/Database LevelDB registrations, Service Worker/ScriptCache JS bodies, Local/Managed/Sync Extension Settings LevelDB stores, and Chrome/Edge enterprise policies or PreferenceMACs registry keys.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Cached Service Worker script combining browser cookie/session API access with obfuscation, WASM, managed policy storage, or external network exfiltration (severity and confidence to high)", "Orphaned/uninstalled extension remnants paired with 3rdparty enterprise registry policy, sensitive high-entropy LevelDB storage, or non-Web-Store force-install URL (severity and confidence to high)"},
+		Basis:      "Built-in Chromium component extensions and standard Web Store installed extensions are excluded; attackers frequently load unpacked or policy-provisioned extensions to harvest session cookies and then remove the extension folder, leaving recoverable Service Worker ScriptCache, LevelDB, and PreferenceMACs remnants.",
+		Techniques: []string{"T1176", "T1539"},
+	},
+	"network-http-multipart-webshell-upload": {
+		Title:        "HTTP multipart/form-data server-side script or webshell upload",
+		Detects:      "A packet capture recording an HTTP POST/PUT multipart/form-data upload delivering a server-side executable web script (.aspx, .ashx, .asp, .php, .phtml, .jsp, .jspx, .cfm, .cgi) or containing server-side script execution markers.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Uploaded payload contains server-side code execution markers (e.g., ASP.NET ProcessStartInfo/runat=server, PHP exec/eval, JSP Runtime.getRuntime) or received a 2xx/3xx HTTP acceptance status (severity and confidence to high)"},
+		Basis:      "Non-file form fields and ordinary media/document uploads are excluded; uploading executable server-side scripts via multipart HTTP forms is a direct webshell deployment indicator.",
+		Techniques: []string{"T1505.003"},
+	},
+	"network-http-multipart-archive-exfil": {
+		Title:        "HTTP multipart/form-data archive or credential-store exfiltration",
+		Detects:      "A packet capture recording an HTTP POST/PUT multipart/form-data upload of an archive or database/credential store (.zip, .7z, .rar, .tar, .gz, .kdbx, .sqlite, .dmp) combined with exfiltration context such as a raw IP host, non-standard HTTP port, automated CLI User-Agent (curl/wget/python/PowerShell), or credential database payload.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Archive or credential database uploaded to a raw IP literal or non-standard port via an automated CLI User-Agent or containing a credential/database store (severity and confidence to high)"},
+		Basis:      "Routine browser uploads to named web applications on standard ports 80/443 are excluded; scripted multipart uploads of compressed archives or credential stores to raw IPs or non-standard ports are high-signal exfiltration events.",
+		Techniques: []string{"T1560", "T1048.003"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

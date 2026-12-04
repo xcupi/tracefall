@@ -725,3 +725,86 @@ func TestParseChromiumTimestamps(t *testing.T) {
 		}
 	}
 }
+
+func TestConfirmContent512ByteWindowManifestVersionAfterKey(t *testing.T) {
+	p := New()
+
+	// Realistic Chrome Web Store manifest with alphabetically ordered keys where
+	// "author", "description", "icons", and a 392-byte RSA public "key" push
+	// "manifest_version" past byte 600 (well beyond parsers.SniffLength = 512).
+	rsaPubKey := "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA" + strings.Repeat("AbCdEfGh01234567", 22) + "IDAQAB"
+	if len(rsaPubKey) < 392 {
+		t.Fatalf("expected RSA key >= 392 bytes, got %d", len(rsaPubKey))
+	}
+
+	raw := fmt.Sprintf(`{
+  "author": "Example Productivity Team",
+  "description": "Enterprise document annotation and collaboration companion for Chromium browsers with offline caching and tab synchronization.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "key": "%s",
+  "manifest_version": 3,
+  "name": "Example Annotation Helper",
+  "permissions": ["cookies", "storage"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "update_url": "https://clients2.google.com/service/update2/crx",
+  "version": "2.1.0"
+}`, rsaPubKey)
+
+	mvPos := strings.Index(raw, `"manifest_version"`)
+	if mvPos <= 600 {
+		t.Fatalf("test setup error: manifest_version at byte %d, want > 600", mvPos)
+	}
+	if len(raw) <= parsers.SniffLength {
+		t.Fatalf("test setup error: raw length %d <= SniffLength %d", len(raw), parsers.SniffLength)
+	}
+
+	header := []byte(raw[:parsers.SniffLength])
+	if !p.ConfirmContent(header) {
+		t.Fatalf("ConfirmContent(raw[:%d]) = false, want true when manifest_version sits at byte %d", parsers.SniffLength, mvPos)
+	}
+
+	rel := "Users/alice/AppData/Local/Google/Chrome/User Data/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/2.1.0_0/manifest.json"
+	abs := writeTempFile(t, rel, raw)
+	res, err := p.ParseWithContext(abs, parsers.ParseContext{EvidencePath: rel})
+	if err != nil {
+		t.Fatalf("ParseWithContext error: %v", err)
+	}
+	if len(res.Events) != 1 {
+		t.Fatalf("got %d events, want 1", len(res.Events))
+	}
+	ev := res.Events[0]
+	if ev.Extra["manifest_version"] != "3" || ev.Extra["name"] != "Example Annotation Helper" || ev.Extra["background_script"] != "background.js" {
+		t.Errorf("unexpected parsed manifest event: %+v", ev.Extra)
+	}
+
+	// Also verify leading content_scripts pushing manifest_version past 512 bytes.
+	csRaw := fmt.Sprintf(`{
+  "content_scripts": [
+    {
+      "matches": ["https://*.example.com/*", "https://*.corp.example.org/*"],
+      "js": ["%s/inject.js", "content/observer.js"]
+    }
+  ],
+  "manifest_version": 3,
+  "name": "Content Script First",
+  "version": "1.0.0"
+}`, strings.Repeat("nested/", 60))
+	if strings.Index(csRaw, `"manifest_version"`) <= parsers.SniffLength {
+		t.Fatalf("expected manifest_version past byte %d", parsers.SniffLength)
+	}
+	if !p.ConfirmContent([]byte(csRaw[:parsers.SniffLength])) {
+		t.Fatalf("ConfirmContent(content_scripts[:512]) = false, want true")
+	}
+
+	// Ensure component updater manifest is still rejected even when truncated.
+	widevine := []byte(`{"manifest_version":2,"name":"WidevineCdm","description":"Widevine Content Decryption Module","version":"4.10.2710.0","x-cdm-codecs":"vp8,vp09,avc1"}`)
+	if p.ConfirmContent(widevine) {
+		t.Fatalf("ConfirmContent(widevine) = true, want false")
+	}
+}

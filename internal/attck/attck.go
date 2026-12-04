@@ -1052,6 +1052,11 @@ var registry = map[string]Technique{
 		Tactic: "Collection",
 		URL:    "https://attack.mitre.org/techniques/T1074/002/",
 	},
+	"T1539": {
+		ID: "T1539", Name: "Steal Web Session Cookie",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1539/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.

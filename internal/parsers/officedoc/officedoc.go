@@ -111,18 +111,20 @@ var executionSinkPatterns = []namedPattern{
 	{"Outlook.Application", regexp.MustCompile(`(?i)Outlook\.Application`)},
 	{"Win32_Process", regexp.MustCompile(`(?i)Win32_Process`)},
 	{"URLDownloadToFile", regexp.MustCompile(`(?i)URLDownloadToFile[AW]?`)},
-	{"VirtualAlloc", regexp.MustCompile(`(?i)\bVirtualAlloc\b`)},
+	{"VirtualAlloc", regexp.MustCompile(`(?i)\bVirtualAlloc(?:Ex)?\b`)},
 	{"WriteProcessMemory", regexp.MustCompile(`(?i)\bWriteProcessMemory\b`)},
-	{"CreateThread", regexp.MustCompile(`(?i)\bCreateThread\b`)},
+	{"CreateThread", regexp.MustCompile(`(?i)\bCreate(?:Remote)?Thread\b`)},
 	{"RtlMoveMemory", regexp.MustCompile(`(?i)\bRtlMoveMemory\b`)},
 	{"powershell", regexp.MustCompile(`(?i)\bpowershell(?:\.exe)?\b`)},
 	{"cmd.exe", regexp.MustCompile(`(?i)\bcmd(?:\.exe)?\b`)},
 	{"mshta", regexp.MustCompile(`(?i)\bmshta(?:\.exe)?\b`)},
 	{"rundll32", regexp.MustCompile(`(?i)\brundll32(?:\.exe)?\b`)},
+	{"regsvr32", regexp.MustCompile(`(?i)\bregsvr32(?:\.exe)?\b`)},
+	{"certutil", regexp.MustCompile(`(?i)\bcertutil(?:\.exe)?\b`)},
 	{"cscript", regexp.MustCompile(`(?i)\bcscript(?:\.exe)?\b`)},
 	{"wscript", regexp.MustCompile(`(?i)\bwscript(?:\.exe)?\b`)},
 	{"ActiveXObject", regexp.MustCompile(`(?i)\bActiveXObject\b`)},
-	{"ShellExecute", regexp.MustCompile(`(?i)\bShellExecute[AW]?\b`)},
+	{"ShellExecute", regexp.MustCompile(`(?i)\bShellExecute(?:Ex)?[AW]?\b`)},
 	{"WinExec", regexp.MustCompile(`(?i)\bWinExec\b`)},
 	{"MSXML2.XMLHTTP", regexp.MustCompile(`(?i)MSXML2\.(?:Server)?XMLHTTP`)},
 	{"WinHttp.WinHttpRequest", regexp.MustCompile(`(?i)WinHttp\.WinHttpRequest`)},
@@ -274,7 +276,11 @@ type triageFindings struct {
 	autoExecHooks         map[string]bool
 	executionSinks        map[string]bool
 	obfuscationIndicators map[string]bool
+	indicators            map[string]bool
 	urls                  map[string]bool
+	xlmSheets             []string
+	xlmVisibility         string
+	veryHiddenSheets      []string
 	docVarNames           []string
 	externalTargets       []string
 	ddeCommands           []string
@@ -292,6 +298,7 @@ func newTriageFindings(format string) *triageFindings {
 		autoExecHooks:         make(map[string]bool),
 		executionSinks:        make(map[string]bool),
 		obfuscationIndicators: make(map[string]bool),
+		indicators:            make(map[string]bool),
 		urls:                  make(map[string]bool),
 	}
 }
@@ -327,6 +334,17 @@ func (tf *triageFindings) primaryMacroType() string {
 		return "media_overlay"
 	default:
 		return "ole_embedded"
+	}
+}
+
+func (tf *triageFindings) macroKind() string {
+	switch {
+	case tf.hasVBA:
+		return "vba"
+	case tf.hasXLM4:
+		return "xlm_macro"
+	default:
+		return tf.primaryMacroType()
 	}
 }
 
@@ -447,6 +465,7 @@ func parseOOXML(data []byte) (*triageFindings, error) {
 				continue
 			}
 			tf.hasXLM4 = true
+			tf.indicators["xlm_macro_sheet"] = true
 			tf.macroModules[name] = true
 			inspectXLMMacroSheet(name, buf, tf)
 
@@ -1003,14 +1022,23 @@ func parseOLE2(data []byte) (*triageFindings, error) {
 	}
 
 	for _, e := range cf.Streams() {
-		if !legacyStreams[strings.ToLower(e.Name)] {
+		lowerName := strings.ToLower(e.Name)
+		if !legacyStreams[lowerName] {
 			continue
 		}
-		if e.Size <= 0 || e.Size > maxOLELegacyScan {
+		isWorkbook := lowerName == "workbook" || lowerName == "book"
+		sizeCap := int64(maxOLELegacyScan)
+		if isWorkbook {
+			sizeCap = maxZipEntryBytes
+		}
+		if e.Size <= 0 || e.Size > sizeCap {
 			continue
 		}
 		b, err := cf.Stream(e)
 		if err != nil || len(b) == 0 {
+			continue
+		}
+		if isWorkbook && inspectBIFF8Workbook(e.Name, b, tf) {
 			continue
 		}
 		scanLegacyOLEStream(e.Name, b, tf)
@@ -1421,6 +1449,21 @@ func buildEvent(tf *triageFindings, logicalPath, user string) (model.Event, mode
 	obf := sortedKeys(tf.obfuscationIndicators)
 	urls := sortedKeys(tf.urls)
 
+	indicatorSet := make(map[string]bool, len(tf.indicators)+len(sinks)+len(obf))
+	for k := range tf.indicators {
+		indicatorSet[k] = true
+	}
+	for _, s := range sinks {
+		indicatorSet[s] = true
+	}
+	for _, o := range obf {
+		indicatorSet[o] = true
+	}
+	if tf.hasXLM4 && tf.autoExecHooks["Auto_Open"] {
+		indicatorSet["xlm_auto_open"] = true
+	}
+	indicators := sortedKeys(indicatorSet)
+
 	preview := tf.decodedPreview
 	if preview == "" {
 		preview = tf.snippetPreview
@@ -1429,6 +1472,7 @@ func buildEvent(tf *triageFindings, logicalPath, user string) (model.Event, mode
 	extra := map[string]string{
 		"doc_format":         tf.docFormat,
 		"macro_type":         tf.primaryMacroType(),
+		"macro_kind":         tf.macroKind(),
 		"has_auto_exec":      strconv.FormatBool(len(autoExecs) > 0),
 		"has_execution_sink": strconv.FormatBool(len(sinks) > 0),
 	}
@@ -1436,7 +1480,9 @@ func buildEvent(tf *triageFindings, logicalPath, user string) (model.Event, mode
 		extra["macro_modules"] = clip(strings.Join(modules, ","), maxFieldLen)
 	}
 	if len(autoExecs) > 0 {
-		extra["auto_exec_hooks"] = clip(strings.Join(autoExecs, ","), maxFieldLen)
+		joined := clip(strings.Join(autoExecs, ","), maxFieldLen)
+		extra["auto_exec_hooks"] = joined
+		extra["auto_exec"] = joined
 	}
 	if len(sinks) > 0 {
 		extra["execution_sinks"] = clip(strings.Join(sinks, ","), maxFieldLen)
@@ -1444,8 +1490,23 @@ func buildEvent(tf *triageFindings, logicalPath, user string) (model.Event, mode
 	if len(obf) > 0 {
 		extra["obfuscation_indicators"] = clip(strings.Join(obf, ","), maxFieldLen)
 	}
+	if len(indicators) > 0 {
+		extra["indicators"] = clip(strings.Join(indicators, ","), maxFieldLen)
+	}
 	if len(urls) > 0 {
-		extra["urls"] = clip(strings.Join(urls, ","), maxFieldLen)
+		joined := clip(strings.Join(urls, ","), maxFieldLen)
+		extra["urls"] = joined
+		extra["extracted_urls"] = joined
+	}
+	if len(tf.xlmSheets) > 0 {
+		extra["xlm_sheets"] = clip(strings.Join(tf.xlmSheets, ","), maxFieldLen)
+	}
+	if tf.xlmVisibility != "" {
+		extra["xlm_visibility"] = tf.xlmVisibility
+	}
+	if len(tf.veryHiddenSheets) > 0 {
+		sort.Strings(tf.veryHiddenSheets)
+		extra["very_hidden_sheets"] = clip(strings.Join(dedupSorted(tf.veryHiddenSheets), ","), maxFieldLen)
 	}
 	if preview != "" {
 		extra["decoded_preview"] = clip(preview, maxDecodedPreview)
@@ -1488,12 +1549,25 @@ func buildEvent(tf *triageFindings, logicalPath, user string) (model.Event, mode
 	rawObj := map[string]any{
 		"doc_format":             tf.docFormat,
 		"macro_type":             tf.primaryMacroType(),
+		"macro_kind":             tf.macroKind(),
 		"macro_modules":          modules,
 		"auto_exec_hooks":        autoExecs,
 		"execution_sinks":        sinks,
 		"obfuscation_indicators": obf,
 		"urls":                   urls,
 		"snippets":               tf.rawSnippets,
+	}
+	if len(indicators) > 0 {
+		rawObj["indicators"] = indicators
+	}
+	if len(tf.xlmSheets) > 0 {
+		rawObj["xlm_sheets"] = tf.xlmSheets
+	}
+	if tf.xlmVisibility != "" {
+		rawObj["xlm_visibility"] = tf.xlmVisibility
+	}
+	if len(tf.veryHiddenSheets) > 0 {
+		rawObj["very_hidden_sheets"] = dedupSorted(tf.veryHiddenSheets)
 	}
 	if tf.docAuthor != "" {
 		rawObj["doc_author"] = tf.docAuthor

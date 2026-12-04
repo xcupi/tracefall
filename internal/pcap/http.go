@@ -7,8 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"hash"
 	"io"
+	"mime"
+	"mime/multipart"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -33,10 +37,14 @@ const (
 	maxRespBodyPreview      = 512
 	maxRespScriptInspect    = 32768
 	maxObjInspectBytes      = 8192
-	maxFlaskDecompressed    = 16 << 10
-	maxCookiePayloadPreview = 512
-	httpDateLayout          = "Mon, 02 Jan 2006 15:04:05 GMT"
-	chunkLineMaxSize        = 256
+	maxFlaskDecompressed      = 16 << 10
+	maxCookiePayloadPreview   = 512
+	maxMultipartParts         = 32
+	maxMultipartBodyBytes     = 16 << 20
+	maxMultipartSniffBytes    = 512
+	maxMultipartScriptInspect = 64 << 10
+	httpDateLayout            = "Mon, 02 Jan 2006 15:04:05 GMT"
+	chunkLineMaxSize          = 256
 )
 
 type httpState int
@@ -64,6 +72,9 @@ type msg struct {
 	secWebSocketKey            string
 	capturePreview             bool
 	reqBodyBuf                 []byte
+	multipartBoundary          string
+	multipartBodyBuf           []byte
+	multipartEmitted           bool
 
 	// response
 	status               int
@@ -98,6 +109,9 @@ func (m *msg) bodyWrite(p []byte) {
 	}
 	if m.capturePreview && len(m.reqBodyBuf) < maxReqBodyInspect {
 		m.reqBodyBuf = append(m.reqBodyBuf, p[:min(len(p), maxReqBodyInspect-len(m.reqBodyBuf))]...)
+	}
+	if m.multipartBoundary != "" && len(m.multipartBodyBuf) < maxMultipartBodyBytes {
+		m.multipartBodyBuf = append(m.multipartBodyBuf, p[:min(len(p), maxMultipartBodyBytes-len(m.multipartBodyBuf))]...)
 	}
 	if m.captureRespScript && len(m.respBodyBuf) < maxRespScriptInspect {
 		m.respBodyBuf = append(m.respBodyBuf, p[:min(len(p), maxRespScriptInspect-len(m.respBodyBuf))]...)
@@ -222,6 +236,11 @@ func (a *analyzer) httpGap(f *flow, dir *httpDir, t time.Time) {
 		dir.cur.incomplete = "bytes missing from the capture"
 		a.emitResponse(f, dir.cur, t)
 		dir.cur = nil
+	} else if dir.isReq && dir.cur != nil {
+		if dir.cur.multipartBoundary != "" && !dir.cur.multipartEmitted {
+			a.emitMultipartUploads(f, dir.cur, 0, t)
+		}
+		dir.cur = nil
 	}
 	dir.state = stDead
 	f.httpBroken = true
@@ -232,6 +251,11 @@ func (a *analyzer) httpBroke(f *flow, dir *httpDir, t time.Time, why string) {
 	if !dir.isReq && dir.cur != nil {
 		dir.cur.incomplete = why
 		a.emitResponse(f, dir.cur, t)
+		dir.cur = nil
+	} else if dir.isReq && dir.cur != nil {
+		if dir.cur.multipartBoundary != "" && !dir.cur.multipartEmitted {
+			a.emitMultipartUploads(f, dir.cur, 0, t)
+		}
 		dir.cur = nil
 	}
 	dir.state = stDead
@@ -422,9 +446,13 @@ func (a *analyzer) httpHeaders(f *flow, dir *httpDir, head []byte) bool {
 	dir.cur = m
 
 	if dir.isReq {
-		switch strings.ToUpper(m.method) {
+		methodUpper := strings.ToUpper(m.method)
+		switch methodUpper {
 		case "POST", "PUT", "PATCH":
 			m.capturePreview = true
+		}
+		if methodUpper == "POST" || methodUpper == "PUT" {
+			m.multipartBoundary = parseMultipartBoundary(m.ctype)
 		}
 		switch {
 		case m.chunked:
@@ -536,6 +564,9 @@ func (a *analyzer) httpDone(f *flow, dir *httpDir, t time.Time) {
 			m.reqBodyHex = m.bodyHex()
 		}
 		if len(f.reqs) >= maxPendingReqs {
+			if evicted := f.reqs[0].m; evicted != nil && evicted.multipartBoundary != "" && !evicted.multipartEmitted {
+				a.emitMultipartUploads(f, evicted, 0, t)
+			}
 			f.reqs = f.reqs[1:]
 		}
 		f.reqs = append(f.reqs, &pendingRequest{m})
@@ -565,6 +596,9 @@ func (a *analyzer) emitResponse(f *flow, m *msg, t time.Time) {
 		tx.RequestBodySHA256 = r.reqBodyHex
 		applyHTTPRequestDeepInspection(&tx, r.cookie, r.reqBodyBuf)
 		applyLargePOSTMetadata(&tx, r)
+		if r.multipartBoundary != "" && !r.multipartEmitted {
+			a.emitMultipartUploads(f, r, m.status, t)
+		}
 	} else {
 		tx.RequestAt, tx.RequestAbsent = m.start, true
 	}
@@ -630,9 +664,18 @@ func (a *analyzer) endFlow(f *flow, t time.Time, why string) {
 		}
 		applyHTTPRequestDeepInspection(&tx, r.cookie, r.reqBodyBuf)
 		applyLargePOSTMetadata(&tx, r)
+		if r.multipartBoundary != "" && !r.multipartEmitted {
+			a.emitMultipartUploads(f, r, 0, t)
+		}
 		a.an.HTTP = append(a.an.HTTP, tx)
 	}
 	f.reqs = nil
+	if f.req != nil && f.req.cur != nil {
+		if f.req.cur.multipartBoundary != "" && !f.req.cur.multipartEmitted {
+			a.emitMultipartUploads(f, f.req.cur, 0, t)
+		}
+		f.req.cur = nil
+	}
 }
 
 func dispositionFilename(v string) string {
@@ -1233,6 +1276,340 @@ func containsScriptToken(lower, tok string) bool {
 		off = start + 1
 		if off >= len(lower) {
 			return false
+		}
+	}
+}
+
+// parseMultipartBoundary extracts the boundary parameter from an HTTP
+// Content-Type header when the media type is multipart/form-data
+// (case-insensitive, quoted or unquoted). Returns "" otherwise.
+func parseMultipartBoundary(contentType string) string {
+	ct := strings.TrimSpace(contentType)
+	if ct == "" {
+		return ""
+	}
+	if mediaType, params, err := mime.ParseMediaType(ct); err == nil {
+		if strings.EqualFold(mediaType, "multipart/form-data") {
+			b := strings.TrimSpace(params["boundary"])
+			if b != "" && len(b) <= 256 {
+				return b
+			}
+		}
+		return ""
+	}
+	// Resilient fallback for non-RFC-strict headers (e.g. unquoted boundary with '=' or '/').
+	parts := strings.Split(ct, ";")
+	if len(parts) < 2 || !strings.EqualFold(strings.TrimSpace(parts[0]), "multipart/form-data") {
+		return ""
+	}
+	for _, p := range parts[1:] {
+		k, v, ok := strings.Cut(p, "=")
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(k), "boundary") {
+			v = strings.TrimSpace(v)
+			if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+				v = v[1 : len(v)-1]
+			}
+			v = strings.TrimSpace(v)
+			if v != "" && len(v) <= 256 {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func extractMultipartFilename(part *multipart.Part) string {
+	if part == nil {
+		return ""
+	}
+	if name := sanitizeUploadFilename(part.FileName()); name != "" {
+		return name
+	}
+	disp := part.Header.Get("Content-Disposition")
+	if disp == "" {
+		return ""
+	}
+	return parseContentDispositionFilename(disp)
+}
+
+func parseContentDispositionFilename(disp string) string {
+	var rawName, extName string
+	for _, seg := range strings.Split(disp, ";") {
+		k, v, ok := strings.Cut(seg, "=")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.TrimSpace(v)
+		switch key {
+		case "filename*":
+			// RFC 5987 / RFC 2231: charset'lang'percent-encoded-value
+			if p1 := strings.IndexByte(val, '\''); p1 >= 0 {
+				rest := val[p1+1:]
+				if p2 := strings.IndexByte(rest, '\''); p2 >= 0 {
+					enc := strings.Trim(rest[p2+1:], `"`)
+					if dec, err := url.PathUnescape(enc); err == nil {
+						extName = dec
+					} else {
+						extName = enc
+					}
+				}
+			}
+		case "filename":
+			rawName = strings.Trim(val, `" `)
+		}
+	}
+	if extName != "" {
+		if s := sanitizeUploadFilename(extName); s != "" {
+			return s
+		}
+	}
+	return sanitizeUploadFilename(rawName)
+}
+
+func sanitizeUploadFilename(name string) string {
+	name = strings.TrimSpace(strings.Trim(name, `"`))
+	if name == "" {
+		return ""
+	}
+	if k := strings.LastIndexAny(name, `/\`); k >= 0 {
+		name = name[k+1:]
+	}
+	var clean strings.Builder
+	clean.Grow(len(name))
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		clean.WriteRune(r)
+	}
+	out := strings.TrimSpace(clean.String())
+	if out == "" || out == "." || out == ".." {
+		return ""
+	}
+	return clipBounded(out, 255)
+}
+
+func isServerSideScriptExt(filename string) bool {
+	switch strings.ToLower(path.Ext(strings.TrimSpace(filename))) {
+	case ".asp", ".aspx", ".ashx", ".asmx", ".ascx", ".asax", ".cshtml", ".vbhtml",
+		".php", ".phtml", ".php3", ".php4", ".php5", ".php7", ".phar",
+		".jsp", ".jspx", ".jspf",
+		".cfm", ".cfc", ".cgi", ".pl", ".py", ".rb", ".sh":
+		return true
+	}
+	return false
+}
+
+func shouldScanMultipartScriptMarkers(filename, contentType, magic string, sniff []byte) bool {
+	if isServerSideScriptExt(filename) || strings.HasPrefix(magic, "script_") {
+		return true
+	}
+	if magic != "" {
+		return false
+	}
+	mt := normalizedMediaType(contentType)
+	if strings.HasPrefix(mt, "text/") || strings.Contains(mt, "script") || mt == "application/xml" || mt == "application/xhtml+xml" {
+		return true
+	}
+	return isValidUTF8TextSample(sniff, sniff)
+}
+
+type multipartScriptMarkerSpec struct {
+	label        string
+	tokens       []string
+	requireIdent bool
+}
+
+var multipartScriptMarkerSpecs = []multipartScriptMarkerSpec{
+	// ASP.NET / ASP
+	{label: "asp_code_block", tokens: []string{"<%"}},
+	{label: "asp_runat_server", tokens: []string{`runat="server"`, `runat='server'`, `runat=server`}},
+	{label: "dotnet_process_exec", tokens: []string{"system.diagnostics.process", "processstartinfo"}},
+	{label: "dotnet_assembly_load", tokens: []string{"assembly.load"}},
+	{label: "asp_request_input", tokens: []string{"request.form", "request.querystring", "request["}},
+	// PHP
+	{label: "php_open_tag", tokens: []string{"<?php", "<?="}},
+	{label: "php_exec_sink", tokens: []string{"system(", "shell_exec(", "passthru(", "popen(", "proc_open(", "exec("}, requireIdent: true},
+	{label: "php_eval_sink", tokens: []string{"eval(", "assert("}, requireIdent: true},
+	{label: "php_superglobal_input", tokens: []string{"$_get", "$_post", "$_request", "$_cookie"}},
+	// JSP
+	{label: "jsp_directive", tokens: []string{"<%@"}},
+	{label: "java_runtime_exec", tokens: []string{"runtime.getruntime()", "processbuilder"}},
+}
+
+func containsCallToken(lower, tok string) bool {
+	off := 0
+	for {
+		idx := strings.Index(lower[off:], tok)
+		if idx < 0 {
+			return false
+		}
+		start := off + idx
+		leftOK := start == 0 || !isScriptIdentChar(lower[start-1])
+		// Avoid matching Java/JS member calls like Runtime.getRuntime().exec( or regex.exec( as PHP exec(.
+		if leftOK && tok == "exec(" && start > 0 && lower[start-1] == '.' {
+			leftOK = false
+		}
+		if leftOK {
+			return true
+		}
+		off = start + 1
+		if off >= len(lower) {
+			return false
+		}
+	}
+}
+
+func extractMultipartScriptMarkers(body []byte) []string {
+	if len(body) == 0 {
+		return nil
+	}
+	lower := strings.ToLower(string(body))
+	var out []string
+	for _, spec := range multipartScriptMarkerSpecs {
+		matched := false
+		for _, tok := range spec.tokens {
+			if spec.requireIdent {
+				if containsCallToken(lower, tok) {
+					matched = true
+					break
+				}
+			} else if strings.Contains(lower, tok) {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			out = append(out, spec.label)
+		}
+	}
+	return out
+}
+
+// emitMultipartUploads dissects bounded multipart/form-data file parts from an
+// HTTP POST/PUT request and records an ExtractedObject for each part carrying a
+// filename. Truncated streams missing a closing boundary still recover the part
+// headers and available payload bytes.
+func (a *analyzer) emitMultipartUploads(f *flow, r *msg, status int, fallbackTime time.Time) {
+	if r == nil || r.multipartEmitted || r.multipartBoundary == "" {
+		return
+	}
+	r.multipartEmitted = true
+	body := r.multipartBodyBuf
+	r.multipartBodyBuf = nil
+	if len(body) == 0 {
+		return
+	}
+	maxObj := a.lim.MaxObjects
+	if maxObj <= 0 {
+		maxObj = defaultMaxObjects
+	}
+	ts := r.start
+	if ts.IsZero() {
+		ts = fallbackTime
+	}
+	method := strings.ToUpper(strings.TrimSpace(r.method))
+
+	mr := multipart.NewReader(io.LimitReader(bytes.NewReader(body), maxMultipartBodyBytes), r.multipartBoundary)
+	scratch := make([]byte, 32<<10)
+	remainingBody := int64(maxMultipartBodyBytes)
+
+	for partIdx := 0; partIdx < maxMultipartParts && remainingBody > 0; partIdx++ {
+		part, err := mr.NextRawPart()
+		if err != nil {
+			break
+		}
+		fname := extractMultipartFilename(part)
+		partCT := clipHTTP(strings.TrimSpace(part.Header.Get("Content-Type")))
+
+		if fname == "" {
+			n, rerr := io.CopyBuffer(io.Discard, io.LimitReader(part, remainingBody), scratch)
+			remainingBody -= n
+			_ = part.Close()
+			if rerr != nil {
+				break
+			}
+			continue
+		}
+
+		hasher := sha256.New()
+		var hist [256]uint64
+		var sniff []byte
+		var inspectBuf []byte
+		var partSize int64
+		truncated := false
+
+		for remainingBody > 0 {
+			readBuf := scratch
+			if int64(len(readBuf)) > remainingBody {
+				readBuf = readBuf[:remainingBody]
+			}
+			n, rerr := part.Read(readBuf)
+			if n > 0 {
+				chunk := readBuf[:n]
+				partSize += int64(n)
+				remainingBody -= int64(n)
+				hasher.Write(chunk)
+				for _, b := range chunk {
+					hist[b]++
+				}
+				if len(sniff) < maxMultipartSniffBytes {
+					sniff = append(sniff, chunk[:min(len(chunk), maxMultipartSniffBytes-len(sniff))]...)
+				}
+				if len(inspectBuf) < maxMultipartScriptInspect {
+					inspectBuf = append(inspectBuf, chunk[:min(len(chunk), maxMultipartScriptInspect-len(inspectBuf))]...)
+				}
+			}
+			if rerr != nil {
+				if !errors.Is(rerr, io.EOF) {
+					truncated = true
+				}
+				break
+			}
+		}
+		_ = part.Close()
+
+		if len(a.an.Objects) >= maxObj {
+			break
+		}
+		magic := classifyMagicType(sniff, fname)
+		var markers []string
+		if shouldScanMultipartScriptMarkers(fname, partCT, magic, sniff) {
+			markers = extractMultipartScriptMarkers(inspectBuf)
+		}
+		ent := ShannonEntropyHistogram(hist, uint64(partSize))
+		mismatch := detectMagicMismatch(magic, partCT, fname)
+		a.an.Objects = append(a.an.Objects, ExtractedObject{
+			Time:          ts,
+			Client:        f.client.ip,
+			Server:        f.server.ip,
+			ClientPort:    f.client.port,
+			ServerPort:    f.server.port,
+			Protocol:      "http",
+			Host:          r.host,
+			Filename:      fname,
+			URI:           r.uri,
+			ContentType:   partCT,
+			MagicType:     magic,
+			Size:          uint64(partSize),
+			SHA256:        hex.EncodeToString(hasher.Sum(nil)),
+			Entropy:       ent,
+			MagicMismatch: mismatch,
+			Direction:     "upload",
+			Mechanism:     "http_multipart",
+			HTTPMethod:    method,
+			HTTPURI:       r.uri,
+			HTTPHost:      r.host,
+			HTTPUserAgent: r.ua,
+			HTTPStatus:    status,
+			ScriptMarkers: markers,
+		})
+		if truncated {
+			break
 		}
 	}
 }

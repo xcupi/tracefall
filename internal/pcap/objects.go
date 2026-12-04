@@ -31,6 +31,17 @@ type ExtractedObject struct {
 	SHA256        string
 	Entropy       float64 // 0.0..8.0 Shannon entropy over complete body
 	MagicMismatch bool    // true when executable/archive magic masquerades as image/text/document
+
+	// Optional HTTP transfer metadata (populated for multipart uploads and
+	// other directional transfers while remaining zero-valued for legacy downloads).
+	Direction     string   // e.g. "upload"
+	Mechanism     string   // e.g. "http_multipart"
+	HTTPMethod    string   // e.g. "POST", "PUT"
+	HTTPURI       string   // request URI
+	HTTPHost      string   // HTTP Host header
+	HTTPUserAgent string   // HTTP User-Agent header
+	HTTPStatus    int      // HTTP response status code, when observed
+	ScriptMarkers []string // generic server-side script/webshell markers
 }
 
 // ShannonEntropyHistogram computes exact Shannon entropy (bits per byte, 0..8)
@@ -56,10 +67,83 @@ func ShannonEntropyHistogram(hist [256]uint64, total uint64) float64 {
 func isExecutableOrArchiveMagic(sig string) bool {
 	s := strings.ToLower(strings.TrimSpace(sig))
 	switch s {
-	case "pe", "elf", "macho", "zip", "7z", "rar", "gzip", "cab", "msi", "ole", "iso", "lnk":
+	case "pe", "elf", "macho", "zip", "7z", "rar", "gzip", "tar", "cab", "msi", "ole", "ole2", "iso", "lnk":
 		return true
 	}
 	return strings.Contains(s, "pe") || strings.Contains(s, "elf") || strings.Contains(s, "zip") || strings.Contains(s, "7-zip") || strings.Contains(s, "7z") || strings.Contains(s, "rar") || strings.Contains(s, "executable")
+}
+
+// classifyMagicType classifies a payload prefix (and optional filename hint for
+// server-side script disambiguation) into a canonical short magic_type token
+// (zip, 7z, rar, gzip, tar, sqlite, kdbx, pe, elf, pdf, ole2, png, jpeg,
+// script_aspx, script_php, script_jsp). Returns "" when unrecognized.
+func classifyMagicType(sniff []byte, filename string) string {
+	if len(sniff) == 0 {
+		return ""
+	}
+	switch {
+	case bytes.HasPrefix(sniff, []byte("PK\x03\x04")),
+		bytes.HasPrefix(sniff, []byte("PK\x05\x06")),
+		bytes.HasPrefix(sniff, []byte("PK\x07\x08")):
+		return "zip"
+	case bytes.HasPrefix(sniff, []byte{'7', 'z', 0xbc, 0xaf, 0x27, 0x1c}):
+		return "7z"
+	case bytes.HasPrefix(sniff, []byte("Rar!")):
+		return "rar"
+	case bytes.HasPrefix(sniff, []byte{0x1f, 0x8b}):
+		return "gzip"
+	case len(sniff) >= 262 && bytes.Equal(sniff[257:262], []byte("ustar")):
+		return "tar"
+	case bytes.HasPrefix(sniff, []byte("SQLite format 3\x00")):
+		return "sqlite"
+	case bytes.HasPrefix(sniff, []byte{0x03, 0xd9, 0xa2, 0x9a}):
+		return "kdbx"
+	case bytes.HasPrefix(sniff, []byte("MZ")):
+		return "pe"
+	case bytes.HasPrefix(sniff, []byte{0x7f, 'E', 'L', 'F'}):
+		return "elf"
+	case bytes.HasPrefix(sniff, []byte("%PDF")):
+		return "pdf"
+	case bytes.HasPrefix(sniff, []byte{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1}):
+		return "ole2"
+	case bytes.HasPrefix(sniff, []byte{0x89, 'P', 'N', 'G'}):
+		return "png"
+	case bytes.HasPrefix(sniff, []byte{0xff, 0xd8, 0xff}):
+		return "jpeg"
+	}
+
+	// Text/script signatures require valid printable UTF-8 text so random binary
+	// bytes containing "<%" are not misclassified as server-side scripts.
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(sniff, []byte{0xef, 0xbb, 0xbf}))
+	if len(trimmed) == 0 || !isValidUTF8TextSample(trimmed, trimmed) {
+		return ""
+	}
+	low := strings.ToLower(string(trimmed))
+	ext := strings.ToLower(path.Ext(strings.TrimSpace(filename)))
+
+	if strings.HasPrefix(low, "<?php") || strings.HasPrefix(low, "<?=") || strings.Contains(low, "<?php") {
+		return "script_php"
+	}
+	if strings.Contains(low, "<%") {
+		switch ext {
+		case ".jsp", ".jspx", ".jspf":
+			return "script_jsp"
+		case ".aspx", ".ashx", ".asmx", ".ascx", ".asax", ".asp":
+			return "script_aspx"
+		}
+		if strings.Contains(low, "java.") || strings.Contains(low, "runtime.getruntime") ||
+			strings.Contains(low, "processbuilder") || strings.Contains(low, "import=") {
+			return "script_jsp"
+		}
+		return "script_aspx"
+	}
+	switch ext {
+	case ".aspx", ".ashx", ".asmx", ".ascx", ".asax", ".asp":
+		if strings.Contains(low, "runat=") {
+			return "script_aspx"
+		}
+	}
+	return ""
 }
 
 func isArchiveMagic(sig string) bool {

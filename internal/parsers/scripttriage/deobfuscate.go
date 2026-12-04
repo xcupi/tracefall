@@ -12,7 +12,9 @@ import (
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/binary"
+	"html"
 	"io"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -45,28 +47,28 @@ type deobfuscateResult struct {
 var (
 	reJSUnescapeSingle = regexp.MustCompile(`(?i)(?:unescape|decodeURIComponent)\s*\(\s*'((?:[^'\\]|\\.){8,})'\s*\)`)
 	reJSUnescapeDouble = regexp.MustCompile(`(?i)(?:unescape|decodeURIComponent)\s*\(\s*"((?:[^"\\]|\\.){8,})"\s*\)`)
-	rePercentRun      = regexp.MustCompile(`(?:%[0-9a-fA-F]{2}|%u[0-9a-fA-F]{4}){6,}`)
-	rePSBacktick      = regexp.MustCompile("([A-Za-z])`([A-Za-z])")
-	reBatCaret        = regexp.MustCompile(`([A-Za-z])\^([A-Za-z])`)
-	reSingleConcat    = regexp.MustCompile(`'([^'\r\n]{1,128})'\s*\+\s*'([^'\r\n]{1,128})'`)
-	reDoubleConcat    = regexp.MustCompile(`"([^"\r\n]{1,128})"\s*[+&]\s*"([^"\r\n]{1,128})"`)
-	rePSEncCmd        = regexp.MustCompile(`(?i)(?:^|[\s;|&"'(-])-(?:e|ec|enc|enco|encod|encode|encoded|encodedcommand)\s+['"]?([A-Za-z0-9+/=]{16,})['"]?`)
-	reFromBase64      = regexp.MustCompile(`(?i)FromBase64String\s*\(\s*['"]([A-Za-z0-9+/=\s]{16,})['"]\s*\)`)
-	reShellRevB64     = regexp.MustCompile(`(?i)(?:echo|printf)\s+(?:-[neE]+\s+)*['"]?([A-Za-z0-9+/=\s]{12,})['"]?\s*\|\s*rev\s*\|\s*base64\s+(?:-d|--decode|-D)\b`)
-	reShellRevHereB64 = regexp.MustCompile(`(?i)rev\s*<<<\s*['"]?([A-Za-z0-9+/=]{12,})['"]?\s*\|\s*base64\s+(?:-d|--decode|-D)\b`)
-	reShellEchoB64    = regexp.MustCompile(`(?i)(?:echo|printf)\s+(?:-[neE]+\s+)*['"]?([A-Za-z0-9+/=\s]{12,})['"]?\s*\|\s*base64\s+(?:-d|--decode|-D)\b`)
-	reShellHereB64    = regexp.MustCompile(`(?i)base64\s+(?:-d|--decode|-D)\s*<<<\s*['"]?([A-Za-z0-9+/=]{12,})['"]?`)
-	rePHPGzInflateB64 = regexp.MustCompile(`(?i)gzinflate\s*\(\s*base64_decode\s*\(\s*['"]([A-Za-z0-9+/=\s]{12,})['"]\s*\)\s*\)`)
-	rePHPGzUncompB64  = regexp.MustCompile(`(?i)gzuncompress\s*\(\s*base64_decode\s*\(\s*['"]([A-Za-z0-9+/=\s]{12,})['"]\s*\)\s*\)`)
-	rePHPBase64       = regexp.MustCompile(`(?i)base64_decode\s*\(\s*['"]([A-Za-z0-9+/=\s]{12,})['"]\s*\)`)
-	rePHPRot13        = regexp.MustCompile(`(?i)str_rot13\s*\(\s*['"]([^'\r\n]{8,})['"]\s*\)`)
-	reJSAtob          = regexp.MustCompile(`(?i)\batob\s*\(\s*['"]([A-Za-z0-9+/=\s]{12,})['"]\s*\)`)
-	reFromCharCode    = regexp.MustCompile(`(?i)String\s*\.\s*fromCharCode\s*\(\s*([0-9xXa-fA-F,\s]{7,})\s*\)`)
-	reVBSChrChain     = regexp.MustCompile(`(?i)(?:ChrW?\s*\(\s*(?:&H[0-9a-fA-F]+|\d+(?:\s*[+-]\s*\d+)?)\s*\)(?:\s*[&+]\s*)?){4,}`)
-	reVBSChrItem      = regexp.MustCompile(`(?i)ChrW?\s*\(\s*(&H[0-9a-fA-F]+|\d+(?:\s*[+-]\s*\d+)?)\s*\)`)
-	reVBSConst        = regexp.MustCompile(`(?im)^\s*(?:Public\s+|Private\s+)?Const\s+[A-Za-z_][A-Za-z0-9_]*\s*=`)
-	reIntArray        = regexp.MustCompile(`(?i)\bArray\s*\(\s*(?:-?\d+\s*,\s*){3,}-?\d+\s*\)`)
-	reLargeB64Blob    = regexp.MustCompile(`['"]([A-Za-z0-9+/]{64,}={0,2})['"]`)
+	rePercentRun       = regexp.MustCompile(`(?:%[0-9a-fA-F]{2}|%u[0-9a-fA-F]{4}){6,}`)
+	rePSBacktick       = regexp.MustCompile("([A-Za-z])`([A-Za-z])")
+	reBatCaret         = regexp.MustCompile(`([A-Za-z])\^([A-Za-z])`)
+	reSingleConcat     = regexp.MustCompile(`'([^'\r\n]{1,128})'\s*\+\s*'([^'\r\n]{1,128})'`)
+	reDoubleConcat     = regexp.MustCompile(`"([^"\r\n]{1,128})"\s*[+&]\s*"([^"\r\n]{1,128})"`)
+	rePSEncCmd         = regexp.MustCompile(`(?i)(?:^|[\s;|&"'(-])-(?:e|ec|enc|enco|encod|encode|encoded|encodedcommand)\s+['"]?([A-Za-z0-9+/=]{16,})['"]?`)
+	reFromBase64       = regexp.MustCompile(`(?i)FromBase64String\s*\(\s*['"]([A-Za-z0-9+/=\s]{16,})['"]\s*\)`)
+	reShellRevB64      = regexp.MustCompile(`(?i)(?:echo|printf)\s+(?:-[neE]+\s+)*['"]?([A-Za-z0-9+/=\s]{12,})['"]?\s*\|\s*rev\s*\|\s*base64\s+(?:-d|--decode|-D)\b`)
+	reShellRevHereB64  = regexp.MustCompile(`(?i)rev\s*<<<\s*['"]?([A-Za-z0-9+/=]{12,})['"]?\s*\|\s*base64\s+(?:-d|--decode|-D)\b`)
+	reShellEchoB64     = regexp.MustCompile(`(?i)(?:echo|printf)\s+(?:-[neE]+\s+)*['"]?([A-Za-z0-9+/=\s]{12,})['"]?\s*\|\s*base64\s+(?:-d|--decode|-D)\b`)
+	reShellHereB64     = regexp.MustCompile(`(?i)base64\s+(?:-d|--decode|-D)\s*<<<\s*['"]?([A-Za-z0-9+/=]{12,})['"]?`)
+	rePHPGzInflateB64  = regexp.MustCompile(`(?i)gzinflate\s*\(\s*base64_decode\s*\(\s*['"]([A-Za-z0-9+/=\s]{12,})['"]\s*\)\s*\)`)
+	rePHPGzUncompB64   = regexp.MustCompile(`(?i)gzuncompress\s*\(\s*base64_decode\s*\(\s*['"]([A-Za-z0-9+/=\s]{12,})['"]\s*\)\s*\)`)
+	rePHPBase64        = regexp.MustCompile(`(?i)base64_decode\s*\(\s*['"]([A-Za-z0-9+/=\s]{12,})['"]\s*\)`)
+	rePHPRot13         = regexp.MustCompile(`(?i)str_rot13\s*\(\s*['"]([^'\r\n]{8,})['"]\s*\)`)
+	reJSAtob           = regexp.MustCompile(`(?i)\batob\s*\(\s*['"]([A-Za-z0-9+/=\s]{12,})['"]\s*\)`)
+	reFromCharCode     = regexp.MustCompile(`(?i)String\s*\.\s*fromCharCode\s*\(\s*([0-9xXa-fA-F,\s]{7,})\s*\)`)
+	reVBSChrChain      = regexp.MustCompile(`(?i)(?:ChrW?\s*\(\s*(?:&H[0-9a-fA-F]+|\d+(?:\s*[+-]\s*\d+)?)\s*\)(?:\s*[&+]\s*)?){4,}`)
+	reVBSChrItem       = regexp.MustCompile(`(?i)ChrW?\s*\(\s*(&H[0-9a-fA-F]+|\d+(?:\s*[+-]\s*\d+)?)\s*\)`)
+	reVBSConst         = regexp.MustCompile(`(?im)^\s*(?:Public\s+|Private\s+)?Const\s+[A-Za-z_][A-Za-z0-9_]*\s*=`)
+	reIntArray         = regexp.MustCompile(`(?i)\bArray\s*\(\s*(?:-?\d+\s*,\s*){3,}-?\d+\s*\)`)
+	reLargeB64Blob     = regexp.MustCompile(`['"]([A-Za-z0-9+/]{64,}={0,2})['"]`)
 )
 
 // decodeTextBytes converts UTF-8 or UTF-16LE/BE script bytes into a UTF-8
@@ -1138,4 +1140,111 @@ func parsePHPStringExprUntilDelim(s string, start int, delim byte, vars map[stri
 		return "", start, false
 	}
 	return b.String(), i, parts > 0
+}
+
+// ---------------- HTML Entity & Smuggled Base64 Helpers ----------------
+
+// unescapeHTMLBounded repeatedly decodes HTML character references (decimal
+// numeric &#97;, hex numeric &#x61;, and HTML5 named entities such as &sol;
+// and &colon;) up to maxPasses to handle nested/double-encoded entities.
+// Returns the decoded string and true if at least one entity was decoded.
+func unescapeHTMLBounded(s string, maxPasses int) (string, bool) {
+	if s == "" || !strings.Contains(s, "&") {
+		return s, false
+	}
+	if maxPasses <= 0 {
+		maxPasses = 4
+	}
+	cur := s
+	changed := false
+	for pass := 0; pass < maxPasses; pass++ {
+		if !strings.Contains(cur, "&") {
+			break
+		}
+		next := html.UnescapeString(cur)
+		if next == cur {
+			break
+		}
+		cur = next
+		changed = true
+	}
+	return cur, changed
+}
+
+// decodeSmuggledBase64 decodes a bounded (up to maxFileBytes) base64 payload
+// embedded in an HTML data: URI. It tolerates ASCII whitespace, URL-encoded
+// base64 delimiters (%2B/%2F/%3D), URL-safe alphabets (-/_), missing padding,
+// and truncation at the parser's 4 MiB file read boundary.
+func decodeSmuggledBase64(raw string) ([]byte, bool) {
+	if len(raw) < 4 {
+		return nil, false
+	}
+	s := raw
+	if strings.Contains(s, "%") {
+		// Preserve literal '+' while unescaping %2B, %2F, %3D, etc.
+		if u, err := url.QueryUnescape(strings.ReplaceAll(s, "+", "%2B")); err == nil {
+			s = u
+		}
+	}
+	maxB64Len := (maxFileBytes/3 + 1) * 4
+	var b strings.Builder
+	if len(s) < maxB64Len {
+		b.Grow(len(s))
+	} else {
+		b.Grow(maxB64Len)
+	}
+	for i := 0; i < len(s) && b.Len() < maxB64Len; i++ {
+		c := s[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			continue
+		}
+		switch c {
+		case '-':
+			c = '+'
+		case '_':
+			c = '/'
+		}
+		b.WriteByte(c)
+	}
+	cleaned := b.String()
+	if len(cleaned) < 4 {
+		return nil, false
+	}
+	// Trim any trailing characters after standard '=' padding.
+	if eq := strings.IndexByte(cleaned, '='); eq >= 0 {
+		end := eq
+		for end < len(cleaned) && cleaned[end] == '=' && end-eq < 2 {
+			end++
+		}
+		cleaned = cleaned[:end]
+	}
+	switch len(cleaned) % 4 {
+	case 1:
+		cleaned = cleaned[:len(cleaned)-1]
+	case 2:
+		cleaned += "=="
+	case 3:
+		cleaned += "="
+	}
+	if len(cleaned) < 4 {
+		return nil, false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(cleaned)
+	if err != nil {
+		// Tolerate partial truncation near the 4 MiB read limit.
+		for cut := (len(cleaned) / 4) * 4; cut >= 4 && cut >= len(cleaned)-16; cut -= 4 {
+			if d, err2 := base64.StdEncoding.DecodeString(cleaned[:cut]); err2 == nil && len(d) > 0 {
+				decoded = d
+				err = nil
+				break
+			}
+		}
+	}
+	if err != nil || len(decoded) == 0 {
+		return nil, false
+	}
+	if len(decoded) > maxFileBytes {
+		decoded = decoded[:maxFileBytes]
+	}
+	return decoded, true
 }

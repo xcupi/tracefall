@@ -77,6 +77,23 @@ var extensionManifestKeys = []string{
 	"side_panel",
 }
 
+// extensionManifestKeyCompanions are standard extension manifest metadata keys
+// that commonly precede or accompany Chrome Web Store's 392+ byte RSA public
+// "key" field within the 512-byte discovery sniff window when "manifest_version"
+// is pushed past byte 512.
+var extensionManifestKeyCompanions = []string{
+	"name",
+	"author",
+	"description",
+	"icons",
+	"update_url",
+	"default_locale",
+	"commands",
+	"short_name",
+	"minimum_chrome_version",
+	"manifest_version",
+}
+
 // chromiumPrefsHeaderKeys are top-level keys characteristic of Chromium
 // Preferences and Secure Preferences files that frequently appear within the
 // leading discovery sniff window even when "extensions" sorts later in the file.
@@ -193,9 +210,14 @@ func (Parser) ConfirmContent(header []byte) bool {
 		return true
 	}
 
-	// 2. Extension manifest.json (must carry manifest_version + extension key).
-	if hasJSONKey(text, "manifest_version") && !hasJSONKey(text, "extensions") {
-		return hasAnyJSONKey(text, extensionManifestKeys)
+	// 2. Extension manifest.json.
+	// Discovery supplies at most parsers.SniffLength (512) bytes, and Chrome Web
+	// Store manifests routinely place a 392+ byte RSA public "key", "author",
+	// "description", or "content_scripts" alphabetically ahead of
+	// "manifest_version", pushing "manifest_version" past byte 512. Full-file
+	// manifest_version validation still runs in parseExtensionManifest.
+	if isExtensionManifestConfirmHeader(text) {
+		return true
 	}
 
 	// 3. Chromium Preferences / Secure Preferences.
@@ -203,11 +225,16 @@ func (Parser) ConfirmContent(header []byte) bool {
 		return true
 	}
 
-	// Fallback if manifest_version appeared alongside extensions (embedded manifest).
-	if hasJSONKey(text, "manifest_version") && hasAnyJSONKey(text, extensionManifestKeys) {
+	return false
+}
+
+func isExtensionManifestConfirmHeader(text string) bool {
+	if hasAnyJSONKey(text, extensionManifestKeys) {
 		return true
 	}
-
+	if hasJSONKey(text, "key") && hasAnyJSONKey(text, extensionManifestKeyCompanions) {
+		return true
+	}
 	return false
 }
 

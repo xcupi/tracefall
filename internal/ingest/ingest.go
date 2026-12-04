@@ -52,6 +52,7 @@ import (
 	"tracefall/internal/parsers/browsercred"
 	"tracefall/internal/parsers/browserext"
 	"tracefall/internal/parsers/browserhistory"
+	"tracefall/internal/parsers/chromiumsw"
 	"tracefall/internal/parsers/cloudjson"
 	"tracefall/internal/parsers/criu"
 	"tracefall/internal/parsers/cryptneturl"
@@ -341,9 +342,12 @@ func Registry() []parsers.ArtifactParser {
 		// Velociraptor identity + artifact schema keys).
 		velociraptor.New(),
 		// Browser extensions (Chromium Preferences/Secure Preferences, MV2/MV3
-		// manifest.json) and Native Messaging Host JSON manifests. Registered
-		// before cloudjson so browser JSON artifacts are claimed accurately.
+		// manifest.json) and Native Messaging Host JSON manifests, plus Chromium
+		// Service Worker LevelDB, Extension Settings LevelDB, and ScriptCache
+		// JS triage. Registered before browsercache/cloudjson so extension
+		// artifacts are claimed accurately.
 		browserext.New(),
+		chromiumsw.New(),
 		browsercred.New(),
 		// Office maldocs (OLE2/OOXML VBA, Excel 4.0 XLM, docVars, templates),
 		// MMC (.msc GrimResource), OneNote (.one), RFC 5322 email (.eml/MIME),

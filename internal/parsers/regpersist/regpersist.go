@@ -310,6 +310,7 @@ var stockPrintMonitorDLLs = map[string]bool{
 	"wsdmon.dll":   true,
 	"apmon.dll":    true,
 	"appmon.dll":   true,
+	"fxsmon.dll":   true,
 	"fxst30.dll":   true,
 	"pjlmon.dll":   true,
 	"win32spl.dll": true,

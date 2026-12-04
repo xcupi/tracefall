@@ -282,6 +282,12 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	scEv, scRaw := p.securityConfigEvents(h, hiveType, host)
 	out.Events = append(out.Events, scEv...)
 	out.Raw = append(out.Raw, scRaw...)
+
+	// Browser extension policies (3rdparty, forcelist, ExtensionSettings,
+	// install sources, allowlist) and PreferenceMACs.
+	bpEv, bpRaw := p.browserPolicyEvents(h, hiveType, host, user)
+	out.Events = append(out.Events, bpEv...)
+	out.Raw = append(out.Raw, bpRaw...)
 	if hiveType == HiveSystem {
 		cs, reason := selectedControlSet(h)
 		for i := range out.Events {
