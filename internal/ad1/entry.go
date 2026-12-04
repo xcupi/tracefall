@@ -125,15 +125,23 @@ func validateEntryName(name string) error {
 }
 
 // normalizeCustomContentRootVolume converts an FTK Imager Custom Content drive
-// volume folder name such as `C:\:NONAME [NTFS]`, `D:\:Volume [FAT32]`, or
-// `C:\` into a single safe ASCII drive-letter directory component (`C`, `D`).
+// or physical-drive multi-partition volume folder name into a single safe ASCII
+// virtual directory component:
+//   - Drive roots: `C:\:NONAME [NTFS]`, `D:\:Volume [FAT32]`, `C:\` -> `C`, `D`
+//   - Physical drive multi-partition roots:
+//     `\\.\PHYSICALDRIVE0:Partition 2 [40095MB]:NONAME [NTFS]` -> `PHYSICALDRIVE0_Partition_2_NONAME`
+//     `\\.\PHYSICALDRIVE0:Partition 3 [512MB]:Data [NTFS]`     -> `PHYSICALDRIVE0_Partition_3_Data`
+//
 // FTK Imager Custom Content images may place these volume folders at depth 0 or
 // nested inside a top-level virtual container folder (e.g.
-// `Image/C:\:NONAME [NTFS]/Windows/...`). Only strictly matched drive-volume
-// tokens without traversal sequences (`..`), additional path separators, or NUL
-// bytes are accepted; all other names containing path separators fail closed in
+// `Image/C:\:NONAME [NTFS]/Windows/...`). Only strictly matched volume tokens
+// without traversal sequences (`..`), additional path separators, or NUL bytes
+// are accepted; all other names containing path separators fail closed in
 // validateEntryName.
 func normalizeCustomContentRootVolume(name string) (string, bool) {
+	if strings.HasPrefix(name, `\\.\`) {
+		return normalizePhysicalDriveRootVolume(name[4:])
+	}
 	if len(name) < 3 {
 		return "", false
 	}
@@ -159,6 +167,133 @@ func normalizeCustomContentRootVolume(name string) (string, bool) {
 		return "", false
 	}
 	return strings.ToUpper(name[:1]), true
+}
+
+// normalizePhysicalDriveRootVolume validates and normalizes the suffix after
+// `\\.\` in an FTK Imager physical-drive multi-partition root directory name.
+func normalizePhysicalDriveRootVolume(afterPrefix string) (string, bool) {
+	if afterPrefix == "" || strings.ContainsAny(afterPrefix, "/\\\x00") || strings.Contains(afterPrefix, "..") {
+		return "", false
+	}
+	parts := strings.Split(afterPrefix, ":")
+	if len(parts) < 1 || len(parts) > 3 {
+		return "", false
+	}
+
+	device, ok := parsePhysicalDriveToken(parts[0])
+	if !ok {
+		return "", false
+	}
+	if len(parts) == 1 {
+		return device, true
+	}
+
+	if len(parts) == 2 {
+		if partSeg, ok := parsePartitionSegment(parts[1]); ok {
+			return device + "_" + partSeg, true
+		}
+		if labelSeg, ok := parseVolumeLabelWithFSTag(parts[1]); ok {
+			if labelSeg == "" {
+				return device, true
+			}
+			return device + "_" + labelSeg, true
+		}
+		return "", false
+	}
+
+	// len(parts) == 3: PHYSICALDRIVEn : Partition M [size] : Label [FS]
+	partSeg, ok := parsePartitionSegment(parts[1])
+	if !ok {
+		return "", false
+	}
+	labelSeg, ok := parseVolumeLabelWithFSTag(parts[2])
+	if !ok {
+		return "", false
+	}
+	if labelSeg == "" {
+		return device + "_" + partSeg, true
+	}
+	return device + "_" + partSeg + "_" + labelSeg, true
+}
+
+func parsePhysicalDriveToken(tok string) (string, bool) {
+	upper := strings.ToUpper(tok)
+	const prefix = "PHYSICALDRIVE"
+	if !strings.HasPrefix(upper, prefix) {
+		return "", false
+	}
+	digits := upper[len(prefix):]
+	if digits == "" {
+		return "", false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return "", false
+		}
+	}
+	return prefix + digits, true
+}
+
+// parsePartitionSegment matches FTK Imager partition descriptors such as
+// `Partition 2 [40095MB]`, `Partition 3 [512MB]`, or `Partition 1`, returning
+// `Partition_2`, `Partition_3`, `Partition_1`.
+func parsePartitionSegment(seg string) (string, bool) {
+	s := strings.TrimSpace(seg)
+	if len(s) < len("Partition 0") {
+		return "", false
+	}
+	if !strings.EqualFold(s[:len("Partition ")], "Partition ") {
+		return "", false
+	}
+	rest := strings.TrimSpace(s[len("Partition "):])
+	// Optional trailing bracketed size or metadata tag, e.g. `[40095MB]`.
+	if open := strings.IndexByte(rest, '['); open >= 0 {
+		if !strings.HasSuffix(rest, "]") {
+			return "", false
+		}
+		rest = strings.TrimSpace(rest[:open])
+	}
+	if rest == "" {
+		return "", false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return "", false
+		}
+	}
+	return "Partition_" + rest, true
+}
+
+// parseVolumeLabelWithFSTag validates a `<Label> [<FS>]` token using
+// hasKnownVolumeFSTag and returns a sanitized ASCII label (empty if unlabeled).
+func parseVolumeLabelWithFSTag(seg string) (string, bool) {
+	if !hasKnownVolumeFSTag(":" + seg) {
+		return "", false
+	}
+	open := strings.LastIndexByte(seg, '[')
+	if open < 0 {
+		return "", false
+	}
+	rawLabel := strings.TrimSpace(seg[:open])
+	return sanitizeVirtualSegment(rawLabel), true
+}
+
+func sanitizeVirtualSegment(s string) string {
+	var b strings.Builder
+	prevUnderscore := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' {
+			b.WriteByte(c)
+			prevUnderscore = false
+			continue
+		}
+		if b.Len() > 0 && !prevUnderscore {
+			b.WriteByte('_')
+			prevUnderscore = true
+		}
+	}
+	return strings.Trim(b.String(), "_")
 }
 
 func hasKnownVolumeFSTag(rest string) bool {

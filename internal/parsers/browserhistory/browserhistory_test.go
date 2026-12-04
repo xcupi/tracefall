@@ -346,3 +346,56 @@ func TestParse_IsDeterministic(t *testing.T) {
 		}
 	}
 }
+
+func TestParse_AndroidPlatformAttribution(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := chromiumDB(t, dir, false)
+
+	// Add a Chromium downloads table so download events are verified alongside visits.
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE downloads(id INTEGER PRIMARY KEY, target_path TEXT, start_time INTEGER, end_time INTEGER, total_bytes INTEGER, received_bytes INTEGER, state INTEGER, url TEXT);
+		INSERT INTO downloads VALUES(1, '/storage/emulated/0/Download/app.apk', ?, ?, 1024, 1024, 1, 'https://updates.example.test/app.apk')`, chromiumMicros, chromiumMicros+1_000_000)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p := browserhistory.New()
+
+	// 1. Android com.android.chrome path -> com.android.chrome on visits & downloads.
+	for _, evPath := range []string{
+		"data/data/com.android.chrome/app_chrome/Default/History",
+		"/data/data/com.android.chrome/app_chrome/Default/History",
+		"android/com.android.chrome/Default/History",
+		"data/data/com.example.browser/app_chrome/Default/History",
+	} {
+		res, err := p.ParseWithContext(dbPath, parsers.ParseContext{EvidencePath: evPath})
+		if err != nil {
+			t.Fatalf("ParseWithContext(%q): %v", evPath, err)
+		}
+		if len(res.Events) != 3 {
+			t.Fatalf("ParseWithContext(%q) got %d events, want 3 (2 visits + 1 download)", evPath, len(res.Events))
+		}
+		for _, ev := range res.Events {
+			if ev.ProcessName != "com.android.chrome" {
+				t.Errorf("EvidencePath=%q event %q ProcessName = %q, want com.android.chrome", evPath, ev.EventType, ev.ProcessName)
+			}
+		}
+	}
+
+	// 2. Windows Chrome path -> chrome.exe preserved.
+	resWin, err := p.ParseWithContext(dbPath, parsers.ParseContext{
+		EvidencePath: "Users/jdoe/AppData/Local/Google/Chrome/User Data/Default/History",
+	})
+	if err != nil {
+		t.Fatalf("ParseWithContext Windows: %v", err)
+	}
+	for _, ev := range resWin.Events {
+		if ev.ProcessName != "chrome.exe" {
+			t.Errorf("Windows Chrome event %q ProcessName = %q, want chrome.exe", ev.EventType, ev.ProcessName)
+		}
+	}
+}

@@ -65,6 +65,10 @@ var (
 	luaTouchBare   = regexp.MustCompile(`^Lua SetAttribute:Filter caching disabled for\s+(.+?)\s*$`)
 	unsuccScanRe   = regexp.MustCompile(`^\[RTP\]\s+\[Mini-filter\]\s+Unsuccessful scan status\s*\(([^)]*)\):\s*(.+?)\.\s+Process:\s*(.+?)\s*$`)
 	mpPerfRe       = regexp.MustCompile(`ProcessImageName:\s*([^,]+?),\s*Pid:\s*(\d+),.*?MaxTimeFile:\s*([^,\r\n]+)`)
+	sdnQueryRe     = regexp.MustCompile(`(?i)SDN:\s*Issuing SDN query for\s+(.+?)\s*\(([^)]+)\)`)
+	sdnSHA1Re      = regexp.MustCompile(`(?i)\bsha1=([0-9a-f]{40})\b`)
+	sdnSHA256Re    = regexp.MustCompile(`(?i)\bsha2(?:56)?=([0-9a-f]{64})\b`)
+	infectedFileRe = regexp.MustCompile(`(?i)Infected file found(?:\s+in\s+[^:]+)?[:\s]*(.*)$`)
 	deviceVolumeRe = regexp.MustCompile(`(?i)^\\Device\\HarddiskVolume\d+\\`)
 )
 
@@ -214,6 +218,14 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 					}
 				}
 			}
+		case strings.Contains(rest, "Issuing SDN query"):
+			if sm := sdnQueryRe.FindStringSubmatch(rest); sm != nil {
+				ev, emit = sdnQueryEvent(sm[1], sm[2], stamp, lineNo, ln.offset), true
+			}
+		case strings.Contains(rest, "BM_IsPotentialSideLoad"):
+			ev, emit = potentialSideLoadEvent(rest, stamp, lineNo, ln.offset), true
+		case strings.Contains(rest, "Infected file found"):
+			ev, emit = infectedFileEvent(rest, stamp, lineNo, ln.offset), true
 		}
 		if emit {
 			if len(out.Events) >= maxEvents {
@@ -657,4 +669,69 @@ func (s *scanner) nextUTF16(start int64) (line, bool) {
 func finish16(units []uint16, start int64, trunc bool) line {
 	t := strings.TrimSuffix(string(utf16.Decode(units)), "\r")
 	return line{text: t, offset: start, truncated: trunc}
+}
+
+func sdnQueryEvent(rawPath, params, stamp string, lineNo int, offset int64) model.Event {
+	cleanPath := strings.TrimPrefix(strings.TrimSpace(rawPath), `\\?\`)
+	normPath := normalizeDevicePath(cleanPath)
+	x := commonExtra(stamp, lineNo, offset)
+	x["category"] = "sdn_query"
+	x["file_path"] = normPath
+	if m := sdnSHA1Re.FindStringSubmatch(params); m != nil {
+		x["sha1"] = strings.ToLower(m[1])
+	}
+	if m := sdnSHA256Re.FindStringSubmatch(params); m != nil {
+		x["sha256"] = strings.ToLower(m[1])
+	}
+	ts, _ := parseMPLogPrefixUTC(stamp)
+	return model.Event{
+		Timestamp:       ts,
+		EventType:       "defender_sdn_query",
+		Provider:        "Windows-Defender-MPLog",
+		FilePath:        normPath,
+		ProcessName:     basenameWin(normPath),
+		ArtifactType:    model.ArtifactDefenderMPLog,
+		SourceReference: fmt.Sprintf("line:%d", lineNo),
+		Parser:          parserName,
+		Confidence:      0.95,
+		Extra:           x,
+	}
+}
+
+func potentialSideLoadEvent(rest, stamp string, lineNo int, offset int64) model.Event {
+	x := commonExtra(stamp, lineNo, offset)
+	x["category"] = "bm_potential_sideload"
+	x["indicator"] = "BM_IsPotentialSideLoad"
+	x["message"] = boundText(rest)
+	ts, _ := parseMPLogPrefixUTC(stamp)
+	return model.Event{
+		Timestamp:       ts,
+		EventType:       model.EventAntimalwareDetection,
+		Provider:        "Windows-Defender-MPLog",
+		ArtifactType:    model.ArtifactDefenderMPLog,
+		SourceReference: fmt.Sprintf("line:%d", lineNo),
+		Parser:          parserName,
+		Confidence:      0.9,
+		Extra:           x,
+	}
+}
+
+func infectedFileEvent(rest, stamp string, lineNo int, offset int64) model.Event {
+	x := commonExtra(stamp, lineNo, offset)
+	x["category"] = "infected_file"
+	x["message"] = boundText(rest)
+	if m := infectedFileRe.FindStringSubmatch(rest); m != nil && strings.TrimSpace(m[1]) != "" {
+		x["detail"] = boundText(strings.TrimSpace(m[1]))
+	}
+	ts, _ := parseMPLogPrefixUTC(stamp)
+	return model.Event{
+		Timestamp:       ts,
+		EventType:       model.EventAntimalwareDetection,
+		Provider:        "Windows-Defender-MPLog",
+		ArtifactType:    model.ArtifactDefenderMPLog,
+		SourceReference: fmt.Sprintf("line:%d", lineNo),
+		Parser:          parserName,
+		Confidence:      0.95,
+		Extra:           x,
+	}
 }

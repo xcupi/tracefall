@@ -49,6 +49,9 @@ func (p *Parser) ArtifactType() string { return model.ArtifactMobileMessaging }
 func (p *Parser) Detect(relPath string) bool {
 	norm := strings.ToLower(strings.ReplaceAll(relPath, "\\", "/"))
 	base := path.Base(norm)
+	if matched, _ := isWhatsAppCryptBase(base); matched {
+		return true
+	}
 	switch base {
 	case "msgstore.db", "chatstorage.sqlite", "signal_messages.db", "signal.db":
 		return true
@@ -60,6 +63,9 @@ func (p *Parser) Detect(relPath string) bool {
 
 func (p *Parser) ConfirmContent(header []byte) bool {
 	if len(header) >= 16 && string(header[:16]) == sqliteMagic {
+		return true
+	}
+	if looksLikeWhatsAppCryptHeader(header) {
 		return true
 	}
 	s := strings.ToLower(string(header))
@@ -83,6 +89,10 @@ func (p *Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (par
 		evPath = path.Base(strings.ReplaceAll(absPath, "\\", "/"))
 	}
 	base := strings.ToLower(path.Base(strings.ReplaceAll(evPath, "\\", "/")))
+
+	if matched, isCrypt15 := isWhatsAppCryptBase(base); matched {
+		return p.parseWhatsAppCrypt(absPath, evPath, ctx, isCrypt15)
+	}
 
 	switch base {
 	case "msgstore.db":
@@ -133,9 +143,107 @@ func openSQLiteRO(absPath string) (*sql.DB, func(), error) {
 	}, nil
 }
 
+func openSQLiteBytesRO(data []byte) (*sql.DB, func(), error) {
+	tmpDir, err := os.MkdirTemp("", "tracefall-mobilechat-dec-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	dst := filepath.Join(tmpDir, "chat.sqlite")
+	if err := os.WriteFile(dst, data, 0600); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return nil, nil, err
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dst)+"?mode=ro&immutable=1")
+	if err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return nil, nil, err
+	}
+	return db, func() {
+		_ = db.Close()
+		_ = os.RemoveAll(tmpDir)
+	}, nil
+}
+
 func tableExists(db *sql.DB, name string) bool {
 	var got string
 	return db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&got) == nil && got == name
+}
+
+func columnExists(db *sql.DB, table, col string) bool {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if rows.Scan(&name) == nil && strings.EqualFold(name, col) {
+			return true
+		}
+	}
+	return false
+}
+
+type waAndroidOpts struct {
+	eventType    string
+	backupFormat string
+	keySource    string
+}
+
+func (p *Parser) parseWhatsAppCrypt(absPath, evPath string, ctx parsers.ParseContext, isCrypt15 bool) (parsers.ParseResult, error) {
+	format := "crypt14"
+	if isCrypt15 {
+		format = "crypt15"
+	}
+
+	keyPath, keyBytes, kerr := FindWhatsAppKey(absPath, ctx, isCrypt15)
+	if kerr != nil {
+		ref := fmt.Sprintf("wa_%s:missing_key", format)
+		summary := fmt.Sprintf("WhatsApp encrypted backup (%s) detected; sibling key file not found", format)
+		ev := model.Event{
+			ArtifactType:    model.ArtifactMobileMessaging,
+			EventType:       EventMobileChatMessage,
+			FilePath:        evPath,
+			CommandLine:     summary,
+			SourceReference: ref,
+			Parser:          parserName,
+			Confidence:      0.70,
+			Extra: map[string]string{
+				"platform":          "android",
+				"app":               "whatsapp",
+				"record_kind":       "encrypted_backup",
+				"backup_format":     format,
+				"decrypted":         "false",
+				"decryption_status": "key_not_found",
+				"claim_note":        "Encrypted WhatsApp database backup observed; collect com.whatsapp/files/key to decrypt.",
+			},
+		}
+		return parsers.ParseResult{
+			Events: []model.Event{ev},
+			Raw:    []model.RawEvidence{{SourceReference: ref, Raw: summary}},
+		}, nil
+	}
+
+	cryptData, err := os.ReadFile(absPath)
+	if err != nil {
+		return parsers.ParseResult{}, err
+	}
+	sqliteBytes, err := DecryptWhatsAppCrypt(cryptData, keyBytes, isCrypt15)
+	if err != nil {
+		return parsers.ParseResult{}, err
+	}
+
+	db, cleanup, err := openSQLiteBytesRO(sqliteBytes)
+	if err != nil {
+		return parsers.ParseResult{}, err
+	}
+	defer cleanup()
+
+	return p.parseWhatsAppAndroidDB(db, evPath, waAndroidOpts{
+		eventType:    EventMobileChatMessage,
+		backupFormat: format,
+		keySource:    keyPath,
+	})
 }
 
 func (p *Parser) parseWhatsAppAndroid(absPath, evPath string) (parsers.ParseResult, error) {
@@ -145,9 +253,126 @@ func (p *Parser) parseWhatsAppAndroid(absPath, evPath string) (parsers.ParseResu
 	}
 	defer cleanup()
 
+	return p.parseWhatsAppAndroidDB(db, evPath, waAndroidOpts{
+		eventType: model.EventMobileMessage,
+	})
+}
+
+func loadWhatsAppJIDMaps(db *sql.DB) (jids map[int64]string, lidToJID map[int64]int64, chatToJID map[int64]int64) {
+	jids = map[int64]string{}
+	lidToJID = map[int64]int64{}
+	chatToJID = map[int64]int64{}
+
+	if tableExists(db, "jid") {
+		hasRaw := columnExists(db, "jid", "raw_string")
+		hasUser := columnExists(db, "jid", "user")
+		hasServer := columnExists(db, "jid", "server")
+		var q string
+		switch {
+		case hasRaw && hasUser && hasServer:
+			q = `SELECT _id, COALESCE(raw_string,''), COALESCE(user,''), COALESCE(server,'') FROM jid`
+		case hasRaw:
+			q = `SELECT _id, COALESCE(raw_string,''), '', '' FROM jid`
+		case hasUser && hasServer:
+			q = `SELECT _id, '', COALESCE(user,''), COALESCE(server,'') FROM jid`
+		}
+		if q != "" {
+			if rows, err := db.Query(q); err == nil {
+				for rows.Next() {
+					var id int64
+					var rawStr, user, server string
+					if rows.Scan(&id, &rawStr, &user, &server) == nil {
+						val := strings.TrimSpace(rawStr)
+						if val == "" && user != "" {
+							if server != "" {
+								val = user + "@" + server
+							} else {
+								val = user
+							}
+						}
+						if val != "" {
+							jids[id] = val
+						}
+					}
+				}
+				rows.Close()
+			}
+		}
+	}
+
+	if tableExists(db, "jid_map") && columnExists(db, "jid_map", "lid_row_id") && columnExists(db, "jid_map", "jid_row_id") {
+		if rows, err := db.Query(`SELECT lid_row_id, jid_row_id FROM jid_map`); err == nil {
+			for rows.Next() {
+				var lid, jidID int64
+				if rows.Scan(&lid, &jidID) == nil && lid > 0 && jidID > 0 {
+					lidToJID[lid] = jidID
+				}
+			}
+			rows.Close()
+		}
+	}
+
+	if tableExists(db, "chat") && columnExists(db, "chat", "jid_row_id") {
+		if rows, err := db.Query(`SELECT _id, COALESCE(jid_row_id,0) FROM chat`); err == nil {
+			for rows.Next() {
+				var chatID, jidID int64
+				if rows.Scan(&chatID, &jidID) == nil && chatID > 0 && jidID > 0 {
+					chatToJID[chatID] = jidID
+				}
+			}
+			rows.Close()
+		}
+	}
+	return jids, lidToJID, chatToJID
+}
+
+func resolveWhatsAppPeer(senderRowID, chatRowID int64, jids map[int64]string, lidToJID, chatToJID map[int64]int64) string {
+	lookup := func(rowID int64) string {
+		if rowID <= 0 {
+			return ""
+		}
+		if mapped, ok := lidToJID[rowID]; ok {
+			if s, ok2 := jids[mapped]; ok2 {
+				return s
+			}
+		}
+		if s, ok := jids[rowID]; ok {
+			return s
+		}
+		return ""
+	}
+	if s := lookup(senderRowID); s != "" {
+		return s
+	}
+	if chatRowID > 0 {
+		if jidID, ok := chatToJID[chatRowID]; ok {
+			if s := lookup(jidID); s != "" {
+				return s
+			}
+		}
+	}
+	if senderRowID > 0 {
+		return strconv.FormatInt(senderRowID, 10)
+	}
+	return ""
+}
+
+func (p *Parser) parseWhatsAppAndroidDB(db *sql.DB, evPath string, opts waAndroidOpts) (parsers.ParseResult, error) {
+	jids, lidToJID, chatToJID := loadWhatsAppJIDMaps(db)
+
+	isModern := false
+	hasChatRowID := false
 	var rows *sql.Rows
+	var err error
+
 	if tableExists(db, "message") {
-		rows, err = db.Query(fmt.Sprintf(`SELECT _id, COALESCE(from_me,0), COALESCE(timestamp,0), COALESCE(text_data,''), COALESCE(message_type,0), COALESCE(sender_jid_row_id,0) FROM message LIMIT %d`, maxEventsPerRun))
+		isModern = true
+		hasChatRowID = columnExists(db, "message", "chat_row_id")
+		if hasChatRowID {
+			rows, err = db.Query(fmt.Sprintf(`SELECT _id, COALESCE(from_me,0), COALESCE(timestamp,0), COALESCE(text_data,''), COALESCE(message_type,0), COALESCE(sender_jid_row_id,0), COALESCE(chat_row_id,0) FROM message LIMIT %d`, maxEventsPerRun))
+		} else {
+			rows, err = db.Query(fmt.Sprintf(`SELECT _id, COALESCE(from_me,0), COALESCE(timestamp,0), COALESCE(text_data,''), COALESCE(message_type,0), COALESCE(sender_jid_row_id,0), 0 FROM message LIMIT %d`, maxEventsPerRun))
+		}
 	} else if tableExists(db, "messages") {
 		rows, err = db.Query(fmt.Sprintf(`SELECT _id, COALESCE(key_from_me,0), COALESCE(timestamp,0), COALESCE(data,''), COALESCE(media_wa_type,0), COALESCE(key_remote_jid,'') FROM messages LIMIT %d`, maxEventsPerRun))
 	} else {
@@ -163,9 +388,22 @@ func (p *Parser) parseWhatsAppAndroid(absPath, evPath string) (parsers.ParseResu
 		var id, tsMs int64
 		var fromMe, msgType int
 		var body, peer string
-		if err := rows.Scan(&id, &fromMe, &tsMs, &body, &msgType, &peer); err != nil {
-			continue
+
+		if isModern {
+			var senderRowID, chatRowID int64
+			if err := rows.Scan(&id, &fromMe, &tsMs, &body, &msgType, &senderRowID, &chatRowID); err != nil {
+				continue
+			}
+			if !hasChatRowID {
+				chatRowID = 0
+			}
+			peer = resolveWhatsAppPeer(senderRowID, chatRowID, jids, lidToJID, chatToJID)
+		} else {
+			if err := rows.Scan(&id, &fromMe, &tsMs, &body, &msgType, &peer); err != nil {
+				continue
+			}
 		}
+
 		var ts time.Time
 		if tsMs > 1e11 {
 			ts = time.UnixMilli(tsMs).UTC()
@@ -179,27 +417,40 @@ func (p *Parser) parseWhatsAppAndroid(absPath, evPath string) (parsers.ParseResu
 		if len(body) > 500 {
 			body = body[:500]
 		}
-		ref := fmt.Sprintf("wa_android:%d", id)
+		refPrefix := "wa_android"
+		if opts.backupFormat != "" {
+			refPrefix = "wa_" + opts.backupFormat
+		}
+		ref := fmt.Sprintf("%s:%d", refPrefix, id)
 		summary := fmt.Sprintf("WhatsApp (%s) peer=%s revoked=%t: %s", dir, peer, revoked, body)
+		extra := map[string]string{
+			"platform":    "android",
+			"app":         "whatsapp",
+			"record_kind": "chat_message",
+			"direction":   dir,
+			"peer":        peer,
+			"revoked":     fmt.Sprintf("%t", revoked),
+			"url":         foundURL,
+			"body":        body,
+		}
+		if opts.backupFormat != "" {
+			extra["backup_format"] = opts.backupFormat
+			extra["decrypted"] = "true"
+			extra["source_backup"] = "true"
+			if opts.keySource != "" {
+				extra["key_source"] = opts.keySource
+			}
+		}
 		res.Events = append(res.Events, model.Event{
 			Timestamp:       ts,
 			ArtifactType:    model.ArtifactMobileMessaging,
-			EventType:       model.EventMobileMessage,
+			EventType:       opts.eventType,
 			FilePath:        evPath,
 			CommandLine:     summary,
 			SourceReference: ref,
 			Parser:          parserName,
 			Confidence:      0.95,
-			Extra: map[string]string{
-				"platform":    "android",
-				"app":         "whatsapp",
-				"record_kind": "chat_message",
-				"direction":   dir,
-				"peer":        peer,
-				"revoked":     fmt.Sprintf("%t", revoked),
-				"url":         foundURL,
-				"body":        body,
-			},
+			Extra:           extra,
 		})
 		res.Raw = append(res.Raw, model.RawEvidence{SourceReference: ref, Raw: summary})
 	}

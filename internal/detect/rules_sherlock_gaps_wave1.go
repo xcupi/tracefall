@@ -2,6 +2,7 @@ package detect
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	"tracefall/internal/model"
@@ -136,11 +137,64 @@ func (linuxNonStandardSUIDRule) Inputs() model.EventFilter {
 	return model.EventFilter{Types: []string{eventLinuxSUIDBinary, eventLinuxSGIDBinary}}
 }
 
+var standardUbuntuSUIDHelperBasenames = map[string]bool{
+	"xorg.wrap":                 true,
+	"ssh-keysign":               true,
+	"dbus-daemon-launch-helper": true,
+	"snap-confine":              true,
+	"vmware-user-suid-wrapper":  true,
+	"pppd":                      true,
+	"pam_extrausers_chkpwd":     true,
+	"unix_chkpwd":               true,
+	"mount.nfs":                 true,
+	"fusermount3":               true,
+	"pkexec":                    true,
+	"ksu":                       true,
+	"polkit-agent-helper-1":     true,
+}
+
+func isAllowlistedLinuxSUIDPath(rawPath string) bool {
+	p := strings.TrimSpace(strings.ReplaceAll(rawPath, `\`, "/"))
+	if p == "" {
+		return false
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	lp := strings.ToLower(path.Clean(p))
+	if strings.HasPrefix(lp, "/snap/core") {
+		return true
+	}
+	if lp == "/usr/libexec/polkit-agent-helper-1" ||
+		strings.HasPrefix(lp, "/usr/lib/policykit-1/") ||
+		strings.HasPrefix(lp, "/usr/lib/polkit-1/") {
+		return true
+	}
+	inStdDir := false
+	for _, pref := range []string{"/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "/usr/lib/", "/lib/", "/usr/libexec/"} {
+		if strings.HasPrefix(lp, pref) {
+			inStdDir = true
+			break
+		}
+	}
+	if !inStdDir {
+		return false
+	}
+	base := path.Base(lp)
+	if strings.HasPrefix(base, "camel-lock-helper-") {
+		return true
+	}
+	return standardUbuntuSUIDHelperBasenames[base]
+}
+
 func (r linuxNonStandardSUIDRule) Evaluate(events []model.Event) []model.Finding {
 	byPath := map[string][]model.Event{}
 	var order []string
 	for _, e := range events {
 		if e.Extra["non_standard_special_bit"] != "true" {
+			continue
+		}
+		if isAllowlistedLinuxSUIDPath(e.FilePath) {
 			continue
 		}
 		key := e.Host + "|" + e.FilePath

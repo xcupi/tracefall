@@ -713,8 +713,20 @@ func decodeTaskCacheActions(data []byte) taskCacheActions {
 
 	ctx, pos, err := readTaskCacheBSTR(data, 2)
 	if err != nil {
-		out.Warnings = append(out.Warnings, "Actions context: "+err.Error())
-		return out
+		// Windows Task Scheduler v1 Actions blobs (header 01 00 66 66 or 01 00 77 77)
+		// omit the Context BSTR and begin immediately with the action magic, so
+		// interpreting bytes [2:6] as a context string length exceeds remaining bytes.
+		if version == 1 && len(data) >= 4 {
+			if nextMagic := binary.LittleEndian.Uint16(data[2:4]); nextMagic == taskCacheActionMagicExec || nextMagic == taskCacheActionMagicComHandler {
+				ctx = ""
+				pos = 2
+				err = nil
+			}
+		}
+		if err != nil {
+			out.Warnings = append(out.Warnings, "Actions context: "+err.Error())
+			return out
+		}
 	}
 
 	out.Valid = true
@@ -753,8 +765,18 @@ func decodeTaskCacheActions(data []byte) taskCacheActions {
 			}
 			workDir, next, err := readTaskCacheBSTR(data, next)
 			if err != nil {
-				out.Warnings = append(out.Warnings, fmt.Sprintf("ExecAction working_dir at offset %d: %v", magicOffset, err))
-				return out
+				// Some v1 ExecAction blobs (01 00 66 66) omit the leading actionID
+				// BSTR and store only (execPath, arguments, workingDir), ending
+				// cleanly at EOF right after the 3rd BSTR.
+				if version == 1 && next == len(data) {
+					workDir = args
+					args = execPath
+					execPath = actionID
+					actionID = ""
+				} else {
+					out.Warnings = append(out.Warnings, fmt.Sprintf("ExecAction working_dir at offset %d: %v", magicOffset, err))
+					return out
+				}
 			}
 			var flags uint16
 			hasFlags := false

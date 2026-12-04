@@ -64,16 +64,25 @@ func Normalize(ev *model.Event, in Input) bool {
 	if handled, mapped := normalizeMSSQLEvent(ev, in); handled {
 		return mapped
 	}
+	// Wave 2 channel mappers (Setup, Dedup, ServerManager, Application
+	// QuickAssist/MsiInstaller/Crash/WER) strictly gate on their exact channels
+	// and fall through for all other channels, so they run before broader
+	// ID-based mappers (e.g. RdpCoreTS 101, Security 1102, Task 100).
+	if handled, mapped := normalizeWave2ChannelEvent(ev, in); handled {
+		return mapped
+	}
 	// RdpCoreTS shares numeric IDs with Eventlog (104) and Task Scheduler
 	// (100/102/107); its gate falls through for those when the provider is not
 	// RdpCoreTS, so it must run before those mappers.
 	if handled, mapped := normalizeRdpCoreTSEvent(ev, in); handled {
 		return mapped
 	}
-	if handled, mapped := normalizeServerEvent(ev, in); handled {
+	// RDPClient Operational (1102) strictly gates on RDPClient channel and falls
+	// through for Security 1102.
+	if handled, mapped := normalizeRDPClientEvent(ev, in); handled {
 		return mapped
 	}
-	if handled, mapped := normalizeRDPClientEvent(ev, in); handled {
+	if handled, mapped := normalizeServerEvent(ev, in); handled {
 		return mapped
 	}
 	if handled, mapped := normalizeRCMAdminEvent(ev, in); handled {

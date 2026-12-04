@@ -401,7 +401,10 @@ func hexVal(c byte) (byte, bool) {
 }
 
 // downloadEvents turns recovered downloads into normalized events.
-func downloadEvents(downloads []Download, flavor Flavor, sourceName, profile, user string) ([]model.Event, []model.RawEvidence) {
+func downloadEvents(downloads []Download, flavor Flavor, sourceName, profile, user, procName string) ([]model.Event, []model.RawEvidence) {
+	if procName == "" {
+		procName = browserProcess(flavor)
+	}
 	var events []model.Event
 	var raws []model.RawEvidence
 
@@ -473,7 +476,7 @@ func downloadEvents(downloads []Download, flavor Flavor, sourceName, profile, us
 			EventType: model.EventBrowserDownload,
 			// The browser is the process that did the retrieving, which
 			// is a true statement about this record.
-			ProcessName: browserProcess(flavor),
+			ProcessName: procName,
 			// FilePath is where the file LANDED -- the fact an analyst
 			// pivots on, and what ties a download to a later execution
 			// artifact naming the same path.

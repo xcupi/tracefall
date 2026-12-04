@@ -18,6 +18,13 @@ func IsTarGzName(name string) bool {
 	return strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz")
 }
 
+// IsTarName reports whether name carries an uncompressed tar archive extension
+// (.tar).
+func IsTarName(name string) bool {
+	lower := strings.ToLower(filepath.Base(strings.ReplaceAll(name, `\`, "/")))
+	return strings.HasSuffix(lower, ".tar")
+}
+
 // SniffTarGzFile reports whether path is a valid gzip-compressed tar archive
 // (such as a UAC / CatScale Linux triage package). It checks gzip magic bytes
 // and verifies that the decompressed stream opens as a readable tar header.
@@ -43,6 +50,32 @@ func SniffTarGzFile(path, name string) bool {
 	tr := tar.NewReader(io.LimitReader(gz, 1<<20))
 	_, err = tr.Next()
 	return err == nil
+}
+
+// SniffTarFile reports whether path is a valid uncompressed tar archive
+// (common for UAC forensic collections). It rejects gzip/ZIP headers and
+// verifies that the stream begins with a valid tar header checksum.
+func SniffTarFile(path, name string) bool {
+	if !IsTarName(name) && !IsTarName(path) {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var head [4]byte
+	n, _ := f.ReadAt(head[:], 0)
+	if n < 2 {
+		return false
+	}
+	// Reject gzip or ZIP containers misnamed with a .tar suffix.
+	if (head[0] == 0x1f && head[1] == 0x8b) || (n >= 4 && head[0] == 'P' && head[1] == 'K') {
+		return false
+	}
+	tr := tar.NewReader(io.LimitReader(f, 1<<20))
+	hdr, err := tr.Next()
+	return err == nil && hdr != nil && hdr.Name != "" && hdr.Size >= 0
 }
 
 // ExtractTarGzFile safely extracts regular files and directories from a
@@ -71,12 +104,30 @@ func ExtractTarGzFile(tarGzPath, destDir string, limits Limits) (Result, error) 
 	}
 	defer gz.Close()
 
+	return extractTarReader(gz, destDir, limits)
+}
+
+// ExtractTarFile safely extracts regular files and directories from an
+// uncompressed tar archive (e.g. UAC uac-*.tar) into destDir, enforcing the
+// same traversal, symlink-skipping, non-executable permission, and byte/file
+// limit invariants as ExtractTarGzFile.
+func ExtractTarFile(tarPath, destDir string, limits Limits) (Result, error) {
+	f, err := os.Open(tarPath)
+	if err != nil {
+		return Result{}, fmt.Errorf("%w: %v", ErrInvalidArchive, err)
+	}
+	defer f.Close()
+
+	return extractTarReader(f, destDir, limits)
+}
+
+func extractTarReader(r io.Reader, destDir string, limits Limits) (Result, error) {
 	destAbs, err := filepath.Abs(destDir)
 	if err != nil {
 		return Result{}, fmt.Errorf("resolving destination directory: %w", err)
 	}
 
-	tr := tar.NewReader(gz)
+	tr := tar.NewReader(r)
 	var res Result
 	entries := 0
 	for {
@@ -111,6 +162,7 @@ func ExtractTarGzFile(tarGzPath, destDir string, limits Limits) (Result, error) 
 		// char/block devices, FIFOs) without writing them to disk.
 		switch hdr.Typeflag {
 		case tar.TypeSymlink, tar.TypeLink, tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
+			res.SkippedSymlinks++
 			continue
 		}
 

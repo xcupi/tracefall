@@ -806,6 +806,31 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Enumerates partitions, filesystems, and high-value DFIR artifacts directly inside virtual and raw disk image containers including KAPE VHDX volumes.",
 		note: "Read-only block-level container inspection supporting 512B/4K sector geometries, GPT/MBR, and bare NTFS capture volumes.",
 	},
+	model.ArtifactWindowsDedup: {
+		label: "Windows Server Data Deduplication (Config, State & ChunkStore)", family: FamilyFileSystem, priority: PriorityHigh,
+		why:  "Parses dedupConfig XML exclusions, dedupStatistics/optimizationState metrics, and ChunkStore Stream/Data container (Ckhr/Smap) metadata for deduplicated volume forensics.",
+		note: "Correlates with NTFS MFT IO_REPARSE_TAG_DEDUP (0x80000013) records to track optimized, excluded, and deleted deduplicated files.",
+	},
+	model.ArtifactCRIUCheckpoint: {
+		label: "CRIU Container Checkpoint (Files, Ghost Binaries, TCP & Memory)", family: FamilyMemory, priority: PriorityCritical,
+		why:  "Extracts live process trees, deleted/ghost executables, open TCP endpoints, crypto-mining/C2 strings, and runtime logs from Kubernetes/Linux CRIU container checkpoints.",
+		note: "Bounded streaming read-only parsing of CRIU binary images (.img) and dump/container logs without restoring container state.",
+	},
+	model.ArtifactCloudJSONTelemetry: {
+		label: "Enterprise & Cloud JSON Telemetry (Okta, WinSec/Sysmon, Defender, SharePoint, DNS, NetFlow)", family: FamilyLog, priority: PriorityCritical,
+		why:  "Normalizes SIEM/EDR JSON-array and NDJSON exports from Okta System Logs, Windows Security/Sysmon JSON, Defender Alerts, SharePoint Audit, DNS Resolver, and NetFlow.",
+		note: "Computes covert DNS subdomain entropy/hex-label metadata and Okta MFA push-bombing fields while deferring to specialized cloud parsers when matched.",
+	},
+	model.ArtifactWindowsDefenderMPLog: {
+		label: "Windows Defender Support Log Triage (SDN Hashes & Sideloading)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Extracts Windows Defender SDN cloud-lookup SHA-1/SHA-256 hashes, BM_IsPotentialSideLoad behavioral alerts, and trust-check infection records from Defender support logs.",
+		note: "Supports both UTF-8 and UTF-16LE streaming reads with bounded line and event caps.",
+	},
+	model.ArtifactAndroidAPK: {
+		label: "Android APK Static Triage (Manifest AXML & DEX URL/C2 Scan)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Parses binary AndroidManifest.xml permissions, services, and typo-squatted package names alongside bounded classes*.dex URL/raw-IP/Base64 C2 string scanning.",
+		note: "Pure-Go static archive triage; reports declared capabilities and embedded strings without executing APK code.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

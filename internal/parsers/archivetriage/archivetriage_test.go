@@ -530,3 +530,72 @@ func TestHostileTruncatedAndEncryptedInputsNeverPanic(t *testing.T) {
 		t.Fatal("expected error for non-archive file")
 	}
 }
+
+func TestZIP_AndroidHIDLDoubleColonAndTimestamps_NoADSFalsePositives(t *testing.T) {
+	// Android bugreport archives contain C++/HIDL "::" interface paths and
+	// ISO-8601/POSIX timestamped filenames that must NOT trigger NTFS ADS alerts.
+	benignEntries := []zipEntrySpec{
+		{name: "lshal-debug/android.hardware.audio@7.0::IDevicesFactory_default.txt", content: []byte("hal debug")},
+		{name: "lshal-debug/android.hardware.graphics.composer@2.4::IComposer_default.txt", content: []byte("hal debug")},
+		{name: "logs/bugreport-2026-03-01T14:30:05Z.txt", content: []byte("log")},
+		{name: "logs/dump-2026-03-01T14:30:05+02:00.log", content: []byte("log")},
+		{name: "logs/snapshot-2026-03-01_14:30.txt", content: []byte("snap")},
+	}
+	resBenign, err := archivetriage.New().Parse(writeArchive(t, "android_bugreport.zip", buildRawZIP(benignEntries, true)))
+	if err != nil {
+		t.Fatalf("Parse android_bugreport.zip: %v", err)
+	}
+	if len(resBenign.Events) != 1 {
+		t.Fatalf("got %d events for benign bugreport ZIP, want 1 summary event only: %+v", len(resBenign.Events), resBenign.Events)
+	}
+	sum := resBenign.Events[0]
+	if sum.EventType != archivetriage.EventArchiveInspected || sum.Extra["ads_entries"] != "0" || sum.Extra["suspicious_entries"] != "0" {
+		t.Fatalf("expected 0 ads/suspicious entries on Android bugreport ZIP, got: %+v", sum.Extra)
+	}
+
+	// Genuine NTFS ADS entries must still trigger reliably, including when
+	// appended after a "::" path or ISO timestamp.
+	mixedEntries := []zipEntrySpec{
+		{name: "lshal-debug/android.hardware.audio@7.0::IDevicesFactory_default.txt", content: []byte("benign hal")},
+		{name: "doc.pdf:payload.exe", content: []byte("MZ")},
+		{name: "readme.txt:hidden:$DATA", content: []byte("secret")},
+		{name: "notes.txt::$DATA", content: []byte("default stream")},
+		{name: "invoice.pdf:Zone.Identifier", content: []byte("[ZoneTransfer]")},
+		{name: "logs/2026-03-01T14:30:05Z.txt:payload.exe", content: []byte("MZ")},
+		{name: "lshal-debug/android.hardware.audio@7.0::IDevicesFactory_default.txt:hidden:$DATA", content: []byte("ads")},
+	}
+	resMixed, err := archivetriage.New().Parse(writeArchive(t, "mixed_ads.zip", buildRawZIP(mixedEntries, true)))
+	if err != nil {
+		t.Fatalf("Parse mixed_ads.zip: %v", err)
+	}
+	// 6 genuine ADS entries + 1 summary = 7 events.
+	if len(resMixed.Events) != 7 {
+		t.Fatalf("got %d events, want 7 (6 ADS + 1 summary)", len(resMixed.Events))
+	}
+
+	gotADS := map[string]string{}
+	for _, ev := range resMixed.Events {
+		if ev.EventType == archivetriage.EventArchiveSuspiciousEntry {
+			if ev.Extra["ads_detected"] != "true" {
+				t.Errorf("entry %q expected ads_detected=true, got %+v", ev.Extra["entry_name"], ev.Extra)
+			}
+			gotADS[ev.Extra["entry_name"]] = ev.Extra["ads_stream"]
+		}
+	}
+	if _, fp := gotADS["lshal-debug/android.hardware.audio@7.0::IDevicesFactory_default.txt"]; fp {
+		t.Error("false positive ADS finding on benign Android HIDL :: entry")
+	}
+	wantStreams := map[string]string{
+		"doc.pdf:payload.exe":                                                              ":payload.exe",
+		"readme.txt:hidden:$DATA":                                                          ":hidden:$DATA",
+		"notes.txt::$DATA":                                                                 "::$DATA",
+		"invoice.pdf:Zone.Identifier":                                                      ":Zone.Identifier",
+		"logs/2026-03-01T14:30:05Z.txt:payload.exe":                                        ":payload.exe",
+		"lshal-debug/android.hardware.audio@7.0::IDevicesFactory_default.txt:hidden:$DATA": ":hidden:$DATA",
+	}
+	for entry, wantStream := range wantStreams {
+		if got, ok := gotADS[entry]; !ok || got != wantStream {
+			t.Errorf("ADS entry %q: got stream %q (present=%v), want %q", entry, got, ok, wantStream)
+		}
+	}
+}

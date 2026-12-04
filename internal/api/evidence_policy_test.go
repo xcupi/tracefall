@@ -313,3 +313,67 @@ func TestServerPathPolicy_SensitiveHostSymlinksRemainRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestServerPathPolicy_AndroidAndBrokenTriageSymlinksAreSkippedWithWarning(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "mobile-and-uac")
+	for _, sub := range []string{
+		"data/data/com.example.app",
+		"etc/alternatives",
+		"var/log",
+	} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "var/log/auth.log"), []byte("Jan  1 00:00:01 host sshd[10]: Accepted publickey for alice\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	links := map[string]string{
+		"data/data/com.example.app/lib":    "/system/framework/core-oj.jar",
+		"data/data/com.example.app/vendor": "/vendor/lib64/libdemo.so",
+		"data/data/com.example.app/broken": "/nonexistent/triage/target/path",
+		"etc/alternatives/awk":             "/usr/bin/gawk",
+		"var/log/dangling-rel":             "../../../missing/outside/file.log",
+	}
+	for rel, target := range links {
+		if err := os.Symlink(target, filepath.Join(dir, rel)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+
+	svc, c := policyService(t, []string{root}, false)
+	res, err := svc.DiscoverEvidenceFromPath(c.ID, dir)
+	if err != nil {
+		t.Fatalf("Android /data and broken triage symlinks must be skipped cleanly, got: %v", err)
+	}
+	if res.SkippedSymlinks != len(links) {
+		t.Errorf("SkippedSymlinks = %d, want %d", res.SkippedSymlinks, len(links))
+	}
+	if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "symlink") {
+		t.Errorf("expected symlink warning in DiscoverResult.Warnings, got %+v", res.Warnings)
+	}
+	if res.SupportedCount < 1 {
+		t.Errorf("expected regular artifact to remain supported, got %+v", res)
+	}
+
+	rows, err := svc.store.ListSourceFilesByCollection(res.Collection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPath := map[string]model.SourceFile{}
+	for _, sf := range rows {
+		byPath[sf.Path] = sf
+	}
+	for rel := range links {
+		sf, ok := byPath[rel]
+		if !ok {
+			t.Errorf("symlink %q missing from catalog", rel)
+			continue
+		}
+		if sf.ArtifactType != model.ArtifactFilesystemNonregular || sf.SHA256 != "" || sf.Supported {
+			t.Errorf("symlink %q must be cataloged as unsupported nonregular without reading target, got %+v", rel, sf)
+		}
+	}
+}

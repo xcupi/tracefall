@@ -125,6 +125,7 @@ type cacheSummary struct {
 	TileCount       int
 	DistinctKeys    int
 	NonBlankTiles   int
+	TextLikeTiles   int
 	MinW, MinH      uint16
 	MaxW, MaxH      uint16
 	TotalPixelBytes int64
@@ -200,6 +201,7 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		"tile_count":         strconv.Itoa(sum.TileCount),
 		"distinct_tile_keys": strconv.Itoa(sum.DistinctKeys),
 		"non_blank_tiles":    strconv.Itoa(sum.NonBlankTiles),
+		"text_like_tiles":    strconv.Itoa(sum.TextLikeTiles),
 		"min_tile_dims":      minDims,
 		"max_tile_dims":      maxDims,
 		"total_pixel_bytes":  strconv.FormatInt(sum.TotalPixelBytes, 10),
@@ -218,6 +220,7 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		"tile_count":         sum.TileCount,
 		"distinct_tile_keys": sum.DistinctKeys,
 		"non_blank_tiles":    sum.NonBlankTiles,
+		"text_like_tiles":    sum.TextLikeTiles,
 		"min_tile_dims":      minDims,
 		"max_tile_dims":      maxDims,
 		"total_pixel_bytes":  sum.TotalPixelBytes,
@@ -337,10 +340,25 @@ func updateSummary(sum *cacheSummary, seen map[uint64]struct{}, key uint64, w, h
 	if int64(toRead) > pixelBytes {
 		toRead = int(pixelBytes)
 	}
+	nonBlank := false
 	if toRead > 0 {
 		n, _ := r.ReadAt(sampleBuf[:toRead], pixOff)
 		if isNonBlank(sampleBuf[:n]) {
 			sum.NonBlankTiles++
+			nonBlank = true
+		}
+	}
+	// Score full uncompressed 32-bit BGRA/RGBA tiles for high-contrast text-like content.
+	expected32 := int64(w) * int64(h) * 4
+	if pixelBytes == expected32 && pixelBytes <= maxScoredTileBytes {
+		pix := make([]byte, pixelBytes)
+		if _, err := r.ReadAt(pix, pixOff); err == nil {
+			if !nonBlank && isNonBlank(pix) {
+				sum.NonBlankTiles++
+			}
+			if _, isText := ScoreTextLikeTile(pix, int(w), int(h)); isText {
+				sum.TextLikeTiles++
+			}
 		}
 	}
 }

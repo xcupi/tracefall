@@ -1,0 +1,255 @@
+package winevent_test
+
+import (
+	"testing"
+
+	"tracefall/internal/model"
+	"tracefall/internal/parsers/winevent"
+)
+
+func TestRDPClient_Wave2ExpandedEvents(t *testing.T) {
+	// EID 1025: connected to server
+	e1025, ok := g02Direct(winevent.Input{
+		Channel:  rdpClientChannel,
+		Provider: rdpClientProvider,
+		EventID:  1025,
+		Data:     map[string]string{"Name": "Server Name", "Value": "192.0.2.55", "CustomLevel": "Info"},
+	})
+	if !ok || e1025.EventType != model.EventRDPClientActivity || e1025.Extra["action"] != "client_connected_server" || e1025.Extra["target_server"] != "192.0.2.55" {
+		t.Fatalf("unexpected 1025: ok=%v ev=%+v", ok, e1025)
+	}
+
+	// EID 1027: connected to domain with SessionId
+	e1027, ok := g02Direct(winevent.Input{
+		Channel:  rdpClientChannel,
+		Provider: rdpClientProvider,
+		EventID:  1027,
+		Data:     map[string]string{"DomainName": "CORP.EXAMPLE", "SessionId": "4"},
+	})
+	if !ok || e1027.EventType != model.EventRDPClientActivity || e1027.Extra["action"] != "client_connected_domain" || e1027.Extra["target_domain"] != "CORP.EXAMPLE" || e1027.Extra["session_id"] != "4" {
+		t.Fatalf("unexpected 1027: ok=%v ev=%+v", ok, e1027)
+	}
+
+	// EID 1029: Base64(SHA-256(UserName))
+	e1029, ok := g02Direct(winevent.Input{
+		Channel:  rdpClientChannel,
+		Provider: rdpClientProvider,
+		EventID:  1029,
+		Data:     map[string]string{"TraceMessage": "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="},
+	})
+	if !ok || e1029.EventType != model.EventRDPClientActivity || e1029.Extra["action"] != "client_username_hash" || e1029.Extra["username_sha256_b64"] != "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=" {
+		t.Fatalf("unexpected 1029: ok=%v ev=%+v", ok, e1029)
+	}
+
+	// EID 1102: multi-transport connection
+	e1102, ok := g02Direct(winevent.Input{
+		Channel:  rdpClientChannel,
+		Provider: rdpClientProvider,
+		EventID:  1102,
+		Data:     map[string]string{"ServerAddress": "198.51.100.14"},
+	})
+	if !ok || e1102.EventType != model.EventRDPClientActivity || e1102.Extra["action"] != "client_multitransport_connect" || e1102.Extra["server_address"] != "198.51.100.14" {
+		t.Fatalf("unexpected 1102: ok=%v ev=%+v", ok, e1102)
+	}
+
+	// Verify Security 1102 (audit log cleared) is NOT intercepted by RDPClient 1102.
+	sec1102, ok := g02Direct(winevent.Input{
+		Channel:  "Security",
+		Provider: "Microsoft-Windows-Eventlog",
+		EventID:  1102,
+		Data:     map[string]string{"SubjectUserName": "admin", "SubjectDomainName": "CORP"},
+	})
+	if !ok || sec1102.EventType != model.EventLogCleared {
+		t.Fatalf("Security 1102 was broken: ok=%v type=%q", ok, sec1102.EventType)
+	}
+}
+
+func TestSetupServicingEvents(t *testing.T) {
+	for _, tc := range []struct {
+		id     int
+		action string
+	}{
+		{2, "servicing_package_installed"},
+		{4, "servicing_package_reboot_required"},
+		{7, "servicing_package_changing"},
+		{9, "servicing_update_state"},
+	} {
+		ev, ok := g02Direct(winevent.Input{
+			Channel:  "Setup",
+			Provider: "Microsoft-Windows-Servicing",
+			EventID:  tc.id,
+			Data: map[string]string{
+				"PackageIdentifier": "Package_for_RollupFix~31bf3856ad364e35~amd64~~20348.1000.1.0",
+				"UpdateName":        "FS-Data-Deduplication",
+				"ErrorCode":         "0x0",
+			},
+		})
+		if !ok || ev.EventType != model.EventPackageChange || ev.Extra["action"] != tc.action {
+			t.Fatalf("Setup EID %d: ok=%v type=%q action=%q", tc.id, ok, ev.EventType, ev.Extra["action"])
+		}
+		if ev.Extra["update_name"] != "FS-Data-Deduplication" || ev.Extra["error_code"] != "0x0" {
+			t.Fatalf("Setup EID %d extras: %+v", tc.id, ev.Extra)
+		}
+	}
+}
+
+func TestDeduplicationAndServerManagerEvents(t *testing.T) {
+	ev6153, ok := g02Direct(winevent.Input{
+		Channel:  "Microsoft-Windows-Deduplication/Operational",
+		Provider: "Microsoft-Windows-Deduplication",
+		EventID:  6153,
+		Data: map[string]string{
+			"VolumeName":         `D:`,
+			"SavedSpace":         "104857600",
+			"OptimizedFileCount": "250",
+			"SavingsRate":        "42",
+		},
+	})
+	if !ok || ev6153.EventType != model.EventServiceMessage || ev6153.Extra["saved_space"] != "104857600" || ev6153.Extra["optimized_file_count"] != "250" || ev6153.Extra["savings_rate"] != "42" {
+		t.Fatalf("unexpected dedup 6153: ok=%v ev=%+v", ok, ev6153)
+	}
+
+	for _, id := range []int{6157, 6158, 6170} {
+		ev, ok := g02Direct(winevent.Input{
+			Channel:  "Microsoft-Windows-Deduplication/Operational",
+			Provider: "Microsoft-Windows-Deduplication",
+			EventID:  id,
+			Data:     map[string]string{"VolumeName": `D:`},
+		})
+		if !ok || ev.EventType != model.EventServiceMessage {
+			t.Fatalf("dedup op EID %d not mapped: ok=%v", id, ok)
+		}
+	}
+
+	ev8243, ok := g02Direct(winevent.Input{
+		Channel:  "Microsoft-Windows-Deduplication/Diagnostic",
+		Provider: "Microsoft-Windows-Deduplication",
+		EventID:  8243,
+		Data:     map[string]string{"VolumeName": `D:`, "Message": "Chunk store check"},
+	})
+	if !ok || ev8243.EventType != model.EventServiceMessage || ev8243.Extra["action"] != "dedup_diagnostic" {
+		t.Fatalf("unexpected dedup diag 8243: ok=%v ev=%+v", ok, ev8243)
+	}
+
+	for _, tc := range []struct {
+		id     int
+		action string
+	}{
+		{203, "server_feature_install_started"},
+		{204, "server_feature_install_completed"},
+	} {
+		ev, ok := g02Direct(winevent.Input{
+			Channel:  "Microsoft-Windows-ServerManager-DeploymentProvider/Operational",
+			Provider: "Microsoft-Windows-ServerManager-DeploymentProvider",
+			EventID:  tc.id,
+			Data:     map[string]string{"FeatureName": "FS-Data-Deduplication", "Status": "Success"},
+		})
+		if !ok || ev.EventType != model.EventPackageChange || ev.Extra["action"] != tc.action || ev.Extra["feature_name"] != "FS-Data-Deduplication" {
+			t.Fatalf("ServerManager %d: ok=%v ev=%+v", tc.id, ok, ev)
+		}
+	}
+}
+
+func TestApplicationChannel_QuickAssist_Msi_Crash(t *testing.T) {
+	// Quick Assist
+	qaCases := []struct {
+		msg    string
+		action string
+	}{
+		{"QuickAssist.exe launched by user", "launched"},
+		{"beginsharing relay=westus.communication.microsoft.com senderUserId=8:acs:11111111-2222-3333-4444-555555555555_0000001a", "begin_sharing"},
+		{"sharingsessionconnected relay=eastus.communication.microsoft.com", "sharing_session_connected"},
+		{"setsharingmode FullControl", "set_sharing_mode"},
+		{"endsharing session closed", "end_sharing"},
+	}
+	for _, tc := range qaCases {
+		ev, ok := g02Direct(winevent.Input{
+			Channel:  "Application",
+			Provider: "QuickAssist",
+			EventID:  100,
+			Data:     map[string]string{"Message": tc.msg},
+		})
+		if !ok || ev.EventType != model.EventRMMSession || ev.Extra["rmm_tool"] != "quick_assist" || ev.Extra["action"] != tc.action {
+			t.Fatalf("QuickAssist %q: ok=%v ev=%+v", tc.msg, ok, ev)
+		}
+	}
+	evQA, ok := g02Direct(winevent.Input{
+		Channel:  "Application",
+		Provider: "QuickAssist",
+		EventID:  101,
+		Data:     map[string]string{"Message": `beginsharing relay=westus.communication.microsoft.com senderUserId="8:acs:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_0001"`},
+	})
+	if !ok || evQA.NetworkDest != "westus.communication.microsoft.com" || evQA.Extra["sender_user_id"] != "8:acs:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_0001" {
+		t.Fatalf("QuickAssist relay/ACS extraction failed: %+v", evQA)
+	}
+
+	// MsiInstaller
+	ev1033, ok := g02Direct(winevent.Input{
+		Channel:  "Application",
+		Provider: "MsiInstaller",
+		EventID:  1033,
+		Data: map[string]string{
+			"param1": "Example Remote Host",
+			"param2": "7.2.2.0",
+			"param4": "Example Corp",
+			"param5": "0",
+		},
+	})
+	if !ok || ev1033.EventType != model.EventPackageChange || ev1033.Extra["product_name"] != "Example Remote Host" || ev1033.Extra["product_version"] != "7.2.2.0" {
+		t.Fatalf("unexpected MsiInstaller 1033: ok=%v ev=%+v", ok, ev1033)
+	}
+	ev1040, ok := g02Direct(winevent.Input{
+		Channel:  "Application",
+		Provider: "MsiInstaller",
+		EventID:  1040,
+		Data:     map[string]string{"param1": `C:\Users\jdoe\Downloads\setup.msi`, "param2": "4242"},
+	})
+	if !ok || ev1040.FilePath != `C:\Users\jdoe\Downloads\setup.msi` || ev1040.PID != 4242 {
+		t.Fatalf("unexpected MsiInstaller 1040: ok=%v ev=%+v", ok, ev1040)
+	}
+	for _, id := range []int{1042, 11707} {
+		ev, ok := g02Direct(winevent.Input{
+			Channel:  "Application",
+			Provider: "MsiInstaller",
+			EventID:  id,
+			Data:     map[string]string{"param1": `C:\Temp\agent.msi`},
+		})
+		if !ok || ev.EventType != model.EventPackageChange {
+			t.Fatalf("MsiInstaller %d not mapped", id)
+		}
+	}
+
+	// Application Error 1000
+	ev1000, ok := g02Direct(winevent.Input{
+		Channel:  "Application",
+		Provider: "Application Error",
+		EventID:  1000,
+		Data: map[string]string{
+			"AppName":       "notepad.exe",
+			"AppVersion":    "10.0.22621.1",
+			"ModuleName":    "ntdll.dll",
+			"ExceptionCode": "0xc0000005",
+			"ProcessId":     "0x1234",
+			"AppPath":       `C:\Windows\System32\notepad.exe`,
+		},
+	})
+	if !ok || ev1000.EventType != model.EventApplicationCrash || ev1000.ProcessName != "notepad.exe" || ev1000.Extra["faulting_module"] != "ntdll.dll" || ev1000.PID != 0x1234 {
+		t.Fatalf("unexpected Application Error 1000: ok=%v ev=%+v", ok, ev1000)
+	}
+
+	// Windows Error Reporting 1001
+	ev1001, ok := g02Direct(winevent.Input{
+		Channel:  "Application",
+		Provider: "Windows Error Reporting",
+		EventID:  1001,
+		Data: map[string]string{
+			"BucketId":  "1987654321",
+			"EventName": "APPCRASH",
+			"P1":        "helper.exe",
+			"P4":        "vcruntime140.dll",
+		},
+	})
+	if !ok || ev1001.EventType != model.EventApplicationCrash || ev1001.ProcessName != "helper.exe" || ev1001.Extra["faulting_module"] != "vcruntime140.dll" || ev1001.Extra["wer_event_name"] != "APPCRASH" {
+		t.Fatalf("unexpected WER 1001: ok=%v ev=%+v", ok, ev1001)
+	}
+}

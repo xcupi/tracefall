@@ -1,0 +1,385 @@
+package winevent
+
+import (
+	"regexp"
+	"strings"
+
+	"tracefall/internal/model"
+	"tracefall/internal/normalize"
+)
+
+const (
+	channelSetup                 = "Setup"
+	providerServicing            = "Microsoft-Windows-Servicing"
+	channelDedupOperational      = "Microsoft-Windows-Deduplication/Operational"
+	channelDedupDiagnostic       = "Microsoft-Windows-Deduplication/Diagnostic"
+	channelServerManagerDeploy   = "Microsoft-Windows-ServerManager-DeploymentProvider/Operational"
+	channelApplication           = "Application"
+	providerMsiInstaller         = "MsiInstaller"
+	providerApplicationError     = "Application Error"
+	providerWindowsErrorReport   = "Windows Error Reporting"
+	wave2MaxFieldLen             = 1024
+)
+
+var (
+	reQuickAssistRelay  = regexp.MustCompile(`(?i)\b([a-z0-9][a-z0-9.-]*\.(?:communication\.microsoft\.com|relay\.[a-z0-9.-]+|remoteassistance\.[a-z0-9.-]+|quickassist\.[a-z0-9.-]+))\b`)
+	reQuickAssistSender = regexp.MustCompile(`(?i)(?:senderUserId["']?\s*[:=]\s*["']?|)(8:acs:[A-Za-z0-9_:-]+)`)
+	reQuickAssistMode   = regexp.MustCompile(`(?i)(?:setsharingmode|sharingMode)["']?\s*[:=\s]+["']?([A-Za-z0-9_-]+)`)
+	reMsiPathInText     = regexp.MustCompile(`(?i)([A-Za-z]:\\[^\r\n"'<>|]+?\.msi)\b`)
+)
+
+// normalizeWave2ChannelEvent maps additional Windows operational, setup,
+// deduplication, deployment, and Application channel events (Quick Assist,
+// MsiInstaller, Application Error, and Windows Error Reporting).
+func normalizeWave2ChannelEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	if h, m := normalizeSetupServicingEvent(ev, in); h {
+		return h, m
+	}
+	if h, m := normalizeDeduplicationEvent(ev, in); h {
+		return h, m
+	}
+	if h, m := normalizeServerManagerDeployEvent(ev, in); h {
+		return h, m
+	}
+	if h, m := normalizeApplicationChannelEvent(ev, in); h {
+		return h, m
+	}
+	return false, false
+}
+
+// ---------------- Setup (Microsoft-Windows-Servicing) ----------------
+
+func normalizeSetupServicingEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	if !strings.EqualFold(in.Channel, channelSetup) {
+		return false, false
+	}
+	if !strings.EqualFold(in.Provider, providerServicing) {
+		return false, false
+	}
+	var action string
+	switch in.EventID {
+	case 2:
+		action = "servicing_package_installed"
+	case 4:
+		action = "servicing_package_reboot_required"
+	case 7:
+		action = "servicing_package_changing"
+	case 9:
+		action = "servicing_update_state"
+	default:
+		return false, false
+	}
+
+	p := in.Data
+	pkgID := firstNonEmpty(p["PackageIdentifier"], p["PackageName"])
+	updateName := firstNonEmpty(p["UpdateName"], p["FeatureName"])
+	errCode := p["ErrorCode"]
+
+	ev.EventType = model.EventPackageChange
+	ev.Extra["action"] = action
+	ev.Extra["category"] = "windows_servicing"
+	setExtra(ev, "package_identifier", truncateExtra(pkgID, wave2MaxFieldLen))
+	setExtra(ev, "update_name", truncateExtra(updateName, wave2MaxFieldLen))
+	setExtra(ev, "intended_package_state", p["IntendedPackageState"])
+	setExtra(ev, "current_package_state", p["CurrentPackageState"])
+	setExtra(ev, "error_code", errCode)
+	setExtra(ev, "client", truncateExtra(p["Client"], wave2MaxFieldLen))
+	ev.Extra["evidence_meaning"] = "Windows Servicing (Setup log) recorded a package or Windows feature state transition."
+	return true, true
+}
+
+// ---------------- Microsoft-Windows-Deduplication ----------------
+
+func normalizeDeduplicationEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	isOp := strings.EqualFold(in.Channel, channelDedupOperational)
+	isDiag := strings.EqualFold(in.Channel, channelDedupDiagnostic)
+	if !isOp && !isDiag {
+		return false, false
+	}
+
+	var action string
+	switch {
+	case isOp && in.EventID == 6153:
+		action = "dedup_optimization_completed"
+	case isOp && in.EventID == 6157:
+		action = "dedup_garbage_collection_completed"
+	case isOp && in.EventID == 6158:
+		action = "dedup_scrubbing_completed"
+	case isOp && in.EventID == 6170:
+		action = "dedup_job_status"
+	case isDiag && in.EventID == 8243:
+		action = "dedup_diagnostic"
+	default:
+		return false, false
+	}
+
+	p := in.Data
+	ev.EventType = model.EventServiceMessage
+	ev.Extra["category"] = "windows_deduplication"
+	ev.Extra["action"] = action
+	setExtra(ev, "volume_name", firstNonEmpty(p["VolumeName"], p["VolumePath"], p["VolumeGuidPath"], p["Volume"]))
+	setExtra(ev, "job_id", firstNonEmpty(p["JobId"], p["JobID"]))
+	setExtra(ev, "saved_space", p["SavedSpace"])
+	setExtra(ev, "optimized_file_count", p["OptimizedFileCount"])
+	setExtra(ev, "savings_rate", p["SavingsRate"])
+	setExtra(ev, "in_policy_file_count", p["InPolicyFileCount"])
+	setExtra(ev, "total_file_count", firstNonEmpty(p["TotalFiles"], p["TotalFileCount"]))
+	setExtra(ev, "elapsed_time", firstNonEmpty(p["ElapsedTime"], p["Duration"]))
+	setExtra(ev, "error_code", firstNonEmpty(p["ErrorCode"], p["Status"], p["HRESULT"]))
+	setExtra(ev, "message", truncateExtra(firstNonEmpty(p["Message"], p["ErrorMessage"], in.Description), wave2MaxFieldLen))
+	if fp := firstNonEmpty(p["FilePath"], p["FileName"]); fp != "" {
+		ev.FilePath = fp
+	}
+	ev.Extra["evidence_meaning"] = "Windows Data Deduplication recorded an optimization, maintenance, or diagnostic event."
+	return true, true
+}
+
+// ---------------- Microsoft-Windows-ServerManager-DeploymentProvider ----------------
+
+func normalizeServerManagerDeployEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	if !strings.EqualFold(in.Channel, channelServerManagerDeploy) {
+		return false, false
+	}
+	var action string
+	switch in.EventID {
+	case 203:
+		action = "server_feature_install_started"
+	case 204:
+		action = "server_feature_install_completed"
+	default:
+		return false, false
+	}
+
+	p := in.Data
+	ev.EventType = model.EventPackageChange
+	ev.Extra["category"] = "server_manager_deployment"
+	ev.Extra["action"] = action
+	setExtra(ev, "feature_name", truncateExtra(firstNonEmpty(p["FeatureName"], p["ComponentName"], p["Name"], p["DisplayName"], p["param1"]), wave2MaxFieldLen))
+	setExtra(ev, "request_id", firstNonEmpty(p["RequestGuid"], p["RequestId"]))
+	setExtra(ev, "status", firstNonEmpty(p["Status"], p["Result"], p["param2"]))
+	setExtra(ev, "error_code", p["ErrorCode"])
+	setExtra(ev, "target_machine", p["TargetMachine"])
+	setExtra(ev, "message", truncateExtra(firstNonEmpty(p["Message"], in.Description), wave2MaxFieldLen))
+	ev.Extra["evidence_meaning"] = "Windows Server Manager DeploymentProvider recorded a Windows role or feature deployment lifecycle event."
+	return true, true
+}
+
+// ---------------- Application Channel (Quick Assist, MsiInstaller, Crash/WER) ----------------
+
+func normalizeApplicationChannelEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	if !strings.EqualFold(in.Channel, channelApplication) {
+		return false, false
+	}
+	provLow := strings.ToLower(strings.TrimSpace(in.Provider))
+
+	switch {
+	case strings.Contains(provLow, "quickassist") || strings.Contains(provLow, "quick assist") || strings.Contains(provLow, "remotehelp"):
+		return normalizeQuickAssistEvent(ev, in)
+	case strings.EqualFold(in.Provider, providerMsiInstaller):
+		return normalizeMsiInstallerEvent(ev, in)
+	case strings.EqualFold(in.Provider, providerApplicationError) && in.EventID == 1000:
+		return normalizeAppError1000(ev, in)
+	case strings.EqualFold(in.Provider, providerWindowsErrorReport) && in.EventID == 1001:
+		return normalizeWER1001(ev, in)
+	default:
+		return false, false
+	}
+}
+
+func normalizeQuickAssistEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	p := in.Data
+	blob := collectDataBlob(p, in.Description)
+	low := strings.ToLower(blob)
+
+	action := "quick_assist_activity"
+	switch {
+	case strings.Contains(low, "quickassist.exe launched") || strings.Contains(low, "launched"):
+		action = "launched"
+	case strings.Contains(low, "sharingsessionconnected"):
+		action = "sharing_session_connected"
+	case strings.Contains(low, "beginsharing"):
+		action = "begin_sharing"
+	case strings.Contains(low, "setsharingmode"):
+		action = "set_sharing_mode"
+	case strings.Contains(low, "endsharing"):
+		action = "end_sharing"
+	}
+
+	relayHost := firstNonEmpty(p["RelayHost"], p["relayHost"], p["RelayHostname"])
+	if relayHost == "" {
+		if m := reQuickAssistRelay.FindStringSubmatch(blob); m != nil {
+			relayHost = m[1]
+		}
+	}
+	senderID := firstNonEmpty(p["senderUserId"], p["SenderUserId"])
+	if senderID == "" {
+		if m := reQuickAssistSender.FindStringSubmatch(blob); m != nil {
+			senderID = m[1]
+		}
+	}
+	sharingMode := firstNonEmpty(p["SharingMode"], p["sharingMode"])
+	if sharingMode == "" {
+		if m := reQuickAssistMode.FindStringSubmatch(blob); m != nil {
+			sharingMode = m[1]
+		}
+	}
+
+	ev.EventType = model.EventRMMSession
+	ev.ProcessName = "quickassist.exe"
+	if relayHost != "" {
+		ev.NetworkDest = relayHost
+	}
+	ev.Extra["rmm_tool"] = "quick_assist"
+	ev.Extra["rmm_action"] = action
+	ev.Extra["action"] = action
+	setExtra(ev, "relay_host", relayHost)
+	setExtra(ev, "sender_user_id", senderID)
+	setExtra(ev, "sharing_mode", sharingMode)
+	setExtra(ev, "session_id", firstNonEmpty(p["SessionId"], p["sessionId"]))
+	setExtra(ev, "message", truncateExtra(blob, wave2MaxFieldLen))
+	ev.Extra["evidence_meaning"] = "Windows Quick Assist logged remote assistance lifecycle or sharing session telemetry in the Application event log."
+	return true, true
+}
+
+func normalizeMsiInstallerEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	var action string
+	switch in.EventID {
+	case 1033:
+		action = "msi_product_installed"
+	case 1040:
+		action = "msi_transaction_begin"
+	case 1042:
+		action = "msi_transaction_end"
+	case 11707:
+		action = "msi_install_completed"
+	default:
+		return false, false
+	}
+
+	p := in.Data
+	ev.EventType = model.EventPackageChange
+	ev.Extra["installer"] = "MsiInstaller"
+	ev.Extra["action"] = action
+
+	var productName, productVer, manufacturer, msiPath, status string
+	var clientPID int64
+	switch in.EventID {
+	case 1033:
+		productName = firstNonEmpty(p["ProductName"], p["param1"], p["Data1"])
+		productVer = firstNonEmpty(p["ProductVersion"], p["param2"], p["Data2"])
+		manufacturer = firstNonEmpty(p["Manufacturer"], p["param4"], p["Data4"])
+		status = firstNonEmpty(p["Status"], p["param5"], p["Data5"])
+		msiPath = firstNonEmpty(p["MsiPath"], p["PackagePath"], p["param6"])
+	case 1040, 1042:
+		msiPath = firstNonEmpty(p["MsiPath"], p["PackagePath"], p["param1"], p["Data1"])
+		clientPID = normalize.Int64(firstNonEmpty(p["ClientProcessId"], p["param2"], p["Data2"]))
+		productName = p["ProductName"]
+	case 11707:
+		productName = firstNonEmpty(p["ProductName"], p["param1"], p["Data1"])
+		productVer = p["ProductVersion"]
+		msiPath = firstNonEmpty(p["MsiPath"], p["PackagePath"])
+		status = "0"
+	}
+	if msiPath == "" && in.Description != "" {
+		if m := reMsiPathInText.FindStringSubmatch(in.Description); m != nil {
+			msiPath = m[1]
+		}
+	}
+
+	if msiPath != "" {
+		ev.FilePath = msiPath
+	}
+	if clientPID > 0 {
+		ev.PID = clientPID
+	}
+	setExtra(ev, "product_name", truncateExtra(productName, wave2MaxFieldLen))
+	setExtra(ev, "product_version", productVer)
+	setExtra(ev, "manufacturer", truncateExtra(manufacturer, wave2MaxFieldLen))
+	setExtra(ev, "msi_path", truncateExtra(msiPath, wave2MaxFieldLen))
+	setExtra(ev, "install_status", status)
+	setExtra(ev, "message", truncateExtra(in.Description, wave2MaxFieldLen))
+	ev.Extra["evidence_meaning"] = "Windows Installer (MsiInstaller) recorded an MSI package transaction or product installation event."
+	return true, true
+}
+
+func normalizeAppError1000(ev *model.Event, in Input) (handled, mapped bool) {
+	p := in.Data
+	appName := firstNonEmpty(p["AppName"], p["ApplicationName"], p["param1"], p["Data1"])
+	appVer := firstNonEmpty(p["AppVersion"], p["param2"], p["Data2"])
+	modName := firstNonEmpty(p["ModuleName"], p["FaultingModuleName"], p["param4"], p["Data4"])
+	modVer := firstNonEmpty(p["ModuleVersion"], p["param5"], p["Data5"])
+	excCode := firstNonEmpty(p["ExceptionCode"], p["param7"], p["Data7"])
+	offset := firstNonEmpty(p["Offset"], p["param8"], p["Data8"])
+	pidStr := firstNonEmpty(p["ProcessId"], p["param9"], p["Data9"])
+	appPath := firstNonEmpty(p["AppPath"], p["param11"], p["Data11"])
+	modPath := firstNonEmpty(p["ModulePath"], p["param12"], p["Data12"])
+
+	if appName == "" && appPath == "" && modName == "" {
+		return true, false
+	}
+
+	ev.EventType = model.EventApplicationCrash
+	ev.ProcessPath = appPath
+	ev.ProcessName = normalize.ProcessName(firstNonEmpty(appPath, appName))
+	ev.FilePath = firstNonEmpty(appPath, modPath, appName)
+	ev.PID = normalize.Int64(hexOrDec(pidStr))
+	ev.Extra["action"] = "application_error"
+	setExtra(ev, "faulting_application", appName)
+	setExtra(ev, "app_version", appVer)
+	setExtra(ev, "faulting_module", modName)
+	setExtra(ev, "module_version", modVer)
+	setExtra(ev, "exception_code", excCode)
+	setExtra(ev, "fault_offset", offset)
+	setExtra(ev, "faulting_module_path", modPath)
+	ev.Extra["evidence_meaning"] = "Windows Application Error (Event ID 1000) recorded an unhandled application crash with faulting module and exception code."
+	return true, true
+}
+
+func normalizeWER1001(ev *model.Event, in Input) (handled, mapped bool) {
+	p := in.Data
+	bucketID := firstNonEmpty(p["BucketId"], p["param1"], p["Data1"])
+	eventName := firstNonEmpty(p["EventName"], p["param3"], p["Data3"])
+	appName := firstNonEmpty(p["P1"], p["AppName"], p["param6"], p["Data6"])
+	appVer := firstNonEmpty(p["P2"], p["AppVersion"], p["param7"], p["Data7"])
+	modName := firstNonEmpty(p["P4"], p["ModuleName"], p["param9"], p["Data9"])
+	reportID := firstNonEmpty(p["ReportId"], p["param17"], p["Data17"])
+
+	if appName == "" && eventName == "" && bucketID == "" {
+		return true, false
+	}
+
+	ev.EventType = model.EventApplicationCrash
+	if appName != "" {
+		ev.ProcessName = normalize.ProcessName(appName)
+		ev.FilePath = appName
+	}
+	ev.Extra["action"] = "windows_error_reporting"
+	setExtra(ev, "wer_bucket_id", bucketID)
+	setExtra(ev, "wer_event_name", eventName)
+	setExtra(ev, "faulting_application", appName)
+	setExtra(ev, "app_version", appVer)
+	setExtra(ev, "faulting_module", modName)
+	setExtra(ev, "wer_report_id", reportID)
+	ev.Extra["evidence_meaning"] = "Windows Error Reporting (Event ID 1001) recorded a crash or fault telemetry report."
+	return true, true
+}
+
+func collectDataBlob(p map[string]string, desc string) string {
+	var parts []string
+	for _, k := range []string{"Message", "Data", "param1", "Data1", "Value", "Payload", "Details"} {
+		if v := strings.TrimSpace(p[k]); v != "" {
+			parts = append(parts, v)
+		}
+	}
+	if len(parts) == 0 {
+		for _, v := range p {
+			if s := strings.TrimSpace(v); s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	if s := strings.TrimSpace(desc); s != "" {
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, " ")
+}

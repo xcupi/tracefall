@@ -276,6 +276,12 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	eaEv, eaRaw := p.endpointActivityEvents(h, hiveType, host, user)
 	out.Events = append(out.Events, eaEv...)
 	out.Raw = append(out.Raw, eaRaw...)
+
+	// Security configuration artifacts (Windows Firewall rules, RDP-Tcp PortNumber,
+	// Remote Utilities Host XML settings).
+	scEv, scRaw := p.securityConfigEvents(h, hiveType, host)
+	out.Events = append(out.Events, scEv...)
+	out.Raw = append(out.Raw, scRaw...)
 	if hiveType == HiveSystem {
 		cs, reason := selectedControlSet(h)
 		for i := range out.Events {

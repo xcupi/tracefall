@@ -78,8 +78,9 @@ var DefaultLimits = Limits{
 
 // Result summarizes a successful extraction.
 type Result struct {
-	FilesExtracted int   // regular files written (directories not counted)
-	TotalBytes     int64 // total uncompressed bytes written
+	FilesExtracted  int   // regular files written (directories not counted)
+	TotalBytes      int64 // total uncompressed bytes written
+	SkippedSymlinks int   // non-regular entries (symlinks, hardlinks, devices, FIFOs) skipped without writing
 }
 
 // ExtractFile opens zipPath (a file already on local disk -- the zip

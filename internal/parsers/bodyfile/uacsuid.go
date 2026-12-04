@@ -42,7 +42,7 @@ var (
 		"/usr/libexec/",
 	}
 
-	// standardUbuntuSpecialBitBinaries lists stock Ubuntu SUID/SGID helpers.
+	// standardUbuntuSpecialBitBinaries lists stock Ubuntu/Debian SUID/SGID helpers.
 	// Any binary outside this set — or located outside standard system bin/lib
 	// directories — is flagged as a non-standard special-bit binary.
 	standardUbuntuSpecialBitBinaries = map[string]bool{
@@ -51,11 +51,13 @@ var (
 		"passwd":                    true,
 		"mount":                     true,
 		"umount":                    true,
+		"mount.nfs":                 true,
 		"chsh":                      true,
 		"chfn":                      true,
 		"newgrp":                    true,
 		"gpasswd":                   true,
 		"pkexec":                    true,
+		"ksu":                       true,
 		"fusermount":                true,
 		"fusermount3":               true,
 		"dbus-daemon-launch-helper": true,
@@ -71,6 +73,9 @@ var (
 		"pam_extrausers_chkpwd":     true,
 		"snap-confine":              true,
 		"ssh-agent":                 true,
+		"xorg.wrap":                 true,
+		"vmware-user-suid-wrapper":  true,
+		"pppd":                      true,
 	}
 )
 
@@ -90,7 +95,8 @@ func NewUACSpecialBitsParser() *UACSpecialBitsParser { return &UACSpecialBitsPar
 func (*UACSpecialBitsParser) Name() string         { return UACSpecialBitsParserName }
 func (*UACSpecialBitsParser) ArtifactType() string { return model.ArtifactLinuxLiveResponse }
 
-// Detect matches UAC triage paths ending in system/suid.txt or system/sgid.txt.
+// Detect matches UAC triage paths ending in system/suid.txt, system/sgid.txt,
+// or system/getcap.txt.
 func (*UACSpecialBitsParser) Detect(relPath string) bool {
 	return classifySpecialBitsKind(relPath) != ""
 }
@@ -127,6 +133,8 @@ func classifySpecialBitsKind(relPath string) string {
 		return "suid"
 	case strings.HasSuffix(p, "/system/sgid.txt"):
 		return "sgid"
+	case strings.HasSuffix(p, "/system/getcap.txt"):
+		return "getcap"
 	default:
 		return ""
 	}
@@ -150,6 +158,9 @@ func (p *UACSpecialBitsParser) ParseWithContext(absPath string, ctx parsers.Pars
 	}
 	if kind == "" {
 		return parsers.ParseResult{}, fmt.Errorf("uacspecialbits: unrecognized path %q", sourcePath)
+	}
+	if kind == "getcap" {
+		return parseUACGetcapFile(absPath, sourcePath)
 	}
 
 	st, err := os.Stat(absPath)
@@ -320,9 +331,20 @@ func extractSpecialBitPath(line string) (string, bool) {
 func isStandardSpecialBitBinary(binPath string) bool {
 	norm := "/" + strings.TrimLeft(strings.ReplaceAll(binPath, `\`, "/"), "/")
 	lp := strings.ToLower(norm)
+	if strings.HasPrefix(lp, "/snap/core") {
+		return true
+	}
+	if lp == "/usr/libexec/polkit-agent-helper-1" ||
+		strings.HasPrefix(lp, "/usr/lib/policykit-1/") ||
+		strings.HasPrefix(lp, "/usr/lib/polkit-1/") {
+		return true
+	}
 	if !hasAnyPrefix(lp, standardSystemBinPrefixes) {
 		return false
 	}
 	base := strings.ToLower(path.Base(norm))
+	if strings.HasPrefix(base, "camel-lock-helper-") {
+		return true
+	}
 	return standardUbuntuSpecialBitBinaries[base]
 }

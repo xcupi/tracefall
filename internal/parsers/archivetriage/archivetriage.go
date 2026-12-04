@@ -462,18 +462,147 @@ func inspectEntry(format string, ent archiveEntry) inspectedEntry {
 	return ins
 }
 
-// findADSSeparator returns the byte index of ':' after index 1 (ignoring
-// Windows drive prefixes like "C:\..."). Returns -1 if no ADS separator exists.
+// findADSSeparator returns the byte index of a genuine NTFS Alternate Data
+// Stream separator ':' after index 1 (ignoring Windows drive prefixes like
+// "C:\..."). It excludes double-colon C++/HIDL/Java namespace separators
+// (e.g. "lshal-debug/android.hardware.audio@7.0::IDevicesFactory_default.txt")
+// unless explicitly referencing an NTFS stream type (e.g. "::$DATA"), and
+// excludes valid POSIX/ISO-8601 timestamp colons (e.g. "14:30:05", "+00:00").
+// Returns -1 if no NTFS ADS separator exists.
 func findADSSeparator(name string) int {
 	if len(name) < 3 {
 		return -1
 	}
-	start := 2
-	idx := strings.IndexByte(name[start:], ':')
-	if idx < 0 {
-		return -1
+	for i := 2; i < len(name); i++ {
+		if name[i] != ':' {
+			continue
+		}
+		// Must have at least one byte after ':' to name a stream.
+		if i+1 >= len(name) {
+			continue
+		}
+
+		// Handle consecutive colons ("::" as in C++/HIDL/Android lshal-debug paths).
+		if name[i+1] == ':' || name[i-1] == ':' {
+			// Only an explicit NTFS default-stream specifier like "::$DATA"
+			// (or "::$INDEX_ALLOCATION", "::$BITMAP") is a genuine ADS when "::" appears.
+			if name[i+1] == ':' && isNTFSStreamTypePrefix(name[i+2:]) {
+				return i
+			}
+			// Skip the entire run of consecutive colons.
+			for i+1 < len(name) && name[i+1] == ':' {
+				i++
+			}
+			continue
+		}
+
+		// Exclude valid POSIX / ISO-8601 timestamp colons (HH:MM:SS, YYYY-MM-DDTHH:MM, [+-]HH:MM).
+		if isTimestampColon(name, i) {
+			continue
+		}
+
+		return i
 	}
-	return start + idx
+	return -1
+}
+
+// isNTFSStreamTypePrefix reports whether s begins with an explicit NTFS
+// attribute type name (e.g. "$DATA", "$INDEX_ALLOCATION", "$BITMAP").
+func isNTFSStreamTypePrefix(s string) bool {
+	lower := strings.ToLower(s)
+	for _, prefix := range []string{"$data", "$index_allocation", "$bitmap", "$attribute_list"} {
+		if strings.HasPrefix(lower, prefix) {
+			if len(lower) == len(prefix) || !isASCIIAlnum(lower[len(prefix)]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isTimestampColon reports whether the ':' at name[i] is part of a valid
+// POSIX or ISO-8601 time/timezone component (HH:MM:SS, YYYY-MM-DD[T_- ]HH:MM,
+// or [+-]HH:MM) rather than an NTFS ADS separator.
+func isTimestampColon(name string, i int) bool {
+	// Need two digits immediately before and two digits immediately after ':'.
+	if i < 2 || i+2 >= len(name) {
+		return false
+	}
+	if !isASCIIDigit(name[i-2]) || !isASCIIDigit(name[i-1]) ||
+		!isASCIIDigit(name[i+1]) || !isASCIIDigit(name[i+2]) {
+		return false
+	}
+	lhs := int(name[i-2]-'0')*10 + int(name[i-1]-'0')
+	rhs := int(name[i+1]-'0')*10 + int(name[i+2]-'0')
+
+	// Case 1: first colon of HH:MM:SS (e.g. 14:30:05).
+	if lhs <= 23 && rhs <= 59 && i+5 < len(name) &&
+		name[i+3] == ':' && isASCIIDigit(name[i+4]) && isASCIIDigit(name[i+5]) {
+		sec := int(name[i+4]-'0')*10 + int(name[i+5]-'0')
+		if sec <= 60 && isTimeBoundaryBefore(name, i-2) && isTimeBoundaryAfter(name, i+6) {
+			return true
+		}
+	}
+
+	// Case 2: second colon of HH:MM:SS (e.g. 14:30:05).
+	if lhs <= 59 && rhs <= 60 && i >= 5 &&
+		name[i-3] == ':' && isASCIIDigit(name[i-5]) && isASCIIDigit(name[i-4]) {
+		hr := int(name[i-5]-'0')*10 + int(name[i-4]-'0')
+		if hr <= 23 && isTimeBoundaryBefore(name, i-5) && isTimeBoundaryAfter(name, i+3) {
+			return true
+		}
+	}
+
+	// Case 3: timezone offset [+-]HH:MM (e.g. +00:00, -07:00).
+	if lhs <= 23 && rhs <= 59 && i >= 3 && (name[i-3] == '+' || name[i-3] == '-') &&
+		isTimeBoundaryAfter(name, i+3) {
+		return true
+	}
+
+	// Case 4: date-anchored HH:MM without seconds (e.g. 2026-03-01T14:30.log or 2026-03-01_14:30.txt).
+	if lhs <= 23 && rhs <= 59 && i >= 13 && isTimeBoundaryAfter(name, i+3) {
+		sep := name[i-3]
+		if sep == 'T' || sep == 't' || sep == '_' || sep == '-' || sep == ' ' {
+			if looksLikeISODate(name[i-13 : i-3]) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func looksLikeISODate(s string) bool {
+	if len(s) != 10 {
+		return false
+	}
+	return isASCIIDigit(s[0]) && isASCIIDigit(s[1]) && isASCIIDigit(s[2]) && isASCIIDigit(s[3]) &&
+		s[4] == '-' && isASCIIDigit(s[5]) && isASCIIDigit(s[6]) &&
+		s[7] == '-' && isASCIIDigit(s[8]) && isASCIIDigit(s[9])
+}
+
+func isTimeBoundaryBefore(s string, idx int) bool {
+	if idx <= 0 {
+		return true
+	}
+	b := s[idx-1]
+	return b == 'T' || b == 't' || b == '_' || b == '-' || b == '.' || b == ' ' || b == '/' || b == '\\'
+}
+
+func isTimeBoundaryAfter(s string, idx int) bool {
+	if idx >= len(s) {
+		return true
+	}
+	b := s[idx]
+	return b == '.' || b == '_' || b == '-' || b == '+' || b == 'Z' || b == 'z' || b == ' ' || b == '/' || b == '\\'
+}
+
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func isASCIIAlnum(b byte) bool {
+	return isASCIILetter(b) || isASCIIDigit(b)
 }
 
 func detectPathTraversal(raw string) (bool, string) {

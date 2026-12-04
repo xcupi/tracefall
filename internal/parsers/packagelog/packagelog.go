@@ -55,10 +55,13 @@ func New() *Parser { return &Parser{} }
 func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactPackageLog }
 
-// Detect matches dpkg.log and its numbered plain rotations.
+// Detect matches dpkg.log, /var/log/apt/history.log, and their numbered plain rotations.
 func (Parser) Detect(relPath string) bool {
 	base := filepath.Base(strings.ReplaceAll(relPath, `\`, "/"))
-	return strings.EqualFold(base, "dpkg.log") || rotationRe.MatchString(base)
+	if strings.EqualFold(base, "dpkg.log") || rotationRe.MatchString(base) {
+		return true
+	}
+	return isAPTHistoryPath(relPath)
 }
 
 // DetectContent returns false: the format has no signature to sniff.
@@ -85,6 +88,9 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	text := strings.ToValidUTF8(string(raw), "\uFFFD")
 
 	sourceName := filepath.Base(absPath)
+	if isAPTHistoryPath(ctx.EvidencePath) || isAPTHistoryPath(absPath) || looksLikeAPTHistoryContent(text) {
+		return parseAPTHistory(text, sourceName), nil
+	}
 	var out parsers.ParseResult
 	for i, l := range strings.Split(text, "\n") {
 		l = strings.TrimRight(l, "\r")

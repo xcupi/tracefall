@@ -66,6 +66,9 @@ type File struct {
 	// OmitStandardInformation builds a record with no $SI attribute.
 	OmitStandardInformation bool
 	SI                      Times
+	// FileAttributes sets the $STANDARD_INFORMATION FILE_ATTRIBUTE_* bitmask.
+	// Zero defaults to 0x20 (FILE_ATTRIBUTE_ARCHIVE) to preserve legacy fixtures.
+	FileAttributes uint32
 
 	Names []Name
 
@@ -75,6 +78,10 @@ type File struct {
 	//   NonResidentData      -> sizes only, as a real large file
 	ResidentData    []byte
 	NonResidentData *NonResident
+
+	// ReparsePointData, when non-empty, writes a resident $REPARSE_POINT (0xC0)
+	// attribute containing these raw content bytes (Tag + DataLength + Reserved + Data).
+	ReparsePointData []byte
 
 	// WithAttributeList adds an (empty) $ATTRIBUTE_LIST, marking the
 	// record as one whose attributes overflow elsewhere.
@@ -150,7 +157,11 @@ func BuildRecord(f File) []byte {
 		binary.LittleEndian.PutUint64(content[0x08:], toFileTime(f.SI.Modified))
 		binary.LittleEndian.PutUint64(content[0x10:], toFileTime(f.SI.Changed))
 		binary.LittleEndian.PutUint64(content[0x18:], toFileTime(f.SI.Accessed))
-		binary.LittleEndian.PutUint32(content[0x20:], 0x20) // FILE_ATTRIBUTE_ARCHIVE
+		fileAttrs := f.FileAttributes
+		if fileAttrs == 0 {
+			fileAttrs = 0x20 // FILE_ATTRIBUTE_ARCHIVE
+		}
+		binary.LittleEndian.PutUint32(content[0x20:], fileAttrs)
 		off = putResident(rec, off, 0x10, nextID(), content)
 	}
 
@@ -187,6 +198,10 @@ func BuildRecord(f File) []byte {
 		off = putNonResidentData(rec, off, nextID(), *f.NonResidentData)
 	case f.ResidentData != nil:
 		off = putResident(rec, off, 0x80, nextID(), f.ResidentData)
+	}
+
+	if len(f.ReparsePointData) > 0 {
+		off = putResident(rec, off, 0xC0, nextID(), f.ReparsePointData)
 	}
 
 	// End-of-attributes marker.

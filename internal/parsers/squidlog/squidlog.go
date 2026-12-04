@@ -52,7 +52,9 @@ func New() *Parser { return &Parser{} }
 func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactSquidLog }
 
-// Detect matches Squid proxy access logs without colliding with generic Apache/Nginx access.log.
+// Detect matches Squid and generic proxy access logs without colliding with
+// generic Apache/Nginx access.log. Every match is strictly verified by
+// ConfirmContent against Squid native log syntax.
 func (Parser) Detect(relPath string) bool {
 	norm := strings.ToLower(strings.ReplaceAll(relPath, `\`, "/"))
 	base := filepath.Base(norm)
@@ -62,7 +64,10 @@ func (Parser) Detect(relPath string) bool {
 	if strings.Contains(base, "squid") {
 		return true
 	}
-	return strings.Contains(norm, "/squid/") && strings.Contains(base, "access")
+	if strings.Contains(base, "proxy") && strings.Contains(base, "access") {
+		return true
+	}
+	return (strings.Contains(norm, "/squid/") || strings.Contains(norm, "/proxy/")) && strings.Contains(base, "access")
 }
 
 // DetectContent recognizes Squid native access.log lines regardless of filename
@@ -82,7 +87,7 @@ func looksLikeSquidNative(header []byte) bool {
 	}
 	for _, raw := range strings.Split(string(header), "\n") {
 		line := strings.TrimSpace(strings.TrimRight(raw, "\r"))
-		if line == "" {
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		_, ok := parseSquidLine(line)

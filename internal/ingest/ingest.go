@@ -31,6 +31,7 @@ import (
 	"tracefall/internal/model"
 	"tracefall/internal/parsers"
 	"tracefall/internal/parsers/activitiescache"
+	"tracefall/internal/parsers/androidapk"
 	"tracefall/internal/parsers/androidbackup"
 	"tracefall/internal/parsers/androiddb"
 	"tracefall/internal/parsers/appcompatsdb"
@@ -49,9 +50,13 @@ import (
 	browsercacheparser "tracefall/internal/parsers/browsercache"
 	browsercacheindexparser "tracefall/internal/parsers/browsercacheindex"
 	"tracefall/internal/parsers/browserhistory"
+	"tracefall/internal/parsers/cloudjson"
+	"tracefall/internal/parsers/criu"
 	"tracefall/internal/parsers/cryptneturl"
+	"tracefall/internal/parsers/dedup"
 	"tracefall/internal/parsers/defendercmd"
 	"tracefall/internal/parsers/defenderhistory"
+	"tracefall/internal/parsers/defenderlog"
 	"tracefall/internal/parsers/defendermplog"
 	"tracefall/internal/parsers/dockercontainer"
 	"tracefall/internal/parsers/elftriage"
@@ -227,10 +232,11 @@ func Registry() []parsers.ArtifactParser {
 		// Explicit XE/Audit exports and optional fail-closed offline binary reader.
 		mssqlxe.New(), mssqlxe.NewAudit(),
 		packagelog.New(),
-		// Container engine files and Grafana. All are claimed by name (the
-		// Grafana log also by its first line); grafana.db is named, so it is
-		// ordered before the content-driven SQLite parsers.
+		// Container engine files, CRIU checkpoints, and Grafana. All are claimed by
+		// name (the Grafana log also by its first line); grafana.db is named, so it
+		// is ordered before the content-driven SQLite parsers.
 		dockercontainer.New(),
+		criu.New(),
 		grafanalogfile.New(),
 		grafanadb.New(),
 		webaccess.New(),
@@ -242,8 +248,13 @@ func Registry() []parsers.ArtifactParser {
 		webcache.New(),
 		defendercmd.New(),
 		// Name-claimed (MPLog-*.log, MPDetection-*.log) and confirmed by the
-		// engine's timestamp prefix; reads only detection and blocked-process lines.
+		// engine's timestamp prefix; reads detection, blocked-process, SDN query,
+		// and sideload lines. defenderlog.New() acts as fallback for renamed or
+		// alternate-format Defender support logs.
 		defendermplog.New(),
+		defenderlog.New(),
+		// Windows Server Data Deduplication settings, statistics, and ChunkStore containers.
+		dedup.New(),
 		// Evidence-relative DetectionHistory hint plus checked LTV header.
 		defenderhistory.New(),
 		// CrowdStrike Falcon Complete / Falcon Nest quarantine archives & manifests.
@@ -299,6 +310,7 @@ func Registry() []parsers.ArtifactParser {
 		// (WhatsApp/Telegram/Signal). Registered before generic SQLite sniffers.
 		androidbackup.New(),
 		androiddb.New(),
+		androidapk.New(),
 		ioscore.New(),
 		mobilechat.New(),
 		applesysdiagnose.New(),
@@ -320,6 +332,12 @@ func Registry() []parsers.ArtifactParser {
 		// Velociraptor NDJSON collection exports (strictly confirmed on
 		// Velociraptor identity + artifact schema keys).
 		velociraptor.New(),
+		// Enterprise/Cloud JSON-array and NDJSON telemetry exports (Okta System
+		// Log, JSON Windows Security/Sysmon, Defender Alerts, SharePoint Audit,
+		// DNS Resolver JSON, NetFlow JSON). Registered after dedicated JSON
+		// parsers (Suricata, AWS, Azure, M365, Velociraptor) so specialized
+		// schemas are never pre-empted.
+		cloudjson.New(),
 		// Modern Windows Collaboration & Cloud-Sync Forensics (FOR500) +
 		// SQLite WAL historical/deleted-frame carver. Placed before generic
 		// SQLite content-sniffers so SyncEngineDatabase.db and *-wal files

@@ -116,20 +116,37 @@ func (s *Service) checkServerPath(path string) (string, error) {
 	return "", fmt.Errorf("%w: %s is outside the configured evidence roots", ErrServerPathRefused, path)
 }
 
-// checkEvidenceTree refuses a folder that holds a symbolic link pointing
-// outside it. Links that stay inside the folder, dangling relative links whose
-// lexical target stays inside the folder, and standard Linux OS triage symlinks
-// (such as /etc systemd unit links into /lib/systemd/system, /dev/null masks,
-// or /usr/share links captured by CatScale/UAC/CyLR) are admitted safely
-// without ever following or reading their targets: Tracefall never opens
-// symlinks during hashing, discovery, or import. The check runs before hashing
-// or cataloguing, so a refused folder leaves nothing behind.
-func checkEvidenceTree(root string) error {
+// treeSymlinkReport summarizes benign out-of-tree or broken symlinks skipped
+// safely during evidence tree admission without ever following or reading them.
+type treeSymlinkReport struct {
+	SkippedCount int
+	Samples      []string
+}
+
+// checkEvidenceTree validates symbolic links inside an evidence directory
+// before hashing or cataloging.
+//
+// Security & resilience contract:
+//   - Tracefall NEVER follows or opens symbolic links during hashing,
+//     discovery, or import (evidencepath.Open uses O_NOFOLLOW; ingest.Discover
+//     catalogs non-regular entries as unsupported without reading them).
+//   - Symlinks pointing to sensitive host locations (/etc/shadow, /etc/passwd,
+//     /etc/sudoers, /etc/ssh/*, /root/*, /proc/*/environ) or resolving to an
+//     existing non-OS host file outside resolvedRoot are refused with
+//     ErrEvidenceTreeEscapes.
+//   - Symlinks staying within resolvedRoot, broken/dangling symlinks whose
+//     target does not exist on the host (and is not sensitive), and standard
+//     Linux/Android/macOS OS triage symlinks (e.g. /etc/alternatives/*,
+//     /lib/systemd/system/*, /system/framework/*, /data/*, /vendor/*) are
+//     admitted safely and counted in treeSymlinkReport so discovery records a
+//     warning/counter instead of aborting the pipeline.
+func checkEvidenceTree(root string) (treeSymlinkReport, error) {
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		return err
+		return treeSymlinkReport{}, err
 	}
 	var escapes []string
+	var report treeSymlinkReport
 	walkErr := filepath.WalkDir(resolvedRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -149,30 +166,36 @@ func checkEvidenceTree(root string) error {
 		}
 		rawTarget, readErr := os.Readlink(path)
 		if readErr == nil && isSafeTriageSymlink(resolvedRoot, path, relSlash, rawTarget, target, evalErr) {
+			report.SkippedCount++
+			if len(report.Samples) < 5 {
+				report.Samples = append(report.Samples, relSlash)
+			}
 			return nil
 		}
 		escapes = append(escapes, relSlash)
 		return nil
 	})
 	if walkErr != nil {
-		return walkErr
+		return treeSymlinkReport{}, walkErr
 	}
 	if len(escapes) == 0 {
-		return nil
+		return report, nil
 	}
 	shown := escapes
 	if len(shown) > 5 {
 		shown = shown[:5]
 	}
-	return fmt.Errorf("%w: %d link(s), for example %s", ErrEvidenceTreeEscapes, len(escapes), strings.Join(shown, ", "))
+	return report, fmt.Errorf("%w: %d link(s), for example %s", ErrEvidenceTreeEscapes, len(escapes), strings.Join(shown, ", "))
 }
 
-// linuxOSSystemPrefixes are non-sensitive Linux OS runtime, package, and
-// service-configuration paths routinely targeted by symlinks inside captured
-// /etc and /var triage trees (CatScale, UAC, CyLR, tar). Sensitive host
-// locations (/home, /root, /tmp, /etc/shadow, /etc/passwd, /etc/sudoers,
-// /etc/ssh) are intentionally excluded.
-var linuxOSSystemPrefixes = []string{
+// osTriageSystemPrefixes are non-sensitive Linux, Android, and macOS OS
+// runtime, package, framework, and configuration paths routinely targeted by
+// symlinks inside captured forensic triage trees (UAC, CatScale, CyLR,
+// Android /data acquisitions, tar). Sensitive host locations (/home, /root,
+// /tmp, /etc/shadow, /etc/passwd, /etc/sudoers, /etc/ssh) are intentionally
+// excluded.
+var osTriageSystemPrefixes = []string{
+	// Linux OS / runtime / package / service paths
 	"/lib/",
 	"/lib32/",
 	"/lib64/",
@@ -187,11 +210,20 @@ var linuxOSSystemPrefixes = []string{
 	"/usr/local/",
 	"/bin/",
 	"/sbin/",
+	"/boot/",
+	"/srv/",
+	"/media/",
+	"/mnt/",
 	"/run/",
 	"/var/run/",
 	"/var/lock/",
 	"/var/lib/",
 	"/var/cache/",
+	"/var/log/",
+	"/var/spool/",
+	"/var/mail/",
+	"/var/www/",
+	"/var/opt/",
 	"/sys/",
 	"/opt/",
 	"/snap/",
@@ -221,62 +253,195 @@ var linuxOSSystemPrefixes = []string{
 	"/etc/default/",
 	"/etc/X11/",
 	"/etc/xdg/",
+	"/etc/apt/",
+	"/etc/dpkg/",
+	"/etc/yum",
+	"/etc/dnf/",
+	"/etc/php/",
+	"/etc/mysql/",
+	"/etc/postgresql/",
+	"/etc/docker/",
+	"/etc/kubernetes/",
+	"/etc/rsyslog",
+	"/etc/audit/",
+	"/etc/selinux/",
+	"/etc/sysconfig/",
+	"/etc/netplan/",
+	"/etc/security/",
+	"/etc/ufw/",
+	"/etc/iptables/",
+	"/etc/firewalld/",
+	"/etc/postfix/",
+	"/etc/exim",
+	"/etc/samba/",
+	"/etc/kernel/",
+	"/etc/grub",
+	"/etc/ld.so",
+	"/dev/fd/",
+	"/proc/self/fd/",
+	// Android filesystem & triage paths
+	"/system/",
+	"/system_ext/",
+	"/vendor/",
+	"/product/",
+	"/apex/",
+	"/odm/",
+	"/oem/",
+	"/data/",
+	"/storage/",
+	"/sdcard/",
+	"/metadata/",
+	"/cache/",
+	"/efs/",
+	"/firmware/",
+	"/persist/",
+	"/acct/",
+	"/linkerconfig/",
+	"/config/",
+	// macOS OS triage paths
+	"/System/",
+	"/Library/",
+	"/Applications/",
+	"/private/var/",
+	"/Volumes/",
 }
 
-// isSafeTriageSymlink reports whether a symlink outside resolvedRoot is a
-// benign captured OS triage link (never followed or read by Tracefall) rather
-// than an arbitrary escaping link into host files.
-func isSafeTriageSymlink(resolvedRoot, absPath, relSlash, rawTarget, resolvedTarget string, evalErr error) bool {
-	if rawTarget == "" {
+// isSensitiveHostTarget reports whether clean (a normalized POSIX path) names
+// a sensitive host credential, key, or process-memory path that must always be
+// refused even if the link is dangling on the analyst host.
+func isSensitiveHostTarget(clean string) bool {
+	if !strings.HasPrefix(clean, "/") {
 		return false
 	}
-	if strings.HasPrefix(rawTarget, "/") {
-		cleanRaw := posixpath.Clean(rawTarget)
-		if !isLinuxOSSystemTarget(cleanRaw) {
-			return false
-		}
-		if evalErr == nil {
-			return isLinuxOSSystemTarget(posixpath.Clean(filepath.ToSlash(resolvedTarget)))
-		}
+	switch clean {
+	case "/etc/shadow", "/etc/gshadow", "/etc/passwd", "/etc/master.passwd",
+		"/etc/sudoers", "/root", "/proc/self/environ", "/proc/self/mem", "/proc/kcore":
 		return true
 	}
-	if evalErr != nil {
-		lexical := filepath.Clean(filepath.Join(filepath.Dir(absPath), rawTarget))
-		if pathWithin(lexical, resolvedRoot) {
-			return true
+	if strings.HasPrefix(clean, "/etc/sudoers.d/") ||
+		strings.HasPrefix(clean, "/etc/ssh/") ||
+		strings.HasPrefix(clean, "/root/") {
+		return true
+	}
+	if strings.HasPrefix(clean, "/proc/") {
+		rest := strings.TrimPrefix(clean, "/proc/")
+		if slash := strings.IndexByte(rest, '/'); slash > 0 {
+			pid := rest[:slash]
+			tail := rest[slash+1:]
+			if (pid == "self" || pid == "thread-self" || isAllDigits(pid)) &&
+				(tail == "environ" || tail == "mem" || tail == "maps" || tail == "cmdline") {
+				return true
+			}
 		}
-		if vTarget, ok := virtualLinuxEtcTarget(resolvedRoot, relSlash, rawTarget); ok && isLinuxOSSystemTarget(vTarget) {
+	}
+	return false
+}
+
+// isSensitiveRawTarget checks whether a raw symlink target (absolute or
+// relative) points at a sensitive host location.
+func isSensitiveRawTarget(rawTarget string) bool {
+	if strings.HasPrefix(rawTarget, "/") {
+		return isSensitiveHostTarget(posixpath.Clean(rawTarget))
+	}
+	// Strip leading "../" hops from relative escapes like "../../../../etc/shadow"
+	// so sensitive host targets cannot evade detection via relative traversal.
+	trimmed := rawTarget
+	for strings.HasPrefix(trimmed, "../") {
+		trimmed = strings.TrimPrefix(trimmed, "../")
+	}
+	if trimmed != rawTarget {
+		if isSensitiveHostTarget(posixpath.Clean("/" + trimmed)) {
 			return true
 		}
 	}
 	return false
 }
 
-// virtualLinuxEtcTarget resolves a relative symlink located under an extracted
-// Linux etc directory (e.g. etc/localtime -> ../usr/share/zoneinfo/UTC) against
-// a virtual Linux root "/etc/...".
-func virtualLinuxEtcTarget(resolvedRoot, relSlash, rawTarget string) (string, bool) {
+// isSafeTriageSymlink reports whether a symlink outside resolvedRoot is a
+// benign captured OS/mobile triage link or a non-sensitive broken/dangling
+// link (never followed or read by Tracefall) rather than an escaping link into
+// sensitive or live host files.
+func isSafeTriageSymlink(resolvedRoot, absPath, relSlash, rawTarget, resolvedTarget string, evalErr error) bool {
+	if rawTarget == "" {
+		return false
+	}
+	if isSensitiveRawTarget(rawTarget) {
+		return false
+	}
+	if evalErr == nil && isSensitiveHostTarget(posixpath.Clean(filepath.ToSlash(resolvedTarget))) {
+		return false
+	}
+	if strings.HasPrefix(rawTarget, "/") {
+		cleanRaw := posixpath.Clean(rawTarget)
+		if isOSTriageSystemTarget(cleanRaw) {
+			if evalErr == nil {
+				return isOSTriageSystemTarget(posixpath.Clean(filepath.ToSlash(resolvedTarget)))
+			}
+			return true
+		}
+		// A broken/dangling absolute symlink whose target does not exist on the
+		// host (and is not a sensitive host path) cannot read any host file and
+		// is safely skipped without aborting discovery.
+		if evalErr != nil && errors.Is(evalErr, os.ErrNotExist) {
+			return true
+		}
+		return false
+	}
+	if evalErr != nil {
+		lexical := filepath.Clean(filepath.Join(filepath.Dir(absPath), rawTarget))
+		if pathWithin(lexical, resolvedRoot) {
+			return true
+		}
+		if vTarget, ok := virtualOSRootTarget(resolvedRoot, relSlash, rawTarget); ok && isOSTriageSystemTarget(vTarget) {
+			return true
+		}
+		// Any other broken/dangling relative symlink whose target does not exist
+		// (and is not a sensitive host path) is safely skipped without following.
+		if errors.Is(evalErr, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+// virtualOSRootTarget resolves a relative symlink located under an extracted
+// Linux/Android OS directory (e.g. etc/localtime -> ../usr/share/zoneinfo/UTC
+// or system/bin/sh -> ../framework/...) against a virtual OS root "/<dir>/...".
+func virtualOSRootTarget(resolvedRoot, relSlash, rawTarget string) (string, bool) {
 	parts := strings.Split(relSlash, "/")
 	for i, part := range parts {
-		if part == "etc" && i+1 < len(parts) {
+		if isVirtualOSRootSegment(part) && i+1 < len(parts) {
 			virtualDir := posixpath.Dir("/" + strings.Join(parts[i:], "/"))
 			return posixpath.Clean(posixpath.Join(virtualDir, rawTarget)), true
 		}
 	}
-	if filepath.Base(resolvedRoot) == "etc" {
-		virtualDir := posixpath.Dir("/etc/" + relSlash)
+	if base := filepath.Base(resolvedRoot); isVirtualOSRootSegment(base) {
+		virtualDir := posixpath.Dir("/" + base + "/" + relSlash)
 		return posixpath.Clean(posixpath.Join(virtualDir, rawTarget)), true
 	}
 	return "", false
 }
 
-func isLinuxOSSystemTarget(clean string) bool {
+func isVirtualOSRootSegment(seg string) bool {
+	switch seg {
+	case "etc", "var", "usr", "lib", "lib64", "bin", "sbin", "system", "vendor", "product", "data":
+		return true
+	}
+	return false
+}
+
+func isOSTriageSystemTarget(clean string) bool {
 	if !strings.HasPrefix(clean, "/") {
 		return false
 	}
+	if isSensitiveHostTarget(clean) {
+		return false
+	}
 	switch clean {
-	case "/dev/null", "/proc/mounts", "/proc/self/mounts",
-		"/etc/os-release", "/etc/lsb-release":
+	case "/dev/null", "/dev/zero", "/proc/mounts", "/proc/self/mounts",
+		"/etc/os-release", "/etc/lsb-release", "/etc/redhat-release", "/etc/debian_version",
+		"/etc/hosts", "/etc/hostname", "/etc/resolv.conf", "/etc/timezone", "/etc/localtime",
+		"/etc/mtab", "/etc/fstab", "/etc/machine-id":
 		return true
 	}
 	if strings.HasPrefix(clean, "/proc/") && strings.HasSuffix(clean, "/mounts") {
@@ -285,7 +450,7 @@ func isLinuxOSSystemTarget(clean string) bool {
 			return true
 		}
 	}
-	for _, prefix := range linuxOSSystemPrefixes {
+	for _, prefix := range osTriageSystemPrefixes {
 		if strings.HasPrefix(clean, prefix) {
 			return true
 		}

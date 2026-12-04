@@ -1015,6 +1015,11 @@ const ARTIFACT_TYPE_LABELS = {
   gnome_tracker: "GNOME Tracker3 File Indexer DB / WAL",
   archive_triage: "Archive Threat Triage (RAR5/RAR4/ZIP ADS & Traversal)",
   disk_image_triage: "Disk Image Container Triage (VHDX/VHD/VMDK/E01)",
+  windows_dedup: "Windows Server Data Deduplication (Config, State & ChunkStore)",
+  criu_checkpoint: "CRIU Container Checkpoint (Files, Ghost Binaries, TCP & Memory)",
+  cloud_json_telemetry: "Enterprise & Cloud JSON Telemetry (Okta, WinSec/Sysmon, Defender, SharePoint, DNS, NetFlow)",
+  windows_defender_mplog: "Windows Defender Support Log Triage (SDN Hashes & Sideloading)",
+  android_apk: "Android APK Static Triage (Manifest AXML & DEX URL/C2 Scan)",
 };
 
 // artifactLabel names an artifact type for display.

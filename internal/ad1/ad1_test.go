@@ -672,6 +672,176 @@ func TestWalk_CustomContentVolumeRejectsTraversalAndNonVolumeNames(t *testing.T)
 	}
 }
 
+func TestWalk_CustomContentPhysicalDrivePartitionRootsAreNormalized(t *testing.T) {
+	cases := []struct {
+		name     string
+		rawRoot  string
+		wantRoot string
+	}{
+		{
+			name:     "partition2_noname_ntfs",
+			rawRoot:  `\\.\PHYSICALDRIVE0:Partition 2 [40095MB]:NONAME [NTFS]`,
+			wantRoot: "PHYSICALDRIVE0_Partition_2_NONAME",
+		},
+		{
+			name:     "partition3_data_ntfs",
+			rawRoot:  `\\.\PHYSICALDRIVE0:Partition 3 [512MB]:Data [NTFS]`,
+			wantRoot: "PHYSICALDRIVE0_Partition_3_Data",
+		},
+		{
+			name:     "partition1_spaced_label_fat32",
+			rawRoot:  `\\.\PhysicalDrive1:Partition 1 [100MB]:System Reserved [FAT32]`,
+			wantRoot: "PHYSICALDRIVE1_Partition_1_System_Reserved",
+		},
+		{
+			name:     "partition_only_no_label",
+			rawRoot:  `\\.\PHYSICALDRIVE2:Partition 4 [2048MB]`,
+			wantRoot: "PHYSICALDRIVE2_Partition_4",
+		},
+		{
+			name:     "partition_empty_label_with_fs",
+			rawRoot:  `\\.\PHYSICALDRIVE0:Partition 2 [40095MB]:[NTFS]`,
+			wantRoot: "PHYSICALDRIVE0_Partition_2",
+		},
+		{
+			name:     "drive_only",
+			rawRoot:  `\\.\PHYSICALDRIVE0`,
+			wantRoot: "PHYSICALDRIVE0",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			placeholder := strings.Repeat("P", len(tc.rawRoot))
+			const payload = "synthetic-evidence-bytes"
+			img, err := ad1gen.BuildVersion(3, "Custom Content Image([Multi])", []ad1gen.File{
+				{Path: placeholder + "/Windows/System32/Tasks/UpdateTask", Data: []byte(payload)},
+			}, 0)
+			if err != nil {
+				t.Fatalf("ad1gen.BuildVersion: %v", err)
+			}
+			patched := append([]byte(nil), img...)
+			idx := bytes.Index(patched, []byte(placeholder))
+			if idx < 0 {
+				t.Fatalf("placeholder not found")
+			}
+			copy(patched[idx:idx+len(placeholder)], tc.rawRoot)
+			p := writeTemp(t, dir, tc.name+".ad1", patched)
+
+			c, err := ad1.Open([]string{p}, ad1.DefaultLimits)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer c.Close()
+
+			wantPath := tc.wantRoot + "/Windows/System32/Tasks/UpdateTask"
+			var matched ad1.Entry
+			var gotPaths []string
+			found := false
+			if err := c.Walk(func(e ad1.Entry) error {
+				gotPaths = append(gotPaths, e.Path)
+				if e.Path == wantPath {
+					matched = e
+					found = true
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("Walk(%q): %v", tc.rawRoot, err)
+			}
+			if !found {
+				t.Fatalf("expected normalized path %q, got %v", wantPath, gotPaths)
+			}
+			var buf bytes.Buffer
+			if _, err := c.Extract(matched, &buf); err != nil {
+				t.Fatalf("Extract: %v", err)
+			}
+			if buf.String() != payload {
+				t.Errorf("extracted payload = %q, want %q", buf.String(), payload)
+			}
+		})
+	}
+}
+
+func TestWalk_CustomContentPhysicalDriveRejectsUnsafeNames(t *testing.T) {
+	for _, bad := range []struct {
+		name      string
+		rawDir    string
+		childFile string
+	}{
+		{"traversal_in_label", `\\.\PHYSICALDRIVE0:Partition 2 [40095MB]:.. [NTFS]`, "ok.txt"},
+		{"slash_in_label", `\\.\PHYSICALDRIVE0:Partition 2 [40095MB]:a/b [NTFS]`, "ok.txt"},
+		{"backslash_in_label", `\\.\PHYSICALDRIVE0:Partition 2 [40095MB]:a\b [NTFS]`, "ok.txt"},
+		{"nul_in_label", "\\\\.\\PHYSICALDRIVE0:Partition 2 [40095MB]:a\x00 [NTFS]", "ok.txt"},
+		{"unknown_fs_tag", `\\.\PHYSICALDRIVE0:Partition 2 [40095MB]:Data [EVIL]`, "ok.txt"},
+		{"non_physicaldrive_device", `\\.\COM1:Partition 1 [10MB]:Data [NTFS]`, "ok.txt"},
+		{"missing_drive_number", `\\.\PHYSICALDRIVE:Partition 1 [10MB]:Data [NTFS]`, "ok.txt"},
+		{"extra_colon_segment", `\\.\PHYSICALDRIVE0:Partition 1 [10MB]:Data [NTFS]:extra`, "ok.txt"},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			dir := t.TempDir()
+			placeholder := strings.Repeat("Q", len(bad.rawDir))
+			img, err := ad1gen.BuildVersion(3, "Custom Content Image([Multi])", []ad1gen.File{
+				{Path: placeholder + "/" + bad.childFile, Data: []byte("x")},
+			}, 0)
+			if err != nil {
+				t.Fatalf("ad1gen.BuildVersion: %v", err)
+			}
+			patched := append([]byte(nil), img...)
+			idx := bytes.Index(patched, []byte(placeholder))
+			if idx < 0 {
+				t.Fatalf("placeholder not found")
+			}
+			copy(patched[idx:idx+len(placeholder)], bad.rawDir)
+			p := writeTemp(t, dir, bad.name+".ad1", patched)
+
+			c, err := ad1.Open([]string{p}, ad1.DefaultLimits)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer c.Close()
+
+			err = c.Walk(func(e ad1.Entry) error { return nil })
+			if !errors.Is(err, ad1.ErrCorrupt) {
+				t.Fatalf("Walk(%q): got %v, want ad1.ErrCorrupt", bad.rawDir, err)
+			}
+		})
+	}
+
+	// Child filenames containing slashes must still be rejected even beneath a
+	// valid normalized physical-drive root.
+	t.Run("slash_in_child_filename_rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		rawRoot := `\\.\PHYSICALDRIVE0:Partition 2 [40095MB]:NONAME [NTFS]`
+		rootPlaceholder := strings.Repeat("R", len(rawRoot))
+		childPlaceholder := "CHILD_10_X"
+		badChild := "bad\\ev.txt"
+		img, err := ad1gen.BuildVersion(3, "Custom Content Image([Multi])", []ad1gen.File{
+			{Path: rootPlaceholder + "/" + childPlaceholder, Data: []byte("x")},
+		}, 0)
+		if err != nil {
+			t.Fatalf("ad1gen.BuildVersion: %v", err)
+		}
+		patched := append([]byte(nil), img...)
+		rIdx := bytes.Index(patched, []byte(rootPlaceholder))
+		copy(patched[rIdx:rIdx+len(rootPlaceholder)], rawRoot)
+		cIdx := bytes.Index(patched, []byte(childPlaceholder))
+		copy(patched[cIdx:cIdx+len(childPlaceholder)], badChild)
+		p := writeTemp(t, dir, "bad_child.ad1", patched)
+
+		c, err := ad1.Open([]string{p}, ad1.DefaultLimits)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer c.Close()
+
+		err = c.Walk(func(e ad1.Entry) error { return nil })
+		if !errors.Is(err, ad1.ErrCorrupt) {
+			t.Fatalf("Walk with backslash in child filename: got %v, want ad1.ErrCorrupt", err)
+		}
+	})
+}
+
 func TestOpen_NoSegmentsIsRejected(t *testing.T) {
 	_, err := ad1.Open(nil, ad1.DefaultLimits)
 	if err == nil {

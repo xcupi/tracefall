@@ -48,6 +48,9 @@ func (p *Parser) Name() string         { return parserName }
 func (p *Parser) ArtifactType() string { return model.ArtifactAndroidDatabase }
 
 func (p *Parser) Detect(relPath string) bool {
+	if isAndroidSharedPrefsPath(relPath) || isAndroidChromeSimpleCachePath(relPath) {
+		return true
+	}
 	base := strings.ToLower(path.Base(strings.ReplaceAll(relPath, "\\", "/")))
 	switch base {
 	case "mmssms.db", "calllog.db", "contacts2.db", "downloads.db", "wificonfigstore.xml", "wpa_supplicant.conf":
@@ -60,8 +63,11 @@ func (p *Parser) ConfirmContent(header []byte) bool {
 	if len(header) >= 16 && string(header[:16]) == sqliteMagic {
 		return true
 	}
+	if sniffChromeSimpleCache(header) {
+		return true
+	}
 	s := strings.ToLower(string(header))
-	return strings.Contains(s, "<wificonfigstoredata") || strings.Contains(s, "network={") || strings.Contains(s, "ctrl_interface=")
+	return strings.Contains(s, "<wificonfigstoredata") || strings.Contains(s, "network={") || strings.Contains(s, "ctrl_interface=") || strings.Contains(s, "<map")
 }
 
 func (p *Parser) Parse(absPath string) (parsers.ParseResult, error) {
@@ -78,8 +84,21 @@ func (p *Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (par
 	}
 	evPath := ctx.EvidencePath
 	if evPath == "" {
-		evPath = path.Base(strings.ReplaceAll(absPath, "\\", "/"))
+		slashAbs := filepath.ToSlash(absPath)
+		if isAndroidSharedPrefsPath(slashAbs) || isAndroidChromeSimpleCachePath(slashAbs) {
+			evPath = slashAbs
+		} else {
+			evPath = path.Base(slashAbs)
+		}
 	}
+
+	if isAndroidSharedPrefsPath(evPath) {
+		return p.parseSharedPrefsXML(absPath, evPath)
+	}
+	if isAndroidChromeSimpleCachePath(evPath) {
+		return p.parseChromeSimpleCache(absPath, evPath)
+	}
+
 	base := strings.ToLower(path.Base(strings.ReplaceAll(evPath, "\\", "/")))
 
 	switch base {

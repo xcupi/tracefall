@@ -48,8 +48,11 @@ func layout(version uint32) (size, runTimeOffset, runTimeCount, runCountOffset i
 		return 68, 36, 1, 60
 	case 23:
 		return 156, 44, 1, 68
-	default: // 26, 30, 31
-		return 212, 44, 8, 124
+	case 31:
+		// Windows 11 24H2 Prefetch v31 (0x1F): 212-byte file info (metrics at 0x128), run_count at fi[116] (file offset 0xC8).
+		return 212, 44, 8, 116
+	default: // 26, 30 variant 1 (metrics at 0x130, run_count at fi[124] / file offset 0xD0)
+		return 220, 44, 8, 124
 	}
 }
 

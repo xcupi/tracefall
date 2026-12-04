@@ -99,11 +99,10 @@ func TestRDPClient_UnderSpecifiedRecordsStayUnmapped(t *testing.T) {
 	}
 }
 
-// Only 1024 and 1026 from this provider/channel are mapped. Every other ID the
-// channel carries, and every unrelated provider sharing the numeric ID, keeps
-// its prior behavior: parsed, counted unmapped, never emitted.
+// Unmapped RDPClient IDs and unrelated providers sharing numeric IDs keep
+// their prior behavior: parsed, counted unmapped, never emitted.
 func TestRDPClient_OtherIDsAndProvidersKeepPriorBehavior(t *testing.T) {
-	for _, id := range []int{226, 1025, 1028, 1029, 1102, 1103, 1105, 1401, 1402} {
+	for _, id := range []int{226, 1028, 1103, 1105, 1401, 1402} {
 		e, ok := g02Direct(rdpClientInput(id, "Server Name", "192.0.2.10"))
 		if ok || e.EventType != "" {
 			t.Errorf("RDPClient id %d mapped as %q", id, e.EventType)
