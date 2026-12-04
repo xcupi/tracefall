@@ -473,6 +473,215 @@ func TestCleanBenignDocumentsEmitZeroEvents(t *testing.T) {
 	}
 }
 
+func TestInvalidUTF8Base64RejectedAndNoSpuriousIndicator(t *testing.T) {
+	// Raw binary bytes that are invalid UTF-8: in Go, unicode.IsPrint(utf8.RuneError)
+	// returns true, so isMostlyPrintable must explicitly reject invalid UTF-8 / RuneError.
+	badBytes := []byte{
+		0xFF, 0xFE, 0x80, 0x81, 0x82, 0x83, 0xC0, 0xAF,
+		0xE0, 0x80, 0x80, 0xF5, 0x90, 0xA0, 0xB0, 0xC1,
+		0xFE, 0xFF, 0xD8, 0x00, 0xDC, 0x00, 0x9F, 0x8E,
+		0x8D, 0x8C, 0x8B, 0x8A, 0x89, 0x88, 0x87, 0x86,
+		0xE1, 0x20, 0xF0, 0x28, 0x8C, 0xBC, 0xED, 0xA0,
+	}
+	if isMostlyPrintable(string(badBytes)) {
+		t.Fatal("isMostlyPrintable accepted invalid UTF-8 byte sequence")
+	}
+	if isMostlyPrintable("valid prefix \uFFFD suffix") {
+		t.Fatal("isMostlyPrintable accepted explicit utf8.RuneError")
+	}
+
+	b64Binary := base64.StdEncoding.EncodeToString(badBytes)
+	if _, ok := decodeBase64Readable(b64Binary); ok {
+		t.Fatalf("decodeBase64Readable unexpectedly accepted invalid UTF-8 base64 blob %q", b64Binary)
+	}
+
+	// Embed a 48+ char Base64-like token decoding to invalid UTF-8 inside a VBA macro
+	// with no real Base64 payload or Base64 API calls.
+	vbaCode := "Attribute VB_Name = \"Module1\"\r\n" +
+		"Sub AutoOpen()\r\n" +
+		"    Dim token As String\r\n" +
+		"    token = \"" + b64Binary + "\"\r\n" +
+		"    Shell \"cmd.exe /c whoami\", vbHide\r\n" +
+		"End Sub\r\n"
+
+	vbaProjBin := buildNestedOLE2([]oleNode{
+		{
+			name: "VBA",
+			children: []oleNode{
+				{name: "Module1", data: compressOVBA([]byte(vbaCode))},
+			},
+		},
+	})
+
+	docmBytes := buildZip(t, map[string][]byte{
+		"[Content_Types].xml": []byte(`<Types/>`),
+		"word/document.xml":   []byte(`<w:document/>`),
+		"word/vbaProject.bin": vbaProjBin,
+	})
+
+	p := writeTempFile(t, "binary_token.docm", docmBytes)
+	res, err := New().Parse(p)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if len(res.Events) != 1 {
+		t.Fatalf("got %d events, want 1", len(res.Events))
+	}
+
+	ev := res.Events[0]
+	if strings.Contains(ev.Extra["obfuscation_indicators"], "base64") {
+		t.Errorf("spurious base64 indicator emitted for binary-decoding token: %q", ev.Extra["obfuscation_indicators"])
+	}
+	if strings.ContainsRune(ev.Extra["decoded_preview"], '\uFFFD') {
+		t.Errorf("decoded_preview corrupted with RuneError: %q", ev.Extra["decoded_preview"])
+	}
+	assertExtraContains(t, ev.Extra, "decoded_preview", "AutoOpen")
+}
+
+func TestOOXMLCorePropsAuthorAndLastModifiedBy(t *testing.T) {
+	vbaCode := "Attribute VB_Name = \"Module1\"\r\n" +
+		"Sub AutoOpen()\r\n" +
+		"    Shell \"cmd.exe /c hostname\"\r\n" +
+		"End Sub\r\n"
+
+	vbaProjBin := buildNestedOLE2([]oleNode{
+		{
+			name: "VBA",
+			children: []oleNode{
+				{name: "Module1", data: compressOVBA([]byte(vbaCode))},
+			},
+		},
+	})
+
+	coreXML := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+                   xmlns:dc="http://purl.org/dc/elements/1.1/"
+                   xmlns:dcterms="http://purl.org/dc/terms/">
+  <dc:creator>Jane Analyst</dc:creator>
+  <cp:lastModifiedBy>John Reviewer</cp:lastModifiedBy>
+  <dcterms:created>2025-01-15T08:00:00Z</dcterms:created>
+  <dcterms:modified>2025-02-20T14:45:00Z</dcterms:modified>
+</cp:coreProperties>`
+
+	docmBytes := buildZip(t, map[string][]byte{
+		"[Content_Types].xml": []byte(`<Types/>`),
+		"word/document.xml":   []byte(`<w:document/>`),
+		"word/vbaProject.bin": vbaProjBin,
+		"docProps/core.xml":   []byte(coreXML),
+	})
+
+	p := writeTempFile(t, "authored.docm", docmBytes)
+	res, err := New().Parse(p)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if len(res.Events) != 1 {
+		t.Fatalf("got %d events, want 1", len(res.Events))
+	}
+	ev := res.Events[0]
+	assertExtraEq(t, ev.Extra, "doc_author", "Jane Analyst")
+	assertExtraEq(t, ev.Extra, "doc_last_modified_by", "John Reviewer")
+	if ev.Timestamp.IsZero() {
+		t.Error("expected non-zero Timestamp from core.xml")
+	}
+
+	// Clean benign document with core.xml author metadata must still emit 0 events.
+	benignBytes := buildZip(t, map[string][]byte{
+		"[Content_Types].xml": []byte(`<Types/>`),
+		"word/document.xml":   []byte(`<w:document><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>`),
+		"docProps/core.xml":   []byte(coreXML),
+	})
+	pBenign := writeTempFile(t, "benign_authored.docx", benignBytes)
+	resBenign, err := New().Parse(pBenign)
+	if err != nil {
+		t.Fatalf("Parse(benign) failed: %v", err)
+	}
+	if len(resBenign.Events) != 0 {
+		t.Fatalf("benign authored document emitted %d events, want 0", len(resBenign.Events))
+	}
+}
+
+func TestOOXMLJPEGTrailingOverlayDetection(t *testing.T) {
+	// Build a structurally valid JPEG with APP1 containing an EXIF thumbnail (with its own EOI),
+	// followed by SOS scan data, final EOI (0xFF 0xD9), and a 2048-byte appended overlay payload
+	// (including a decoy 0xFF 0xD9 inside the payload to verify structural EOI detection).
+	var jpegBase bytes.Buffer
+	jpegBase.Write([]byte{0xFF, 0xD8}) // SOI
+	// APP1 segment with embedded thumbnail EOI (0xFF 0xD9).
+	app1Body := []byte("Exif\x00\x00\xFF\xD8\x01\x02\xFF\xD9")
+	jpegBase.Write([]byte{0xFF, 0xE1})
+	var lenBuf [2]byte
+	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(app1Body)+2))
+	jpegBase.Write(lenBuf[:])
+	jpegBase.Write(app1Body)
+	// SOS segment + entropy-coded scan data (with stuffed 0xFF 0x00 and restart marker 0xFF 0xD0).
+	sosHeader := []byte{0x01, 0x01, 0x00, 0x00, 0x3F, 0x00}
+	jpegBase.Write([]byte{0xFF, 0xDA})
+	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(sosHeader)+2))
+	jpegBase.Write(lenBuf[:])
+	jpegBase.Write(sosHeader)
+	jpegBase.Write([]byte{0x12, 0x34, 0xFF, 0x00, 0x56, 0xFF, 0xD0, 0x78, 0x9A})
+	jpegBase.Write([]byte{0xFF, 0xD9}) // Main image EOI
+
+	// 1. Positive: 2048-byte trailing overlay appended after main EOI.
+	overlay := bytes.Repeat([]byte("A"), 2048)
+	overlay[1900] = 0xFF
+	overlay[1901] = 0xD9
+	stegoJPEG := append(append([]byte(nil), jpegBase.Bytes()...), overlay...)
+
+	docxStego := buildZip(t, map[string][]byte{
+		"[Content_Types].xml":  []byte(`<Types/>`),
+		"word/document.xml":    []byte(`<w:document/>`),
+		"word/media/image1.jpg": stegoJPEG,
+	})
+	pStego := writeTempFile(t, "stego_media.docx", docxStego)
+	res, err := New().Parse(pStego)
+	if err != nil {
+		t.Fatalf("Parse(stego_media.docx) failed: %v", err)
+	}
+	if len(res.Events) != 1 {
+		t.Fatalf("got %d events, want 1", len(res.Events))
+	}
+	ev := res.Events[0]
+	assertExtraEq(t, ev.Extra, "jpeg_trailing_overlay", "word/media/image1.jpg:2048B")
+	assertExtraContains(t, ev.Extra, "obfuscation_indicators", "media_trailing_overlay")
+
+	// 2. Positive (minimal non-standard JPEG fallback path) with .jpeg extension.
+	minimalJPEG := append([]byte{0xFF, 0xD8, 0x11, 0x22, 0x33, 0xFF, 0xD9}, bytes.Repeat([]byte("B"), 1500)...)
+	docxMin := buildZip(t, map[string][]byte{
+		"[Content_Types].xml":    []byte(`<Types/>`),
+		"word/document.xml":      []byte(`<w:document/>`),
+		"word/media/photo2.jpeg": minimalJPEG,
+	})
+	pMin := writeTempFile(t, "minimal_media.docx", docxMin)
+	resMin, err := New().Parse(pMin)
+	if err != nil {
+		t.Fatalf("Parse(minimal_media.docx) failed: %v", err)
+	}
+	if len(resMin.Events) != 1 {
+		t.Fatalf("got %d events, want 1", len(resMin.Events))
+	}
+	assertExtraEq(t, resMin.Events[0].Extra, "jpeg_trailing_overlay", "word/media/photo2.jpeg:1500B")
+	assertExtraContains(t, resMin.Events[0].Extra, "obfuscation_indicators", "media_trailing_overlay")
+
+	// 3. Negative: clean JPEG (0 trailing bytes) and small padding (512 bytes <= 1024) emit 0 events.
+	paddedSmall := append(append([]byte(nil), jpegBase.Bytes()...), make([]byte, 512)...)
+	docxClean := buildZip(t, map[string][]byte{
+		"[Content_Types].xml":  []byte(`<Types/>`),
+		"word/document.xml":    []byte(`<w:document/>`),
+		"word/media/clean1.jpg": jpegBase.Bytes(),
+		"word/media/clean2.jpg": paddedSmall,
+	})
+	pClean := writeTempFile(t, "clean_media.docx", docxClean)
+	resClean, err := New().Parse(pClean)
+	if err != nil {
+		t.Fatalf("Parse(clean_media.docx) failed: %v", err)
+	}
+	if len(resClean.Events) != 0 {
+		t.Fatalf("clean media document emitted %d events, want 0: %+v", len(resClean.Events), resClean.Events)
+	}
+}
+
 // ---------------- Test Helpers ----------------
 
 func writeTempFile(t *testing.T, name string, data []byte) string {

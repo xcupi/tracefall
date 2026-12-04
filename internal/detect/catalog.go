@@ -173,10 +173,10 @@ var ruleDocs = map[string]RuleDoc{
 	},
 	"memory-download-command": {
 		Title:        "Download utility invoked in a command recovered from memory",
-		Detects:      "A command fragment in memory that invokes certutil -urlcache, bitsadmin /transfer, curl, iwr, Invoke-WebRequest or DownloadString.",
+		Detects:      "A command fragment in memory that invokes certutil -urlcache, bitsadmin /transfer, curl/wget with an explicit target URL, IP, or host, iwr, Invoke-WebRequest or DownloadString.",
 		BaseSeverity: "low", BaseConfidence: "low", MaxSeverity: "medium", MaxConfidence: "low",
-		Escalates:  []string{"The command uses a Windows download utility (certutil, bitsadmin, iwr, Invoke-WebRequest, DownloadString) rather than curl (severity to medium)"},
-		Basis:      "Administrators, installers and monitoring agents use these utilities routinely. The text shows an intended transfer, not that a request was made, that bytes arrived, or that anything was executed. curl is ordinary enough to stay at low severity; the Windows utilities are the patterns intrusion tooling reuses.",
+		Escalates:  []string{"The command uses a Windows download utility (certutil, bitsadmin, iwr, Invoke-WebRequest, DownloadString) rather than curl/wget (severity to medium)"},
+		Basis:      "Administrators, installers and monitoring agents use these utilities routinely. The text shows an intended transfer, not that a request was made, that bytes arrived, or that anything was executed. Requiring an explicit target URL, IP, or hostname for curl/wget suppresses bare help-text fragments, and curl/wget stay at low severity while Windows LOLBin downloaders escalate to medium.",
 		Techniques: []string{"T1105"},
 	},
 	"memory-carved-evtx": {
@@ -851,12 +851,12 @@ var ruleDocs = map[string]RuleDoc{
 		Techniques: []string{"T1573.002", "T1587.003"},
 	},
 	"network-data-exfiltration-asymmetry": {
-		Title:        "Asymmetric high-volume outbound transfer to external IP",
-		Detects:      "Aggregated outbound traffic to an external non-RFC1918 IP exceeding 10 MiB with an outbound-to-inbound byte ratio >= 5.0 (from PCAP, Zeek conn.log, or Suricata EVE flow).",
+		Title:        "Asymmetric high-volume outbound transfer or raw-TCP internal staging",
+		Detects:      "Aggregated outbound traffic to an external non-RFC1918 IP exceeding 10 MiB with an outbound-to-inbound byte ratio >= 5.0, or a massive one-way unframed internal transfer (>= 20 MiB outbound, < 1% return ratio) to a non-loopback RFC1918 IP on a non-storage/non-DB port (from PCAP, Zeek conn.log, or Suricata EVE flow).",
 		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
-		Escalates:  []string{"Outbound volume >= 50 MiB, outbound/inbound ratio >= 20x, or non-HTTP/HTTPS destination port (severity and confidence to high)"},
-		Basis:      "Normal interactive browsing and updates are inbound-heavy; sustained one-way outbound volume to an external endpoint is a strong indicator of exfiltration.",
-		Techniques: []string{"T1041", "T1048"},
+		Escalates:  []string{"Outbound volume >= 50 MiB, outbound/inbound ratio >= 20x, non-HTTP/HTTPS external port, or pure one-way (0 bytes return) internal raw-TCP staging (severity and confidence to high)"},
+		Basis:      "Normal interactive browsing and enterprise storage/DB traffic are bidirectional or use standard storage ports (SMB, NFS, iSCSI, SQL, SSH, HTTPS); sustained one-way outbound volume to an external endpoint or unframed raw-TCP internal staging port is a strong indicator of exfiltration or collection staging.",
+		Techniques: []string{"T1041", "T1048", "T1074.002"},
 	},
 	"network-ids-high-severity-alert": {
 		Title:        "Network IDS / NSM high or medium severity alert",
@@ -1119,9 +1119,10 @@ var ruleDocs = map[string]RuleDoc{
 	},
 	"artifact-minidump-anomalous-region": {
 		Title:        "Minidump anomalous executable memory region or suspicious loaded module",
-		Detects:      "Process minidump files containing private PAGE_EXECUTE_READWRITE (private_rwx) memory regions or modules flagged with suspicious paths, loaded from temp/staging directories, matching odsole70.dll, or matching known vulnerable LOLDrivers.",
-		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
-		Basis:      "Private RWX regions and non-standard staging DLLs or known vulnerable drivers loaded inside a process dump are strong indicators of in-memory injection or DLL hijacking. Hits are grouped per acquisition and source dump file.",
+		Detects:      "Process minidump files containing private PAGE_EXECUTE_READWRITE (private_rwx) memory regions, unbacked MEM_PRIVATE PAGE_EXECUTE_READ (unbacked_exec, >= 4096 bytes) regions, or modules flagged with suspicious paths, loaded from temp/staging directories, matching odsole70.dll, or matching known vulnerable LOLDrivers.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Private PAGE_EXECUTE_READWRITE (private_rwx) memory regions or suspicious loaded modules present alongside or independent of unbacked_exec regions (severity and confidence to high)"},
+		Basis:      "Unbacked private RX regions (>= 4 KiB) catch modern reflective loaders that transition allocations from RW to RX, while private RWX regions and non-standard staging DLLs or known vulnerable drivers provide high-confidence evidence of in-memory injection or DLL hijacking. Hits are grouped per acquisition and source dump file.",
 		Techniques: []string{"T1055", "T1055.001"},
 	},
 	"memory-rogue-root-certificate": {
@@ -2130,10 +2131,10 @@ var ruleDocs = map[string]RuleDoc{
 	},
 	"network-http-plaintext-script-staging": {
 		Title:        "Plaintext HTTP download of script or batch staging payload",
-		Detects:      "A packet capture recording an HTTP 2xx download of a script/batch payload (.bat, .cmd, .ps1, .vbs, .hta, .sh, .py or executable script MIME type) over plaintext HTTP from a bare IP or non-standard port, or containing interpreter/LOLBin execution tokens in the body.",
+		Detects:      "A packet capture recording an HTTP 2xx download of a script/batch payload (.bat, .cmd, .ps1, .vbs, .hta, .sh, .py or executable script MIME type) over plaintext HTTP from a bare IP or non-standard port or with execution tokens, or a WSH/JScript dropper (.js, .jse, .wsf) carrying high-risk execution tokens over a non-standard port, bare IP, or script/CLI User-Agent.",
 		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
-		Escalates:  []string{"Response body contains command interpreter or LOLBin staging indicators such as PowerShell, cmd.exe, python, Invoke-Expression, mshta, certutil, bitsadmin, or base64 (severity and confidence to high)"},
-		Basis:      "Standard HTML/asset traffic on ports 80/443 is excluded; downloading executable script stagers over plaintext HTTP from non-standard ports or raw IPs is a classic second-stage payload delivery pattern.",
+		Escalates:  []string{"Response body contains command interpreter, WSH/ActiveX, or LOLBin staging indicators such as PowerShell, cmd.exe, wscript, cscript, ActiveXObject, WScript.Shell, Invoke-Expression, mshta, certutil, bitsadmin, or base64 (severity and confidence to high)"},
+		Basis:      "Standard HTML/asset traffic and browser-fetched .js assets on ports 80/443 are excluded; downloading executable script or WSH/JScript stagers over plaintext HTTP from non-standard ports, raw IPs, or CLI clients is a classic second-stage payload delivery pattern.",
 		Techniques: []string{"T1105"},
 	},
 	"office-malicious-macro-or-template": {
@@ -2245,6 +2246,22 @@ var ruleDocs = map[string]RuleDoc{
 		Escalates:  []string{"Concrete credential, API token, or private key recovered inside a .git blob object (severity and confidence to high)"},
 		Basis:      "Ordinary source blobs and obvious placeholders emit zero events; credentials retained in Git loose objects remain exposed even after subsequent deletion commits.",
 		Techniques: []string{"T1552.001"},
+	},
+	"network-smb-password-spray": {
+		Title:        "SMB2 wire-level password spraying or credential compromise",
+		Detects:      "A packet capture showing a single source IP generating >= 5 SMB2 SESSION_SETUP authentication failures (STATUS_LOGON_FAILURE, STATUS_ACCESS_DENIED, or STATUS_ACCOUNT_LOCKED_OUT) or failing against >= 3 distinct target accounts or hosts.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"Subsequent STATUS_SUCCESS authentication from the same source IP (severity and confidence to high)", "Ten or more SMB2 authentication failures across multiple hosts followed by STATUS_SUCCESS (severity to critical, confidence to high)"},
+		Basis:      "Routine NTLM challenge handshakes (STATUS_MORE_PROCESSING_REQUIRED) and isolated single-user typos are excluded; repeated wire-level SMB2 SESSION_SETUP failures across accounts or hosts followed by STATUS_SUCCESS provide direct proof of credential compromise.",
+		Techniques: []string{"T1110.003", "T1078"},
+	},
+	"network-winrm-remote-session": {
+		Title:        "WinRM remote management session observed in packet capture",
+		Detects:      "A packet capture recording HTTP/HTTPS requests to a Windows Remote Management /wsman endpoint on TCP port 5985 or 5986, grouped by source IP, destination IP, and port.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Non-native offensive or scripting WinRM client User-Agent such as Ruby WinRM, Evil-WinRM, python-winrm, pywinrm, or go-winrm (severity and confidence to high)", "Privileged NTLM account (Administrator, admin, domain admin) authenticating over plaintext HTTP port 5985 (severity and confidence to high)"},
+		Basis:      "Standard HTTP traffic on other ports or URIs is excluded; remote WinRM /wsman sessions are a primary lateral movement channel, and non-native scripting clients or privileged plaintext :5985 sessions are high-confidence operator indicators.",
+		Techniques: []string{"T1021.006"},
 	},
 }
 

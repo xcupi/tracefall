@@ -26,6 +26,7 @@ const (
 	maxReorderBytes         = 4 << 20
 	maxHeaderValue          = 2048
 	maxCookieHeaderBytes    = 8192
+	maxAuthHeaderBytes      = 8192
 	maxReqBodyPreview       = 1024
 	maxReqBodyInspect       = 32 << 10
 	largePOSTBodyThreshold  = 64 << 10
@@ -56,9 +57,10 @@ type msg struct {
 	start time.Time // capture time of the first packet of the message
 
 	// request
-	method, uri, host, ua, ref string
-	cookie                     string
-	upgrade, origin            string
+	method, uri, host, ua, ref          string
+	cookie                              string
+	ntlmUser, ntlmDomain, ntlmWorkstation string
+	upgrade, origin                     string
 	secWebSocketKey            string
 	capturePreview             bool
 	reqBodyBuf                 []byte
@@ -383,6 +385,12 @@ func (a *analyzer) httpHeaders(f *flow, dir *httpDir, head []byte) bool {
 					m.cookie = clipBounded(m.cookie+"; "+val, maxCookieHeaderBytes)
 				}
 			}
+		case "authorization":
+			if dir.isReq {
+				if dom, usr, wks, ok := parseHTTPAuthorizationNTLM(val); ok && (dom != "" || usr != "" || wks != "") {
+					m.ntlmDomain, m.ntlmUser, m.ntlmWorkstation = dom, usr, wks
+				}
+			}
 		case "content-type":
 			m.ctype = clipHTTP(val)
 		case "content-encoding":
@@ -483,6 +491,37 @@ func clipHTTP(s string) string {
 	return s
 }
 
+// parseHTTPAuthorizationNTLM decodes HTTP Authorization: NTLM <b64> or
+// Authorization: Negotiate <b64> headers (bounded to <= 8 KiB) and extracts
+// NTLMSSP Type 3 domain, user, and workstation identities (including when
+// wrapped inside SPNEGO/GSS-API ASN.1 tokens).
+func parseHTTPAuthorizationNTLM(val string) (domain, user, workstation string, ok bool) {
+	val = strings.TrimSpace(val)
+	sep := strings.IndexAny(val, " \t")
+	if sep <= 0 {
+		return "", "", "", false
+	}
+	scheme := val[:sep]
+	if !strings.EqualFold(scheme, "NTLM") && !strings.EqualFold(scheme, "Negotiate") {
+		return "", "", "", false
+	}
+	tok := strings.TrimSpace(val[sep+1:])
+	if tok == "" || len(tok) > maxAuthHeaderBytes {
+		return "", "", "", false
+	}
+	raw, err := base64.StdEncoding.DecodeString(tok)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(tok, "="))
+		if err != nil {
+			return "", "", "", false
+		}
+	}
+	if len(raw) == 0 || len(raw) > maxAuthHeaderBytes {
+		return "", "", "", false
+	}
+	return parseNTLMSSPType3(raw)
+}
+
 // httpDone finishes the message being parsed.
 func (a *analyzer) httpDone(f *flow, dir *httpDir, t time.Time) {
 	m := dir.cur
@@ -521,6 +560,7 @@ func (a *analyzer) emitResponse(f *flow, m *msg, t time.Time) {
 	if m.req != nil {
 		r := m.req
 		tx.RequestAt, tx.Method, tx.URI, tx.Host, tx.UserAgent, tx.Referrer = r.start, r.method, r.uri, r.host, r.ua, r.ref
+		tx.NTLMUser, tx.NTLMDomain, tx.NTLMWorkstation = r.ntlmUser, r.ntlmDomain, r.ntlmWorkstation
 		tx.RequestBodySize = r.size
 		tx.RequestBodySHA256 = r.reqBodyHex
 		applyHTTPRequestDeepInspection(&tx, r.cookie, r.reqBodyBuf)
@@ -584,6 +624,7 @@ func (a *analyzer) endFlow(f *flow, t time.Time, why string) {
 		tx := HTTPTransaction{
 			RequestAt: r.start, Client: f.client.ip, Server: f.server.ip, ClientPort: f.client.port, ServerPort: f.server.port,
 			Method: r.method, URI: r.uri, Host: r.host, UserAgent: r.ua, Referrer: r.ref,
+			NTLMUser: r.ntlmUser, NTLMDomain: r.ntlmDomain, NTLMWorkstation: r.ntlmWorkstation,
 			RequestBodySize: r.size, RequestBodySHA256: r.reqBodyHex, ResponseAbsent: true,
 			Incomplete: "no response in the capture",
 		}

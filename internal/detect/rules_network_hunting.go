@@ -550,9 +550,32 @@ func (networkDataExfiltrationAsymmetryRule) Inputs() model.EventFilter {
 }
 
 const (
-	exfilMinOutboundBytes  = 10 * 1024 * 1024 // 10 MiB
-	exfilHighOutboundBytes = 50 * 1024 * 1024 // 50 MiB
+	exfilMinOutboundBytes           = 10 * 1024 * 1024 // 10 MiB
+	exfilHighOutboundBytes          = 50 * 1024 * 1024 // 50 MiB
+	internalStagingMinOutboundBytes = 20 * 1024 * 1024 // 20 MiB
 )
+
+var internalStagingExcludedPorts = map[int]bool{
+	445:  true, // SMB
+	139:  true, // NetBIOS-SSN
+	2049: true, // NFS
+	3260: true, // iSCSI
+	1433: true, // MSSQL
+	3306: true, // MySQL
+	5432: true, // PostgreSQL
+	9200: true, // Elasticsearch
+	22:   true, // SSH/SCP/SFTP
+	443:  true, // HTTPS
+}
+
+func isPrivateNonLoopbackIP(s string) bool {
+	s = strings.TrimSpace(strings.Trim(s, "[]"))
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return false
+	}
+	return addr.IsPrivate() && !addr.IsLoopback()
+}
 
 func (r networkDataExfiltrationAsymmetryRule) Evaluate(events []model.Event) []model.Finding {
 	type group struct {
@@ -560,6 +583,7 @@ func (r networkDataExfiltrationAsymmetryRule) Evaluate(events []model.Event) []m
 		src      string
 		dst      string
 		port     int
+		internal bool
 		outBytes int64
 		inBytes  int64
 		events   []model.Event
@@ -568,8 +592,14 @@ func (r networkDataExfiltrationAsymmetryRule) Evaluate(events []model.Event) []m
 	var keys []string
 
 	for _, e := range byType(events, model.EventNetworkConnection) {
-		if e.NetworkDest == "" || isPrivateOrLocalIP(e.NetworkDest) {
+		if e.NetworkDest == "" {
 			continue
+		}
+		isInternal := isPrivateOrLocalIP(e.NetworkDest)
+		if isInternal {
+			if !isPrivateNonLoopbackIP(e.NetworkDest) || e.NetworkDestPort == 0 || internalStagingExcludedPorts[e.NetworkDestPort] {
+				continue
+			}
 		}
 		outB, err1 := strconv.ParseInt(e.Extra["bytes_to_server"], 10, 64)
 		if err1 != nil || outB <= 0 {
@@ -580,7 +610,7 @@ func (r networkDataExfiltrationAsymmetryRule) Evaluate(events []model.Event) []m
 		gk := fmt.Sprintf("%s|%s|%s|%d", e.CaseID, e.NetworkSource, e.NetworkDest, e.NetworkDestPort)
 		g, ok := groups[gk]
 		if !ok {
-			g = &group{caseID: e.CaseID, src: e.NetworkSource, dst: e.NetworkDest, port: e.NetworkDestPort}
+			g = &group{caseID: e.CaseID, src: e.NetworkSource, dst: e.NetworkDest, port: e.NetworkDestPort, internal: isInternal}
 			groups[gk] = g
 			keys = append(keys, gk)
 		}
@@ -593,14 +623,37 @@ func (r networkDataExfiltrationAsymmetryRule) Evaluate(events []model.Event) []m
 	var findings []model.Finding
 	for _, k := range keys {
 		g := groups[k]
-		if g.outBytes < exfilMinOutboundBytes {
-			continue
-		}
 		denom := g.inBytes
 		if denom < 1 {
 			denom = 1
 		}
 		ratio := float64(g.outBytes) / float64(denom)
+		outMiB := float64(g.outBytes) / (1024 * 1024)
+		inMiB := float64(g.inBytes) / (1024 * 1024)
+
+		if g.internal {
+			if g.outBytes < internalStagingMinOutboundBytes || g.inBytes >= g.outBytes/100 {
+				continue
+			}
+			sev := model.SeverityMedium
+			conf := model.ConfidenceMedium
+			if g.outBytes >= exfilHighOutboundBytes || g.inBytes == 0 {
+				sev = model.SeverityHigh
+				conf = model.ConfidenceHigh
+			}
+			title := fmt.Sprintf("Asymmetric one-way internal bulk transfer from %s to %s:%d (%.1f MiB sent)", g.src, g.dst, g.port, outMiB)
+			desc := fmt.Sprintf(
+				"Host %s transmitted %.2f MiB one-way outbound to internal destination %s:%d while receiving %.2f MiB (outbound/inbound ratio %.1fx across %d flow(s)). "+
+					"Large unframed one-way bulk transfers to non-storage internal ports indicate raw-TCP staging or archive exfiltration (T1074.002 / T1041).",
+				g.src, outMiB, g.dst, g.port, inMiB, ratio, len(g.events))
+			findings = append(findings, newFinding(g.caseID, r.ID(), title, sev, conf, desc,
+				[]string{"T1074.002", "T1041"}, capEvents(g.events)))
+			continue
+		}
+
+		if g.outBytes < exfilMinOutboundBytes {
+			continue
+		}
 		if ratio < 5.0 {
 			continue
 		}
@@ -612,8 +665,6 @@ func (r networkDataExfiltrationAsymmetryRule) Evaluate(events []model.Event) []m
 			conf = model.ConfidenceHigh
 		}
 
-		outMiB := float64(g.outBytes) / (1024 * 1024)
-		inMiB := float64(g.inBytes) / (1024 * 1024)
 		title := fmt.Sprintf("Asymmetric outbound data transfer from %s to external %s:%d (%.1f MiB sent)", g.src, g.dst, g.port, outMiB)
 		desc := fmt.Sprintf(
 			"Host %s transmitted %.2f MiB outbound to external destination %s:%d while receiving %.2f MiB (outbound/inbound ratio %.1fx across %d flow(s)). "+

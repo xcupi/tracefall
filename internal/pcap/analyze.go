@@ -191,6 +191,9 @@ type HTTPTransaction struct {
 	ServerPort uint16
 
 	Method, URI, Host, UserAgent, Referrer string
+	NTLMUser                               string // NTLMSSP Type 3 username from Authorization: NTLM/Negotiate
+	NTLMDomain                             string // NTLMSSP Type 3 domain from Authorization: NTLM/Negotiate
+	NTLMWorkstation                        string // NTLMSSP Type 3 workstation from Authorization: NTLM/Negotiate
 	RequestBodySize                        uint64
 	RequestBodySHA256                      string
 	RequestBodyPreview                     string   // printable text/JSON/form-urlencoded preview for POST/PUT/PATCH (<= 1024 bytes)
@@ -325,8 +328,11 @@ type flow struct {
 	finC, finS        bool
 	ended             bool
 	rdp               bool
-	isSMB             bool
-	smbSeen           map[string]bool
+	isSMB              bool
+	smbSeen            map[string]bool
+	smbLastUser        string
+	smbLastDomain      string
+	smbLastWorkstation string
 	isTLS             bool
 	tlsRec            *TLSRecord
 	tlsSrvBuf         []byte

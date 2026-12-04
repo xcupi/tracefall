@@ -3,6 +3,7 @@ package pcap
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"net/netip"
 	"strings"
 	"time"
@@ -22,7 +23,45 @@ const (
 	maxSMBFieldBytes  = 2048
 	maxOpenWireProbes = 6
 	maxOpenWireURL    = 512
+
+	ntStatusSuccess                uint32 = 0x00000000
+	ntStatusMoreProcessingRequired uint32 = 0xC0000016
+	ntStatusAccessDenied           uint32 = 0xC0000022
+	ntStatusLogonFailure           uint32 = 0xC000006D
+	ntStatusAccountRestriction     uint32 = 0xC000006E
+	ntStatusInvalidLogonHours      uint32 = 0xC000006F
+	ntStatusInvalidWorkstation     uint32 = 0xC0000070
+	ntStatusPasswordExpired        uint32 = 0xC0000071
+	ntStatusAccountDisabled        uint32 = 0xC0000072
+	ntStatusAccountLockedOut       uint32 = 0xC0000234
 )
+
+func smb2StatusName(status uint32) string {
+	switch status {
+	case ntStatusSuccess:
+		return "STATUS_SUCCESS"
+	case ntStatusMoreProcessingRequired:
+		return "STATUS_MORE_PROCESSING_REQUIRED"
+	case ntStatusAccessDenied:
+		return "STATUS_ACCESS_DENIED"
+	case ntStatusLogonFailure:
+		return "STATUS_LOGON_FAILURE"
+	case ntStatusAccountRestriction:
+		return "STATUS_ACCOUNT_RESTRICTION"
+	case ntStatusInvalidLogonHours:
+		return "STATUS_INVALID_LOGON_HOURS"
+	case ntStatusInvalidWorkstation:
+		return "STATUS_INVALID_WORKSTATION"
+	case ntStatusPasswordExpired:
+		return "STATUS_PASSWORD_EXPIRED"
+	case ntStatusAccountDisabled:
+		return "STATUS_ACCOUNT_DISABLED"
+	case ntStatusAccountLockedOut:
+		return "STATUS_ACCOUNT_LOCKED_OUT"
+	default:
+		return ""
+	}
+}
 
 var (
 	smb2Magic     = []byte{0xfe, 'S', 'M', 'B'}
@@ -31,21 +70,25 @@ var (
 	openWireShort = []byte("ClassPathXmlApplicationContext")
 )
 
-// SMBRecord is one SMB2 protocol operation (tree connect, file create) or NTLM
-// authentication message observed on the wire.
+// SMBRecord is one SMB2 protocol operation (tree connect, file create), NTLM
+// authentication message, or SESSION_SETUP response status observed on the wire.
 type SMBRecord struct {
 	Time        time.Time
 	Client      netip.Addr
 	Server      netip.Addr
 	ClientPort  uint16
 	ServerPort  uint16
-	Action      string // "tree_connect", "file_create", "ntlm_auth"
+	Action      string // "tree_connect", "file_create", "ntlm_auth", "session_setup_response"
+	Command     string // "SESSION_SETUP", "TREE_CONNECT", "CREATE"
 	Share       string
 	File        string
 	User        string
 	Domain      string
 	Workstation string
 	Target      string
+	HasStatus   bool   // true when StatusCode reflects an SMB2 server response NTSTATUS
+	StatusCode  uint32 // SMB2 header NTSTATUS (e.g. 0x00000000, 0xC000006D)
+	StatusName  string // human-readable NTSTATUS name (e.g. "STATUS_LOGON_FAILURE")
 }
 
 // inspectSMB2 scans a TCP payload for NetBIOS-framed or raw SMB2 headers and
@@ -104,7 +147,7 @@ func (a *analyzer) parseSMB2Messages(f *flow, t time.Time, buf []byte) {
 						a.emitSMB(f, SMBRecord{
 							Time: t, Client: f.client.ip, Server: f.server.ip,
 							ClientPort: f.client.port, ServerPort: f.server.port,
-							Action: "tree_connect", Share: share,
+							Action: "tree_connect", Command: "TREE_CONNECT", Share: share,
 						}, "tree_connect\x00"+strings.ToLower(share))
 					}
 				}
@@ -118,13 +161,41 @@ func (a *analyzer) parseSMB2Messages(f *flow, t time.Time, buf []byte) {
 						a.emitSMB(f, SMBRecord{
 							Time: t, Client: f.client.ip, Server: f.server.ip,
 							ClientPort: f.client.port, ServerPort: f.server.port,
-							Action: "file_create", File: name,
+							Action: "file_create", Command: "CREATE", File: name,
 						}, "file_create\x00"+strings.ToLower(name))
 					}
 				}
 			}
 		case smb2CmdSessSetup:
-			a.parseNTLMSSP(f, t, msg[smb2HeaderSize:])
+			msgType := a.parseNTLMSSP(f, t, msg[smb2HeaderSize:])
+			if isResp {
+				status := binary.LittleEndian.Uint32(msg[8:12])
+				// Skip intermediate NTLM challenge responses (STATUS_MORE_PROCESSING_REQUIRED
+				// or any server response carrying an NTLMSSP Type 2 Challenge).
+				if status == ntStatusMoreProcessingRequired || msgType == 2 {
+					break
+				}
+				rec := SMBRecord{
+					Time:        t,
+					Client:      f.client.ip,
+					Server:      f.server.ip,
+					ClientPort:  f.client.port,
+					ServerPort:  f.server.port,
+					Action:      "session_setup_response",
+					Command:     "SESSION_SETUP",
+					User:        f.smbLastUser,
+					Domain:      f.smbLastDomain,
+					Workstation: f.smbLastWorkstation,
+					HasStatus:   true,
+					StatusCode:  status,
+					StatusName:  smb2StatusName(status),
+				}
+				if msgID := binary.LittleEndian.Uint64(msg[24:32]); msgID != 0 {
+					a.emitSMB(f, rec, fmt.Sprintf("sess_resp\x00%d\x00%08x", msgID, status))
+				} else {
+					a.appendSMB(rec)
+				}
+			}
 		case smb2CmdRead:
 			if isResp && len(msg) >= smb2HeaderSize+8 && f.conv != nil {
 				dataLen := uint64(binary.LittleEndian.Uint32(msg[smb2HeaderSize+4 : smb2HeaderSize+8]))
@@ -164,25 +235,61 @@ func (a *analyzer) parseSMB2Messages(f *flow, t time.Time, buf []byte) {
 	}
 }
 
-func (a *analyzer) parseNTLMSSP(f *flow, t time.Time, body []byte) {
+// parseNTLMSSPType3 locates an NTLMSSP Type 3 (NTLMSSP_AUTH) message anywhere
+// inside body (including inside SPNEGO/GSS-API ASN.1 wrappers) and extracts
+// its domain, username, and workstation fields.
+func parseNTLMSSPType3(body []byte) (domain, user, workstation string, ok bool) {
 	idx := bytes.Index(body, ntlmsspMagic)
 	if idx < 0 {
-		return
+		return "", "", "", false
+	}
+	ntlm := body[idx:]
+	if len(ntlm) < 52 {
+		return "", "", "", false
+	}
+	if binary.LittleEndian.Uint32(ntlm[8:12]) != 3 {
+		return "", "", "", false
+	}
+	hasFlags := len(ntlm) >= 64
+	var flagUTF16 bool
+	if hasFlags {
+		flagUTF16 = binary.LittleEndian.Uint32(ntlm[60:64])&0x00000001 != 0
+	}
+	readSecBuf := func(off int) string {
+		fLen := int(binary.LittleEndian.Uint16(ntlm[off : off+2]))
+		fOff := int(binary.LittleEndian.Uint32(ntlm[off+4 : off+8]))
+		if fLen <= 0 || fLen > 512 || fOff < 52 || fOff+fLen > len(ntlm) {
+			return ""
+		}
+		raw := ntlm[fOff : fOff+fLen]
+		u16 := flagUTF16
+		if !hasFlags {
+			u16 = looksUTF16LE(raw)
+		}
+		return decodeNTLMField(raw, u16)
+	}
+	return readSecBuf(28), readSecBuf(36), readSecBuf(44), true
+}
+
+func (a *analyzer) parseNTLMSSP(f *flow, t time.Time, body []byte) uint32 {
+	idx := bytes.Index(body, ntlmsspMagic)
+	if idx < 0 {
+		return 0
 	}
 	ntlm := body[idx:]
 	if len(ntlm) < 12 {
-		return
+		return 0
 	}
 	msgType := binary.LittleEndian.Uint32(ntlm[8:12])
 	switch msgType {
 	case 2: // NTLMSSP_CHALLENGE (server -> client)
 		if len(ntlm) < 20 {
-			return
+			return msgType
 		}
 		tLen := int(binary.LittleEndian.Uint16(ntlm[12:14]))
 		tOff := int(binary.LittleEndian.Uint32(ntlm[16:20]))
 		if tLen <= 0 || tLen > 512 || tOff < 20 || tOff+tLen > len(ntlm) {
-			return
+			return msgType
 		}
 		useUTF16 := looksUTF16LE(ntlm[tOff : tOff+tLen])
 		if len(ntlm) >= 24 {
@@ -193,43 +300,42 @@ func (a *analyzer) parseNTLMSSP(f *flow, t time.Time, body []byte) {
 			a.emitSMB(f, SMBRecord{
 				Time: t, Client: f.client.ip, Server: f.server.ip,
 				ClientPort: f.client.port, ServerPort: f.server.port,
-				Action: "ntlm_auth", Target: target,
+				Action: "ntlm_auth", Command: "SESSION_SETUP", Target: target,
 			}, "ntlm_target\x00"+strings.ToLower(target))
 		}
 	case 3: // NTLMSSP_AUTH (client -> server)
-		if len(ntlm) < 52 {
-			return
+		domain, user, workstation, ok := parseNTLMSSPType3(ntlm)
+		if !ok {
+			return msgType
 		}
-		hasFlags := len(ntlm) >= 64
-		var flagUTF16 bool
-		if hasFlags {
-			flagUTF16 = binary.LittleEndian.Uint32(ntlm[60:64])&0x00000001 != 0
-		}
-		readSecBuf := func(off int) string {
-			fLen := int(binary.LittleEndian.Uint16(ntlm[off : off+2]))
-			fOff := int(binary.LittleEndian.Uint32(ntlm[off+4 : off+8]))
-			if fLen <= 0 || fLen > 512 || fOff < 52 || fOff+fLen > len(ntlm) {
-				return ""
-			}
-			raw := ntlm[fOff : fOff+fLen]
-			u16 := flagUTF16
-			if !hasFlags {
-				u16 = looksUTF16LE(raw)
-			}
-			return decodeNTLMField(raw, u16)
-		}
-		domain := readSecBuf(28)
-		user := readSecBuf(36)
-		workstation := readSecBuf(44)
+		// Always update the flow's most recent NTLMSSP identity so subsequent
+		// SESSION_SETUP server responses correlate with the latest attempt.
+		f.smbLastDomain = domain
+		f.smbLastUser = user
+		f.smbLastWorkstation = workstation
 		if domain != "" || user != "" || workstation != "" {
 			dedup := "ntlm_auth\x00" + strings.ToLower(domain) + "\x00" + strings.ToLower(user) + "\x00" + strings.ToLower(workstation)
 			a.emitSMB(f, SMBRecord{
 				Time: t, Client: f.client.ip, Server: f.server.ip,
 				ClientPort: f.client.port, ServerPort: f.server.port,
-				Action: "ntlm_auth", Domain: domain, User: user, Workstation: workstation,
+				Action: "ntlm_auth", Command: "SESSION_SETUP", Domain: domain, User: user, Workstation: workstation,
 			}, dedup)
 		}
 	}
+	return msgType
+}
+
+func (a *analyzer) appendSMB(rec SMBRecord) bool {
+	maxSMB := a.lim.MaxSMB
+	if maxSMB <= 0 {
+		maxSMB = defaultMaxSMB
+	}
+	if len(a.an.SMB) >= maxSMB {
+		a.note("SMB record table full: further SMB operations are not reported")
+		return false
+	}
+	a.an.SMB = append(a.an.SMB, rec)
+	return true
 }
 
 func (a *analyzer) emitSMB(f *flow, rec SMBRecord, dedupKey string) {
@@ -239,16 +345,10 @@ func (a *analyzer) emitSMB(f *flow, rec SMBRecord, dedupKey string) {
 	if f.smbSeen[dedupKey] {
 		return
 	}
-	maxSMB := a.lim.MaxSMB
-	if maxSMB <= 0 {
-		maxSMB = defaultMaxSMB
-	}
-	if len(a.an.SMB) >= maxSMB {
-		a.note("SMB record table full: further SMB operations are not reported")
+	if !a.appendSMB(rec) {
 		return
 	}
 	f.smbSeen[dedupKey] = true
-	a.an.SMB = append(a.an.SMB, rec)
 }
 
 func decodeNTLMField(raw []byte, useUTF16 bool) string {

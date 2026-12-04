@@ -22,6 +22,7 @@ type ExtractedObject struct {
 	ClientPort    uint16
 	ServerPort    uint16
 	Protocol      string // "http", "http2", "smb2"
+	Host          string // HTTP Host header, when available
 	Filename      string
 	URI           string
 	ContentType   string
@@ -341,6 +342,7 @@ func (a *analyzer) recordHTTPObject(tx HTTPTransaction, hist [256]uint64, sniff,
 		ClientPort:    tx.ClientPort,
 		ServerPort:    tx.ServerPort,
 		Protocol:      "http",
+		Host:          tx.Host,
 		Filename:      fname,
 		URI:           tx.URI,
 		ContentType:   tx.ContentType,

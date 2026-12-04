@@ -518,10 +518,14 @@ func (r netPCAPTransferredExecutableOrMasquerade) Evaluate(events []model.Event)
 
 		var reason string
 		isCrit := false
+		isExecMagic := magic == "pe" || magic == "elf" || magic == "macho" ||
+			strings.Contains(magic, "windows executable") ||
+			strings.Contains(magic, "elf binary") ||
+			strings.Contains(magic, "mach-o")
 		if mismatch {
 			reason = fmt.Sprintf("payload (%s) masquerading as %q (%s)", magic, e.Extra["filename"], e.Extra["content_type"])
 			isCrit = true
-		} else if magic == "pe" || magic == "elf" || magic == "macho" {
+		} else if isExecMagic {
 			if !isVerifiedOSUpdateHost(httpHost) {
 				reason = fmt.Sprintf("binary executable (%s) transferred as %q (%d bytes)", magic, e.Extra["filename"], sz)
 			}

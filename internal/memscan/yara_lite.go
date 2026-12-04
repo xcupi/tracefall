@@ -37,9 +37,13 @@ type YaraLiteRule struct {
 	Name        string
 	Severity    string
 	Category    string
+	Technique   string
 	Description string
 	// RequireAll lists patterns that must all co-occur within MaxSpan bytes.
 	RequireAll []YaraLitePattern
+	// RequireGroups lists OR-groups of patterns where at least one pattern from
+	// EVERY group must co-occur within MaxSpan bytes (AND of OR-groups).
+	RequireGroups [][]YaraLitePattern
 	// AnyOf lists patterns of which at least MinAnyOf distinct entries must
 	// co-occur within MaxSpan bytes.
 	AnyOf []YaraLitePattern
@@ -252,6 +256,25 @@ func DefaultYaraLiteRules() []YaraLiteRule {
 			MinAnyOf: 2,
 			MaxSpan:  defaultYaraMaxSpan,
 		},
+		{
+			Name:        "linux_memfd_fileless_exec",
+			Severity:    "high",
+			Category:    "fileless_execution",
+			Technique:   "T1620",
+			Description: "Linux fileless memfd_create / syscall(319) anonymous fd execution markers (T1620)",
+			RequireGroups: [][]YaraLitePattern{
+				{
+					asciiExact("memfd_create"),
+					asciiExact("syscall(319"),
+				},
+				{
+					asciiExact("/proc/self/fd/"),
+					asciiExact("/proc/%d/fd/"),
+					asciiExact("fexecve"),
+				},
+			},
+			MaxSpan: defaultYaraMaxSpan,
+		},
 	}
 }
 
@@ -279,11 +302,12 @@ type compiledPattern struct {
 }
 
 type compiledYaraRule struct {
-	rule       YaraLiteRule
-	requireAll []compiledPattern
-	anyOf      []compiledPattern
-	minAnyOf   int
-	maxSpan    int
+	rule          YaraLiteRule
+	requireAll    []compiledPattern
+	requireGroups [][]compiledPattern
+	anyOf         []compiledPattern
+	minAnyOf      int
+	maxSpan       int
 }
 
 type yaraMatch struct {
@@ -327,13 +351,30 @@ func compileYaraLiteRules(rules []YaraLiteRule) []compiledYaraRule {
 		if !valid {
 			continue
 		}
+		var reqGroups [][]compiledPattern
+		for _, grp := range r.RequireGroups {
+			cgrp := make([]compiledPattern, 0, len(grp))
+			for _, p := range grp {
+				if cp, ok := compilePattern(p); ok {
+					cgrp = append(cgrp, cp)
+				}
+			}
+			if len(cgrp) == 0 {
+				valid = false
+				break
+			}
+			reqGroups = append(reqGroups, cgrp)
+		}
+		if !valid {
+			continue
+		}
 		anyP := make([]compiledPattern, 0, len(r.AnyOf))
 		for _, p := range r.AnyOf {
 			if cp, ok := compilePattern(p); ok {
 				anyP = append(anyP, cp)
 			}
 		}
-		if len(req) == 0 && len(anyP) == 0 {
+		if len(req) == 0 && len(reqGroups) == 0 && len(anyP) == 0 {
 			continue
 		}
 		minAny := r.MinAnyOf
@@ -361,11 +402,12 @@ func compileYaraLiteRules(rules []YaraLiteRule) []compiledYaraRule {
 		r.Name = name
 		seenNames[name] = true
 		out = append(out, compiledYaraRule{
-			rule:       r,
-			requireAll: req,
-			anyOf:      anyP,
-			minAnyOf:   minAny,
-			maxSpan:    maxSpan,
+			rule:          r,
+			requireAll:    req,
+			requireGroups: reqGroups,
+			anyOf:         anyP,
+			minAnyOf:      minAny,
+			maxSpan:       maxSpan,
 		})
 	}
 	return out
@@ -641,19 +683,34 @@ func (st *scanState) evalYaraRule(cr *compiledYaraRule, b []byte, lo, hi int, ba
 		st.evalRequireAllRule(cr, b, lo, hi, base)
 		return
 	}
+	if len(cr.requireGroups) > 0 {
+		st.evalRequireGroupsRule(cr, b, lo, hi, base)
+		return
+	}
 	st.evalAnyOfRule(cr, b, lo, hi, base)
 }
 
-func (st *scanState) evalRequireAllRule(cr *compiledYaraRule, b []byte, lo, hi int, base int64) {
-	// Fast path: find hits of the first required pattern; if absent from the
-	// entire window, skip all remaining patterns immediately.
-	anchorHits := cr.requireAll[0].collectHits(b, 0, maxYaraPatternHitsPerWindow, nil)
+func groupHasMatchIn(grp []compiledPattern, b []byte) bool {
+	for i := range grp {
+		if grp[i].hasMatchIn(b) {
+			return true
+		}
+	}
+	return false
+}
+
+func (st *scanState) evalRequireGroupsRule(cr *compiledYaraRule, b []byte, lo, hi int, base int64) {
+	// Fast path: collect hits for group 0; if absent from the entire window, skip immediately.
+	var anchorHits []patternHit
+	for i := range cr.requireGroups[0] {
+		anchorHits = cr.requireGroups[0][i].collectHits(b, i, maxYaraPatternHitsPerWindow, anchorHits)
+	}
 	if len(anchorHits) == 0 {
 		return
 	}
-	// Quick whole-window rejection for remaining required patterns.
-	for i := 1; i < len(cr.requireAll); i++ {
-		if !cr.requireAll[i].hasMatchIn(b) {
+	// Quick whole-window rejection for remaining required groups.
+	for g := 1; g < len(cr.requireGroups); g++ {
+		if !groupHasMatchIn(cr.requireGroups[g], b) {
 			return
 		}
 	}
@@ -679,7 +736,87 @@ func (st *scanState) evalRequireAllRule(cr *compiledYaraRule, b []byte, lo, hi i
 		if h.pos < lo || h.pos >= hi {
 			continue
 		}
-		if len(cr.requireAll) == 1 && cr.minAnyOf == 0 {
+		if len(cr.requireGroups) == 1 && cr.minAnyOf == 0 {
+			st.recordYaraMatch(cr.rule, base+int64(h.pos), h.enc, 1, buildRedactedYaraContext(b, h.pos, h.matchLen, h.wide))
+			continue
+		}
+		ws := h.pos - cr.maxSpan
+		if ws < 0 {
+			ws = 0
+		}
+		we := h.pos + h.matchLen + cr.maxSpan
+		if we > len(b) {
+			we = len(b)
+		}
+		sub := b[ws:we]
+		allGroupsOK := true
+		for g := 1; g < len(cr.requireGroups); g++ {
+			if !groupHasMatchIn(cr.requireGroups[g], sub) {
+				allGroupsOK = false
+				break
+			}
+		}
+		if !allGroupsOK {
+			continue
+		}
+		anyMatched := 0
+		if cr.minAnyOf > 0 {
+			for i := range cr.anyOf {
+				if cr.anyOf[i].hasMatchIn(sub) {
+					anyMatched++
+				}
+			}
+			if anyMatched < cr.minAnyOf {
+				continue
+			}
+		}
+		matchedCount := len(cr.requireGroups) + anyMatched
+		st.recordYaraMatch(cr.rule, base+int64(h.pos), h.enc, matchedCount, buildRedactedYaraContext(b, h.pos, h.matchLen, h.wide))
+	}
+}
+
+func (st *scanState) evalRequireAllRule(cr *compiledYaraRule, b []byte, lo, hi int, base int64) {
+	// Fast path: find hits of the first required pattern; if absent from the
+	// entire window, skip all remaining patterns immediately.
+	anchorHits := cr.requireAll[0].collectHits(b, 0, maxYaraPatternHitsPerWindow, nil)
+	if len(anchorHits) == 0 {
+		return
+	}
+	// Quick whole-window rejection for remaining required patterns.
+	for i := 1; i < len(cr.requireAll); i++ {
+		if !cr.requireAll[i].hasMatchIn(b) {
+			return
+		}
+	}
+	// Quick whole-window rejection for required groups if any.
+	for g := range cr.requireGroups {
+		if !groupHasMatchIn(cr.requireGroups[g], b) {
+			return
+		}
+	}
+	// Quick whole-window rejection for AnyOf patterns if required.
+	if cr.minAnyOf > 0 {
+		present := 0
+		for i := range cr.anyOf {
+			if cr.anyOf[i].hasMatchIn(b) {
+				present++
+				if present >= cr.minAnyOf {
+					break
+				}
+			}
+		}
+		if present < cr.minAnyOf {
+			return
+		}
+	}
+
+	sort.Slice(anchorHits, func(i, j int) bool { return anchorHits[i].pos < anchorHits[j].pos })
+	for _, h := range anchorHits {
+		// Ownership check: only the window owning the anchor offset records the hit.
+		if h.pos < lo || h.pos >= hi {
+			continue
+		}
+		if len(cr.requireAll) == 1 && len(cr.requireGroups) == 0 && cr.minAnyOf == 0 {
 			st.recordYaraMatch(cr.rule, base+int64(h.pos), h.enc, 1, buildRedactedYaraContext(b, h.pos, h.matchLen, h.wide))
 			continue
 		}
@@ -702,6 +839,15 @@ func (st *scanState) evalRequireAllRule(cr *compiledYaraRule, b []byte, lo, hi i
 		if !allOK {
 			continue
 		}
+		for g := range cr.requireGroups {
+			if !groupHasMatchIn(cr.requireGroups[g], sub) {
+				allOK = false
+				break
+			}
+		}
+		if !allOK {
+			continue
+		}
 		anyMatched := 0
 		if cr.minAnyOf > 0 {
 			for i := range cr.anyOf {
@@ -713,7 +859,7 @@ func (st *scanState) evalRequireAllRule(cr *compiledYaraRule, b []byte, lo, hi i
 				continue
 			}
 		}
-		matchedCount := len(cr.requireAll) + anyMatched
+		matchedCount := len(cr.requireAll) + len(cr.requireGroups) + anyMatched
 		st.recordYaraMatch(cr.rule, base+int64(h.pos), h.enc, matchedCount, buildRedactedYaraContext(b, h.pos, h.matchLen, h.wide))
 	}
 }
@@ -829,6 +975,10 @@ func (st *scanState) emitYaraMatches() error {
 		extra["yara_rule"] = m.rule.Name
 		extra["yara_category"] = m.rule.Category
 		extra["yara_severity"] = m.rule.Severity
+		if m.rule.Technique != "" {
+			extra["yara_technique"] = m.rule.Technique
+			extra["technique"] = m.rule.Technique
+		}
 		if m.rule.Description != "" {
 			extra["yara_description"] = m.rule.Description
 		}

@@ -110,7 +110,20 @@ func isVerifiedOSUpdateHost(httpHost string) bool {
 func isBenignHighEntropyMediaOrPackage(magic, httpHost, filename string) bool {
 	m := strings.ToLower(strings.TrimSpace(magic))
 	switch m {
-	case "jpeg", "jpg", "png", "gif", "webp", "ico", "woff", "woff2":
+	case "pdf", "jpeg", "jpg", "png", "gif", "webp", "ico", "woff", "woff2":
+		return true
+	}
+	for _, tok := range []string{
+		"pdf document", "jpeg image", "jpg image", "png image", "gif image",
+		"webp", "ico image", "windows icon", "woff", "woff2",
+	} {
+		if strings.Contains(m, tok) {
+			return true
+		}
+	}
+	if strings.HasPrefix(m, "pdf ") || strings.HasPrefix(m, "jpeg ") ||
+		strings.HasPrefix(m, "jpg ") || strings.HasPrefix(m, "png ") ||
+		strings.HasPrefix(m, "gif ") || strings.HasPrefix(m, "ico ") {
 		return true
 	}
 	if isVerifiedOSUpdateHost(httpHost) {

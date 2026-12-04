@@ -304,18 +304,180 @@ func (r memoryEncodedPowerShell) Evaluate(events []model.Event) []model.Finding 
 // certutil -urlcache and bitsadmin /transfer are the patterns intrusion
 // tooling reuses.
 type memoryDownloadUtility struct {
-	name     string
-	pattern  *regexp.Regexp
-	severity string
+	name          string
+	pattern       *regexp.Regexp
+	severity      string
+	requireTarget bool
 }
 
 var memoryDownloadUtilities = []memoryDownloadUtility{
-	{"certutil -urlcache", regexp.MustCompile(`(?i)\bcertutil(?:\.exe)?\b[^\r\n]*?\s-urlcache\b`), model.SeverityMedium},
-	{"bitsadmin /transfer", regexp.MustCompile(`(?i)\bbitsadmin(?:\.exe)?\b[^\r\n]*?/transfer\b`), model.SeverityMedium},
-	{"curl", regexp.MustCompile(`(?i)(?:^|[\s"';(&|])curl(?:\.exe)?\s+(?:-[a-zA-Z]|--[a-zA-Z]|["']?(?:https?|ftp|sftp|tftp)://)`), model.SeverityLow},
-	{"iwr", regexp.MustCompile(`(?i)(?:^|[\s"';(&|])iwr(?:\.exe)?\s+(?:-[a-zA-Z]|["']?https?://)`), model.SeverityMedium},
-	{"Invoke-WebRequest", regexp.MustCompile(`(?i)\bInvoke-WebRequest\b`), model.SeverityMedium},
-	{"DownloadString", regexp.MustCompile(`(?i)\bDownloadString\b`), model.SeverityMedium},
+	{"certutil -urlcache", regexp.MustCompile(`(?i)\bcertutil(?:\.exe)?\b[^\r\n]*?\s-urlcache\b`), model.SeverityMedium, false},
+	{"bitsadmin /transfer", regexp.MustCompile(`(?i)\bbitsadmin(?:\.exe)?\b[^\r\n]*?/transfer\b`), model.SeverityMedium, false},
+	{"curl", regexp.MustCompile(`(?i)(?:^|[\s"';(&|])curl(?:\.exe)?\s+`), model.SeverityLow, true},
+	{"wget", regexp.MustCompile(`(?i)(?:^|[\s"';(&|])wget(?:\.exe)?\s+`), model.SeverityLow, true},
+	{"iwr", regexp.MustCompile(`(?i)(?:^|[\s"';(&|])iwr(?:\.exe)?\s+(?:-[a-zA-Z]|["']?https?://)`), model.SeverityMedium, false},
+	{"Invoke-WebRequest", regexp.MustCompile(`(?i)\bInvoke-WebRequest\b`), model.SeverityMedium, false},
+	{"DownloadString", regexp.MustCompile(`(?i)\bDownloadString\b`), model.SeverityMedium, false},
+}
+
+var (
+	downloadTargetURLRe  = regexp.MustCompile(`(?i)^(?:https?|ftp|sftp|tftp)://[^\s]+$`)
+	downloadDomainHostRe = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$`)
+	// Common local file extensions excluded when a bare argument has no scheme or path.
+	nonDownloadDomainExts = map[string]bool{
+		"exe": true, "dll": true, "sys": true, "bat": true, "cmd": true,
+		"ps1": true, "vbs": true, "vbe": true, "js": true, "sh": true,
+		"py": true, "pl": true, "rb": true, "txt": true, "log": true,
+		"tmp": true, "out": true, "bin": true, "dat": true, "zip": true,
+		"tar": true, "gz": true, "bz2": true, "xz": true, "rar": true,
+		"7z": true, "cab": true, "msi": true, "iso": true, "img": true,
+		"dmp": true, "json": true, "xml": true, "yml": true, "yaml": true,
+		"csv": true, "ini": true, "cfg": true, "conf": true, "pem": true,
+		"crt": true, "cer": true, "der": true, "key": true, "pfx": true,
+		"p12": true, "pdf": true, "doc": true, "docx": true, "xls": true,
+		"xlsx": true, "ppt": true, "pptx": true, "html": true, "htm": true,
+		"css": true, "png": true, "jpg": true, "jpeg": true, "gif": true,
+		"svg": true, "ico": true, "so": true, "dylib": true, "elf": true,
+		"deb": true, "rpm": true, "apk": true, "jar": true, "war": true,
+		"class": true, "php": true, "asp": true, "aspx": true, "jsp": true,
+	}
+	curlValueFlags = map[string]bool{
+		"-o": true, "--output": true, "--output-document": true,
+		"-K": true, "--config": true,
+		"-c": true, "--cookie-jar": true, "-b": true, "--cookie": true,
+		"-D": true, "--dump-header": true,
+		"-E": true, "--cert": true, "--cacert": true, "--key": true,
+		"-T": true, "--upload-file": true,
+		"-w": true, "--write-out": true,
+		"-H": true, "--header": true,
+		"-A": true, "--user-agent": true,
+		"-u": true, "--user": true,
+		"-d": true, "--data": true, "--data-raw": true, "--data-binary": true,
+		"-F": true, "--form": true,
+	}
+)
+
+func isDownloadTargetArg(raw string) bool {
+	tok := strings.Trim(strings.TrimSpace(raw), "\"'(),;<>")
+	if tok == "" {
+		return false
+	}
+	if downloadTargetURLRe.MatchString(tok) {
+		return true
+	}
+	if strings.HasPrefix(tok, "/") || strings.HasPrefix(tok, "\\") ||
+		strings.HasPrefix(tok, ".") || strings.HasPrefix(tok, "~") ||
+		strings.Contains(tok, "\\") {
+		return false
+	}
+	if len(tok) >= 2 && tok[1] == ':' && ((tok[0] >= 'a' && tok[0] <= 'z') || (tok[0] >= 'A' && tok[0] <= 'Z')) {
+		return false
+	}
+	hasPath := strings.Contains(tok, "/")
+	hostPort := tok
+	if idx := strings.IndexAny(hostPort, "/?#"); idx >= 0 {
+		hostPort = hostPort[:idx]
+	}
+	if hostPort == "" {
+		return false
+	}
+	if ap, err := netip.ParseAddrPort(hostPort); err == nil && ap.Addr().IsValid() {
+		return true
+	}
+	host := hostPort
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	} else if colon := strings.LastIndexByte(host, ':'); colon > 0 && strings.IndexByte(host, ':') == colon {
+		portPart := host[colon+1:]
+		allDigits := len(portPart) > 0 && len(portPart) <= 5
+		for i := 0; i < len(portPart) && allDigits; i++ {
+			if portPart[i] < '0' || portPart[i] > '9' {
+				allDigits = false
+			}
+		}
+		if allDigits {
+			host = host[:colon]
+		}
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	if !downloadDomainHostRe.MatchString(host) {
+		return false
+	}
+	dot := strings.LastIndexByte(host, '.')
+	if dot < 0 || dot == len(host)-1 {
+		return false
+	}
+	tld := strings.ToLower(host[dot+1:])
+	if len(tld) < 2 || len(tld) > 12 {
+		return false
+	}
+	for i := 0; i < len(tld); i++ {
+		if tld[i] < 'a' || tld[i] > 'z' {
+			return false
+		}
+	}
+	if !hasPath && nonDownloadDomainExts[tld] {
+		return false
+	}
+	return true
+}
+
+func hasDownloadTargetForUtility(command string, utility memoryDownloadUtility) bool {
+	locs := utility.pattern.FindAllStringIndex(command, -1)
+	if len(locs) == 0 {
+		return false
+	}
+	isWget := utility.name == "wget"
+	for _, loc := range locs {
+		tail := command[loc[1]:]
+		if nl := strings.IndexAny(tail, "\r\n"); nl >= 0 {
+			tail = tail[:nl]
+		}
+		fields := strings.Fields(tail)
+		skipNext := false
+		for _, f := range fields {
+			if f == "|" || f == "||" || f == ";" || f == "&&" || f == "&" || f == ">" || f == ">>" {
+				break
+			}
+			endsStmt := strings.HasSuffix(f, ";") || strings.HasSuffix(f, "|") || strings.HasSuffix(f, "&&")
+			if skipNext {
+				skipNext = false
+				if endsStmt {
+					break
+				}
+				continue
+			}
+			clean := strings.Trim(f, "\"';|&")
+			if strings.HasPrefix(clean, "-") {
+				if eq := strings.IndexByte(clean, '='); eq > 0 {
+					flagName := strings.ToLower(clean[:eq])
+					if flagName == "--url" && isDownloadTargetArg(clean[eq+1:]) {
+						return true
+					}
+					if endsStmt {
+						break
+					}
+					continue
+				}
+				if curlValueFlags[clean] || (isWget && clean == "-O") {
+					skipNext = true
+				}
+				if endsStmt {
+					break
+				}
+				continue
+			}
+			if isDownloadTargetArg(f) {
+				return true
+			}
+			if endsStmt {
+				break
+			}
+		}
+	}
+	return false
 }
 
 type memoryDownloadCommand struct{}
@@ -345,7 +507,11 @@ func (r memoryDownloadCommand) Evaluate(events []model.Event) []model.Finding {
 		var names []string
 		severity := ""
 		for _, utility := range memoryDownloadUtilities {
-			if !utility.pattern.MatchString(command) {
+			if utility.requireTarget {
+				if !hasDownloadTargetForUtility(command, utility) {
+					continue
+				}
+			} else if !utility.pattern.MatchString(command) {
 				continue
 			}
 			names = append(names, utility.name)

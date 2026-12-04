@@ -29,6 +29,7 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"tracefall/internal/model"
 	"tracefall/internal/normalize"
@@ -255,16 +256,19 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 }
 
 type triageFindings struct {
-	docFormat             string
-	hasVBA                bool
-	hasXLM4               bool
-	hasExternalTemplate   bool
-	hasDDE                bool
-	hasSuspiciousDocVars  bool
-	hasSuspiciousAltText  bool
-	hasOLEEmbeddedPayload bool
+	docFormat               string
+	hasVBA                  bool
+	hasXLM4                 bool
+	hasExternalTemplate     bool
+	hasDDE                  bool
+	hasSuspiciousDocVars    bool
+	hasSuspiciousAltText    bool
+	hasOLEEmbeddedPayload   bool
+	hasMediaTrailingOverlay bool
 
-	docTimestamp time.Time
+	docTimestamp      time.Time
+	docAuthor         string
+	docLastModifiedBy string
 
 	macroModules          map[string]bool
 	autoExecHooks         map[string]bool
@@ -274,6 +278,7 @@ type triageFindings struct {
 	docVarNames           []string
 	externalTargets       []string
 	ddeCommands           []string
+	jpegTrailingOverlays  []string
 
 	decodedPreview string
 	snippetPreview string
@@ -298,7 +303,8 @@ func (tf *triageFindings) shouldEmit() bool {
 		tf.hasDDE ||
 		tf.hasSuspiciousDocVars ||
 		tf.hasSuspiciousAltText ||
-		tf.hasOLEEmbeddedPayload
+		tf.hasOLEEmbeddedPayload ||
+		tf.hasMediaTrailingOverlay
 }
 
 func (tf *triageFindings) primaryMacroType() string {
@@ -315,6 +321,10 @@ func (tf *triageFindings) primaryMacroType() string {
 		return "docvars"
 	case tf.hasSuspiciousAltText:
 		return "alt_text"
+	case tf.hasOLEEmbeddedPayload:
+		return "ole_embedded"
+	case tf.hasMediaTrailingOverlay:
+		return "media_overlay"
 	default:
 		return "ole_embedded"
 	}
@@ -412,6 +422,12 @@ func parseOOXML(data []byte) (*triageFindings, error) {
 		return buf, true
 	}
 
+	type namedZipFile struct {
+		name string
+		zf   *zip.File
+	}
+	var mediaJPEGs []namedZipFile
+
 	for _, zf := range zr.File {
 		name := strings.TrimPrefix(strings.ReplaceAll(zf.Name, `\`, "/"), "/")
 		lower := strings.ToLower(name)
@@ -469,13 +485,135 @@ func parseOOXML(data []byte) (*triageFindings, error) {
 			if !ok {
 				continue
 			}
-			if ts := parseCorePropsTimestamp(buf); !ts.IsZero() {
+			ts, author, lastModBy := parseCoreProps(buf)
+			if !ts.IsZero() {
 				tf.docTimestamp = ts
 			}
+			if author != "" {
+				tf.docAuthor = author
+			}
+			if lastModBy != "" {
+				tf.docLastModifiedBy = lastModBy
+			}
+
+		case isOOXMLMediaJPEGPath(lower):
+			mediaJPEGs = append(mediaJPEGs, namedZipFile{name: name, zf: zf})
+		}
+	}
+
+	// Inspect embedded media JPEGs after XML/VBA entries so large media files
+	// cannot starve macro or XML decompression budget.
+	for _, mj := range mediaJPEGs {
+		buf, ok := readEntry(mj.zf)
+		if !ok {
+			continue
+		}
+		if trailing := detectJPEGTrailingOverlay(buf); trailing > 0 {
+			tf.hasMediaTrailingOverlay = true
+			tf.obfuscationIndicators["media_trailing_overlay"] = true
+			tf.jpegTrailingOverlays = append(tf.jpegTrailingOverlays, fmt.Sprintf("%s:%dB", mj.name, trailing))
+			tf.addSnippet("media_overlay:"+mj.name, fmt.Sprintf("JPEG trailing overlay %d bytes after EOI", trailing))
 		}
 	}
 
 	return tf, nil
+}
+
+func isOOXMLMediaJPEGPath(lower string) bool {
+	if !strings.HasSuffix(lower, ".jpg") && !strings.HasSuffix(lower, ".jpeg") {
+		return false
+	}
+	return strings.HasPrefix(lower, "word/media/") ||
+		strings.HasPrefix(lower, "xl/media/") ||
+		strings.HasPrefix(lower, "ppt/media/")
+}
+
+const jpegTrailingOverlayThreshold = 1024
+
+// detectJPEGTrailingOverlay inspects a JPEG image for >1024 bytes appended
+// after its EOI (0xFF 0xD9) marker, a common maldoc/stego staging technique.
+func detectJPEGTrailingOverlay(data []byte) int {
+	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+		return 0
+	}
+	if eoiEnd, ok := findStructuralJPEGEOIEnd(data); ok {
+		if trailing := len(data) - eoiEnd; trailing > jpegTrailingOverlayThreshold {
+			return trailing
+		}
+		return 0
+	}
+	idx := bytes.LastIndex(data[2:], []byte{0xFF, 0xD9})
+	if idx < 0 {
+		return 0
+	}
+	eoiEnd := 2 + idx + 2
+	if trailing := len(data) - eoiEnd; trailing > jpegTrailingOverlayThreshold {
+		return trailing
+	}
+	return 0
+}
+
+// findStructuralJPEGEOIEnd walks standard JPEG segments (skipping APPn metadata
+// such as EXIF thumbnails and entropy-coded SOS scan data) to locate the byte
+// offset immediately after the main image's EOI (0xFF 0xD9) marker.
+func findStructuralJPEGEOIEnd(data []byte) (int, bool) {
+	i := 2
+	for i+1 < len(data) {
+		if data[i] != 0xFF {
+			return 0, false
+		}
+		for i < len(data) && data[i] == 0xFF {
+			i++
+		}
+		if i >= len(data) {
+			return 0, false
+		}
+		marker := data[i]
+		i++
+		if marker == 0xD9 { // EOI
+			return i, true
+		}
+		if marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+			continue
+		}
+		if i+2 > len(data) {
+			return 0, false
+		}
+		segLen := int(binary.BigEndian.Uint16(data[i : i+2]))
+		if segLen < 2 || i+segLen > len(data) {
+			return 0, false
+		}
+		i += segLen
+		if marker == 0xDA { // SOS: scan entropy-coded data until next structural marker
+			foundNext := false
+			for i+1 < len(data) {
+				idx := bytes.IndexByte(data[i:], 0xFF)
+				if idx < 0 {
+					return 0, false
+				}
+				i += idx
+				j := i + 1
+				for j < len(data) && data[j] == 0xFF {
+					j++
+				}
+				if j >= len(data) {
+					return 0, false
+				}
+				next := data[j]
+				if next == 0x00 || (next >= 0xD0 && next <= 0xD7) {
+					i = j + 1
+					continue
+				}
+				i = j - 1
+				foundNext = true
+				break
+			}
+			if !foundNext {
+				return 0, false
+			}
+		}
+	}
+	return 0, false
 }
 
 func isOOXMLRelsPath(lower string) bool {
@@ -762,10 +900,38 @@ func isSuspiciousFieldCode(cmd string) bool {
 	return false
 }
 
-func parseCorePropsTimestamp(xmlBytes []byte) time.Time {
+func parseCoreProps(xmlBytes []byte) (ts time.Time, author, lastModifiedBy string) {
 	dec := xml.NewDecoder(bytes.NewReader(xmlBytes))
 	var modified, created time.Time
 	var elem string
+	var textBuf strings.Builder
+
+	flush := func() {
+		s := strings.TrimSpace(textBuf.String())
+		textBuf.Reset()
+		if s == "" {
+			return
+		}
+		switch elem {
+		case "modified":
+			if parsed, ok := parseISO8601(s); ok {
+				modified = parsed
+			}
+		case "created":
+			if parsed, ok := parseISO8601(s); ok {
+				created = parsed
+			}
+		case "creator":
+			if author == "" {
+				author = sanitizePreview(s, maxFieldLen)
+			}
+		case "lastmodifiedby":
+			if lastModifiedBy == "" {
+				lastModifiedBy = sanitizePreview(s, maxFieldLen)
+			}
+		}
+	}
+
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -774,29 +940,22 @@ func parseCorePropsTimestamp(xmlBytes []byte) time.Time {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			elem = strings.ToLower(t.Name.Local)
+			textBuf.Reset()
 		case xml.EndElement:
+			flush()
 			elem = ""
 		case xml.CharData:
-			s := strings.TrimSpace(string(t))
-			if s == "" {
-				continue
-			}
-			switch elem {
-			case "modified":
-				if ts, ok := parseISO8601(s); ok {
-					modified = ts
-				}
-			case "created":
-				if ts, ok := parseISO8601(s); ok {
-					created = ts
-				}
+			if elem != "" {
+				textBuf.Write(t)
 			}
 		}
 	}
 	if !modified.IsZero() {
-		return modified
+		ts = modified
+	} else {
+		ts = created
 	}
-	return created
+	return ts, author, lastModifiedBy
 }
 
 func parseISO8601(s string) (time.Time, bool) {
@@ -1020,8 +1179,8 @@ func analyzeScriptText(text string, tf *triageFindings) {
 	if blobs := reBase64Blob.FindAllString(text, 6); len(blobs) > 0 {
 		for _, b := range blobs {
 			if looksLikeRealBase64(b) {
-				tf.obfuscationIndicators["base64"] = true
 				if decoded, ok := decodeBase64Readable(b); ok {
+					tf.obfuscationIndicators["base64"] = true
 					tf.setDecodedPreview(decoded)
 					for _, u := range reURL.FindAllString(decoded, 8) {
 						if !isBenignSchemaURL(u) {
@@ -1074,7 +1233,9 @@ func isSuspiciousPayloadText(val string) bool {
 	}
 	for _, b := range reBase64Blob.FindAllString(val, 4) {
 		if len(b) >= 64 && looksLikeRealBase64(b) {
-			return true
+			if _, ok := decodeBase64Readable(b); ok {
+				return true
+			}
 		}
 	}
 	return false
@@ -1161,12 +1322,15 @@ func looksLikeUTF16LE(b []byte) bool {
 }
 
 func isMostlyPrintable(s string) bool {
-	if len(s) == 0 {
+	if len(s) == 0 || !utf8.ValidString(s) {
 		return false
 	}
 	printable := 0
 	total := 0
 	for _, r := range s {
+		if r == utf8.RuneError {
+			return false
+		}
 		total++
 		if r == '\r' || r == '\n' || r == '\t' || unicode.IsPrint(r) {
 			printable++
@@ -1297,6 +1461,16 @@ func buildEvent(tf *triageFindings, logicalPath, user string) (model.Event, mode
 	if len(tf.ddeCommands) > 0 {
 		extra["dde_commands"] = clip(strings.Join(tf.ddeCommands, " | "), maxFieldLen)
 	}
+	if tf.docAuthor != "" {
+		extra["doc_author"] = clip(tf.docAuthor, maxFieldLen)
+	}
+	if tf.docLastModifiedBy != "" {
+		extra["doc_last_modified_by"] = clip(tf.docLastModifiedBy, maxFieldLen)
+	}
+	if len(tf.jpegTrailingOverlays) > 0 {
+		sort.Strings(tf.jpegTrailingOverlays)
+		extra["jpeg_trailing_overlay"] = clip(strings.Join(dedupSorted(tf.jpegTrailingOverlays), ","), maxFieldLen)
+	}
 
 	ref := "office:" + path.Base(strings.ReplaceAll(logicalPath, `\`, "/"))
 	ev := model.Event{
@@ -1320,6 +1494,15 @@ func buildEvent(tf *triageFindings, logicalPath, user string) (model.Event, mode
 		"obfuscation_indicators": obf,
 		"urls":                   urls,
 		"snippets":               tf.rawSnippets,
+	}
+	if tf.docAuthor != "" {
+		rawObj["doc_author"] = tf.docAuthor
+	}
+	if tf.docLastModifiedBy != "" {
+		rawObj["doc_last_modified_by"] = tf.docLastModifiedBy
+	}
+	if len(tf.jpegTrailingOverlays) > 0 {
+		rawObj["jpeg_trailing_overlay"] = dedupSorted(tf.jpegTrailingOverlays)
 	}
 	rawJSON, _ := json.Marshal(rawObj)
 
@@ -1367,7 +1550,7 @@ func sanitizePreview(s string, maxBytes int) string {
 			}
 			continue
 		}
-		if r < 0x20 || !unicode.IsPrint(r) {
+		if r < 0x20 || r == utf8.RuneError || !unicode.IsPrint(r) {
 			continue
 		}
 		if sb.Len()+len(string(r)) > maxBytes {

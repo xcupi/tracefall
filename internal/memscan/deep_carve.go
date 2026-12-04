@@ -1207,6 +1207,9 @@ var scriptAnchors = [][]byte{
 	[]byte("CreateFiber"),
 	[]byte("SwitchToFiber"),
 	[]byte("VirtualAlloc"),
+	[]byte("memfd_create"),
+	[]byte("/proc/self/fd/"),
+	[]byte("syscall(319"),
 }
 
 var (
@@ -1312,6 +1315,9 @@ func analyzeCarvedScript(raw string, off int64) (CarvedScript, bool) {
 	hasVAlloc := strings.Contains(low, "virtualalloc")
 	hasCreateFiber := strings.Contains(low, "createfiber")
 	hasSwitchFiber := strings.Contains(low, "switchtofiber")
+	hasMemfdCreate := strings.Contains(low, "memfd_create")
+	hasSyscall319 := strings.Contains(low, "syscall(319")
+	hasProcSelfFD := strings.Contains(low, "/proc/self/fd/")
 
 	if hasBxor {
 		inds = append(inds, "bxor")
@@ -1331,13 +1337,24 @@ func analyzeCarvedScript(raw string, off int64) (CarvedScript, bool) {
 	if hasSwitchFiber {
 		inds = append(inds, "switch_to_fiber")
 	}
+	if hasMemfdCreate {
+		inds = append(inds, "memfd_create")
+	}
+	if hasSyscall319 {
+		inds = append(inds, "syscall_319")
+	}
+	if hasProcSelfFD {
+		inds = append(inds, "proc_self_fd")
+	}
 	if len(inds) == 0 {
 		return CarvedScript{}, false
 	}
 
-	// Guard against PE import tables or plain symbol tables matching bare Win32 API names.
-	hasStrongScriptIndicator := hasBxor || hasDLFile || hasDLStr
-	hasScriptSyntax := strings.Contains(raw, "$") ||
+	// Guard against PE import tables, glibc symbol tables, or plain log paths
+	// matching bare Win32/POSIX API names.
+	hasWindowsIndicator := hasBxor || hasDLFile || hasDLStr || hasVAlloc || hasCreateFiber || hasSwitchFiber
+	hasStrongWindowsIndicator := hasBxor || hasDLFile || hasDLStr
+	hasWindowsScriptSyntax := strings.Contains(raw, "$") ||
 		strings.Contains(low, "add-type") ||
 		strings.Contains(low, "dllimport") ||
 		strings.Contains(low, "getdelegateforfunctionpointer") ||
@@ -1347,16 +1364,52 @@ func analyzeCarvedScript(raw string, off int64) (CarvedScript, bool) {
 		strings.Contains(low, "new-object") ||
 		strings.Contains(low, "invoke-") ||
 		strings.Contains(raw, "# ")
-	if !hasStrongScriptIndicator && !hasScriptSyntax {
+	windowsAccepted := hasWindowsIndicator && (hasStrongWindowsIndicator || hasWindowsScriptSyntax)
+
+	hasMemfd := hasMemfdCreate || hasSyscall319
+	hasLinuxScriptContext := strings.Contains(low, "ctypes") ||
+		strings.Contains(low, "os.exec") ||
+		strings.Contains(low, "execve") ||
+		strings.Contains(low, "fexecve") ||
+		strings.Contains(low, "urllib") ||
+		strings.Contains(low, "socket") ||
+		strings.Contains(low, "import ") ||
+		strings.Contains(low, "/bin/sh") ||
+		strings.Contains(low, "/bin/bash") ||
+		strings.Contains(low, "/proc/self/fd/") ||
+		strings.Contains(low, "/proc/%d/fd/") ||
+		strings.Contains(low, "perl") ||
+		strings.Contains(low, "python")
+	linuxMemfdAccepted := hasMemfd && hasLinuxScriptContext
+
+	hasProcFDExecToken := strings.Contains(low, "execve") ||
+		strings.Contains(low, "os.exec") ||
+		strings.Contains(low, "fexecve") ||
+		strings.Contains(low, "ctypes") ||
+		strings.Contains(low, "syscall(") ||
+		strings.Contains(low, "memfd") ||
+		strings.Contains(low, "subprocess") ||
+		strings.Contains(low, "exec {")
+	hasProcFDScriptToken := strings.Contains(low, "import ") ||
+		strings.Contains(low, "python") ||
+		strings.Contains(low, "perl") ||
+		strings.Contains(raw, "#!/") ||
+		strings.Contains(low, "def ") ||
+		strings.Contains(raw, "$") ||
+		strings.Contains(low, "urllib") ||
+		strings.Contains(low, "socket")
+	linuxProcFDAccepted := hasProcSelfFD && hasProcFDExecToken && hasProcFDScriptToken
+
+	if !windowsAccepted && !linuxMemfdAccepted && !linuxProcFDAccepted {
 		return CarvedScript{}, false
 	}
 
 	// Cleanly bound script block if a `# ` header comment is present near the start.
 	clean := raw
 	if hdrIdx := strings.Index(clean, "# "); hdrIdx > 0 && hdrIdx < 64 {
-		// Only trim leading noise before `# ` when the prefix contains no script tokens.
+		// Only trim leading noise before `# ` when the prefix contains no script tokens or shebang.
 		prefix := clean[:hdrIdx]
-		if !strings.ContainsAny(prefix, "${}();=") {
+		if !strings.ContainsAny(prefix, "${}();=#!") {
 			clean = clean[hdrIdx:]
 		}
 	}
@@ -1378,7 +1431,16 @@ func analyzeCarvedScript(raw string, off int64) (CarvedScript, bool) {
 	}
 
 	lang := "script"
-	if hasBxor || hasDLFile || hasDLStr || strings.Contains(clean, "$") || strings.Contains(low, "add-type") || strings.Contains(low, "new-object") || strings.Contains(low, "[system.") {
+	switch {
+	case hasBxor || hasDLFile || hasDLStr || strings.Contains(low, "add-type") || strings.Contains(low, "new-object") || strings.Contains(low, "[system."):
+		lang = "powershell"
+	case strings.Contains(low, "import ") || strings.Contains(low, "ctypes") || strings.Contains(low, "os.exec") || strings.Contains(low, "urllib") || strings.Contains(low, "python"):
+		lang = "python"
+	case strings.Contains(low, "#!/usr/bin/perl") || strings.Contains(low, "use strict") || strings.Contains(low, "perl"):
+		lang = "perl"
+	case strings.Contains(low, "#!/bin/sh") || strings.Contains(low, "#!/bin/bash") || strings.Contains(low, "#!/usr/bin/env bash") || strings.Contains(low, "#!/usr/bin/env sh"):
+		lang = "shell"
+	case strings.Contains(clean, "$"):
 		lang = "powershell"
 	}
 

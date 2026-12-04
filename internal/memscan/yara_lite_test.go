@@ -273,3 +273,45 @@ func TestYaraLite_DisableOptionAndCap(t *testing.T) {
 		t.Fatal("expected rep.Capped[EventYaraMatch] == true")
 	}
 }
+
+func TestYaraLite_LinuxMemfdFilelessExec(t *testing.T) {
+	// 1. Positive: Python memfd_create + /proc/self/fd/ in the same memory window.
+	const size = 256 << 10
+	img1 := imageBuffer(size, 0)
+	putAt(t, img1, 0x1000, ascii("import os; fd = os.memfd_create('x', 0); os.execv(f'/proc/self/fd/{fd}', ['x'])"))
+
+	rep1, evs1 := scanFixture(t, img1, []Span{{Off: 0, Len: size}}, baseOptions())
+	if rep1.Counts[EventYaraMatch] != 1 {
+		t.Fatalf("positive memfd_create+/proc/self/fd/ Counts[%s] = %d, want 1", EventYaraMatch, rep1.Counts[EventYaraMatch])
+	}
+	e1 := findYaraEvent(t, evs1, "linux_memfd_fileless_exec")
+	if e1.Extra["yara_severity"] != "high" {
+		t.Errorf("yara_severity = %q, want high", e1.Extra["yara_severity"])
+	}
+	if e1.Extra["technique"] != "T1620" || e1.Extra["yara_technique"] != "T1620" {
+		t.Errorf("technique=%q yara_technique=%q, want T1620", e1.Extra["technique"], e1.Extra["yara_technique"])
+	}
+
+	// 2. Positive: syscall(319 + fexecve (and /proc/%d/fd/) within MaxSpan.
+	img2 := imageBuffer(size, 0)
+	putAt(t, img2, 0x2000, ascii("fd = libc.syscall(319, b'', 1)"))
+	putAt(t, img2, 0x2100, ascii("libc.fexecve(fd, argv, envp)"))
+	rep2, evs2 := scanFixture(t, img2, []Span{{Off: 0, Len: size}}, baseOptions())
+	if rep2.Counts[EventYaraMatch] != 1 {
+		t.Fatalf("positive syscall(319+fexecve Counts[%s] = %d, want 1", EventYaraMatch, rep2.Counts[EventYaraMatch])
+	}
+	_ = findYaraEvent(t, evs2, "linux_memfd_fileless_exec")
+
+	// 3. Negative: bare glibc symbol "memfd_create" alone, or creation-only / exec-only / out-of-span tokens -> 0 matches.
+	imgNeg := imageBuffer(size, 0)
+	putAt(t, imgNeg, 0x01000, ascii("libc.so.6\x00memfd_create\x00"))
+	putAt(t, imgNeg, 0x15000, ascii("memfd_create syscall(319"))    // creation group only, no exec indicator nearby
+	putAt(t, imgNeg, 0x2a000, ascii("/proc/self/fd/ fexecve"))      // exec group only, no memfd creation nearby
+	putAt(t, imgNeg, 0x3e000, ascii("/proc/%d/fd/"))                // > 64 KiB from previous creation indicator
+
+	repNeg, evsNeg := scanFixture(t, imgNeg, []Span{{Off: 0, Len: size}}, baseOptions())
+	yaraNeg := eventsOfType(evsNeg, EventYaraMatch)
+	if len(yaraNeg) != 0 || repNeg.Counts[EventYaraMatch] != 0 {
+		t.Fatalf("negative Linux memfd fixture produced false-positive YARA matches: %+v", yaraNeg)
+	}
+}

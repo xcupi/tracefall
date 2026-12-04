@@ -497,6 +497,10 @@ var stagingScriptExts = map[string]bool{
 	".vbe": true, ".hta": true, ".sh": true, ".py": true,
 }
 
+var wshDropperScriptExts = map[string]bool{
+	".js": true, ".jse": true, ".wsf": true,
+}
+
 var stagingScriptMIMEs = []string{
 	"application/x-msdos-program",
 	"application/x-bat",
@@ -517,9 +521,66 @@ var highRiskScriptIndicators = map[string]bool{
 	"downloadstring":    true,
 	"base64":            true,
 	"wscript":           true,
+	"cscript":           true,
+	"activexobject":     true,
+	"wscript.shell":     true,
 	"regsvr32":          true,
 	"rundll32":          true,
 	"schtasks":          true,
+}
+
+var wshDropperHighRiskIndicators = []string{
+	"powershell",
+	"cmd.exe",
+	"wscript",
+	"cscript",
+	"mshta",
+	"activexobject",
+	"wscript.shell",
+	"invoke-expression",
+	"downloadstring",
+	"certutil",
+	"bitsadmin",
+}
+
+var scriptClientUATokens = []string{
+	"powershell",
+	"curl",
+	"wget",
+	"python",
+	"bits",
+	"certutil",
+	"winhttp",
+	"msxml",
+}
+
+func isScriptOrCLIClientUA(ua string) bool {
+	low := strings.ToLower(strings.TrimSpace(ua))
+	if low == "" {
+		return false
+	}
+	for _, tok := range scriptClientUATokens {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchWSHDropperIndicators(indicatorsRaw, bodyPreview string) []string {
+	var matched []string
+	seen := make(map[string]bool)
+	indLow := strings.ToLower(indicatorsRaw)
+	bodyLow := strings.ToLower(bodyPreview)
+	for _, tok := range wshDropperHighRiskIndicators {
+		if (indLow != "" && strings.Contains(indLow, tok)) || (bodyLow != "" && strings.Contains(bodyLow, tok)) {
+			if !seen[tok] {
+				seen[tok] = true
+				matched = append(matched, tok)
+			}
+		}
+	}
+	return matched
 }
 
 func (r networkHTTPPlaintextScriptStagingRule) Evaluate(events []model.Event) []model.Finding {
@@ -554,6 +615,7 @@ func (r networkHTTPPlaintextScriptStagingRule) Evaluate(events []model.Event) []
 		ct := strings.ToLower(strings.TrimSpace(e.Extra["content_type"]))
 
 		isScriptExt := stagingScriptExts[ext]
+		isWSHExt := wshDropperScriptExts[ext]
 		isScriptMIME := false
 		for _, m := range stagingScriptMIMEs {
 			if strings.Contains(ct, m) {
@@ -561,11 +623,12 @@ func (r networkHTTPPlaintextScriptStagingRule) Evaluate(events []model.Event) []
 				break
 			}
 		}
-		if !isScriptExt && !isScriptMIME {
+		if !isScriptExt && !isScriptMIME && !isWSHExt {
 			continue
 		}
 
 		indicatorsRaw := strings.TrimSpace(e.Extra["script_indicators"])
+		bodyPreview := strings.TrimSpace(e.Extra["body_preview"])
 		hasHighRiskInd := false
 		if indicatorsRaw != "" {
 			for _, tok := range strings.Split(indicatorsRaw, ",") {
@@ -585,8 +648,18 @@ func (r networkHTTPPlaintextScriptStagingRule) Evaluate(events []model.Event) []
 		}
 		isIPLiteral := net.ParseIP(strings.Trim(hostNoPort, "[]")) != nil
 		nonStdPort := dstPort != 0 && dstPort != 80 && dstPort != 443
+		isScriptUA := isScriptOrCLIClientUA(e.Extra["user_agent"])
 
-		if !hasHighRiskInd && !isIPLiteral && !nonStdPort {
+		if isWSHExt && !isScriptExt && !isScriptMIME {
+			wshMatches := matchWSHDropperIndicators(indicatorsRaw, bodyPreview)
+			if len(wshMatches) == 0 || (!nonStdPort && !isIPLiteral && !isScriptUA) {
+				continue
+			}
+			hasHighRiskInd = true
+			if indicatorsRaw == "" {
+				indicatorsRaw = strings.Join(wshMatches, ",")
+			}
+		} else if !hasHighRiskInd && !isIPLiteral && !nonStdPort {
 			continue
 		}
 

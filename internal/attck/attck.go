@@ -1042,6 +1042,11 @@ var registry = map[string]Technique{
 		Tactic: "Credential Access",
 		URL:    "https://attack.mitre.org/techniques/T1552/001/",
 	},
+	"T1074.002": {
+		ID: "T1074.002", Name: "Data Staged: Remote Data Staging",
+		Tactic: "Collection",
+		URL:    "https://attack.mitre.org/techniques/T1074/002/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.

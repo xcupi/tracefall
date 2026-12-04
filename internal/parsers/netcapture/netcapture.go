@@ -357,6 +357,9 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			}
 		}
 		set("referrer", h.Referrer)
+		set("ntlm_user", h.NTLMUser)
+		set("ntlm_domain", h.NTLMDomain)
+		set("ntlm_workstation", h.NTLMWorkstation)
 		set("content_type", h.ContentType)
 		set("content_encoding", h.ContentEncoding)
 		set("filename", firstNonEmpty(h.Disposition, urlFileName(h.URI)))
@@ -429,6 +432,7 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		}
 		b.add(model.Event{
 			Timestamp: ts.UTC(), EventType: model.EventWebRequest,
+			User: h.NTLMUser,
 			NetworkSource: h.Client.String(), NetworkDest: h.Server.String(), NetworkDestPort: int(h.ServerPort), Extra: ex,
 		}, fmt.Sprintf("http:%d", i+1),
 			fmt.Sprintf("%s %s%s -> %d %s sha256=%s", h.Method, h.Host, h.URI, h.Status, h.Signature, h.BodySHA256))
@@ -436,25 +440,37 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 
 	// ---- SMB2 operations
 	for i, sm := range an.SMB {
+		meaning := "an SMB2 protocol operation or NTLM message observed on the wire; the capture does not show whether the server granted access"
+		if sm.HasStatus {
+			meaning = "an SMB2 SESSION_SETUP server response status observed on the wire"
+		}
 		ex := map[string]string{
 			"protocol":    "tcp",
 			"application": "smb2",
 			"smb_event":   "true",
 			"smb_action":  sm.Action,
 			"client_port": port(sm.ClientPort),
-			"meaning":     "an SMB2 protocol operation or NTLM message observed on the wire; the capture does not show whether the server granted access",
+			"meaning":     meaning,
 		}
 		set := func(k, v string) {
 			if v != "" {
 				ex[k] = v
 			}
 		}
+		set("smb_command", sm.Command)
 		set("smb_share", sm.Share)
 		set("smb_file", sm.File)
 		set("smb_user", sm.User)
 		set("smb_domain", sm.Domain)
 		set("smb_workstation", sm.Workstation)
 		set("smb_target", sm.Target)
+		set("ntlm_user", sm.User)
+		set("ntlm_domain", sm.Domain)
+		set("ntlm_workstation", sm.Workstation)
+		if sm.HasStatus {
+			ex["smb_ntstatus"] = fmt.Sprintf("0x%08x", sm.StatusCode)
+			set("smb_status_name", sm.StatusName)
+		}
 		raw := fmt.Sprintf("smb2 %s %s:%d -> %s:%d", sm.Action, sm.Client, sm.ClientPort, sm.Server, sm.ServerPort)
 		switch sm.Action {
 		case "tree_connect":
@@ -470,6 +486,17 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			}
 			if sm.Target != "" {
 				raw += " target=" + sm.Target
+			}
+		case "session_setup_response":
+			raw += fmt.Sprintf(" status=0x%08x", sm.StatusCode)
+			if sm.StatusName != "" {
+				raw += "(" + sm.StatusName + ")"
+			}
+			if sm.Domain != "" || sm.User != "" {
+				raw += fmt.Sprintf(" user=%s\\%s", sm.Domain, sm.User)
+			}
+			if sm.Workstation != "" {
+				raw += " workstation=" + sm.Workstation
 			}
 		}
 		b.add(model.Event{
@@ -935,6 +962,9 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			"sha256":         obj.SHA256,
 			"entropy":        fmt.Sprintf("%.3f", obj.Entropy),
 			"magic_mismatch": strconv.FormatBool(obj.MagicMismatch),
+		}
+		if obj.Host != "" {
+			ex["http_host"] = obj.Host
 		}
 		summary := fmt.Sprintf("PCAP %s object %q magic=%s ct=%s size=%d entropy=%.3f mismatch=%t sha256=%s",
 			obj.Protocol, obj.Filename, obj.MagicType, obj.ContentType, obj.Size, obj.Entropy, obj.MagicMismatch, obj.SHA256)

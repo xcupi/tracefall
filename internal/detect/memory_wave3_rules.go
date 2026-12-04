@@ -261,10 +261,12 @@ func (r artifactMinidumpAnomalousRegion) Evaluate(events []model.Event) []model.
 		sourceKey    string
 	}
 	type group struct {
-		rwxCount    int
-		rwxSamples  map[string]bool
-		suspModules map[string]bool
-		events      []model.Event
+		rwxCount            int
+		rwxSamples          map[string]bool
+		unbackedExecCount   int
+		unbackedExecSamples map[string]bool
+		suspModules         map[string]bool
+		events              []model.Event
 	}
 
 	groups := map[key]*group{}
@@ -280,8 +282,9 @@ func (r artifactMinidumpAnomalousRegion) Evaluate(events []model.Event) []model.
 		g := groups[k]
 		if g == nil {
 			g = &group{
-				rwxSamples:  map[string]bool{},
-				suspModules: map[string]bool{},
+				rwxSamples:          map[string]bool{},
+				unbackedExecSamples: map[string]bool{},
+				suspModules:         map[string]bool{},
 			}
 			groups[k] = g
 			keys = append(keys, k)
@@ -292,20 +295,35 @@ func (r artifactMinidumpAnomalousRegion) Evaluate(events []model.Event) []model.
 	for _, e := range events {
 		switch e.EventType {
 		case eventMinidumpMemoryRegion:
-			if !strings.EqualFold(strings.TrimSpace(e.Extra["region_anomaly"]), "private_rwx") {
+			anomaly := strings.ToLower(strings.TrimSpace(e.Extra["region_anomaly"]))
+			if anomaly != "private_rwx" && anomaly != "unbacked_exec" {
 				continue
 			}
+			szStr := strings.TrimSpace(e.Extra["region_size"])
+			if anomaly == "unbacked_exec" {
+				sz, err := strconv.ParseUint(szStr, 0, 64)
+				if err != nil || sz < 4096 {
+					continue
+				}
+			}
 			g := ensureGroup(e)
-			g.rwxCount++
 			sample := firstNonEmptyStr(e.Extra["base_address"], "unknown-base")
-			if sz := strings.TrimSpace(e.Extra["region_size"]); sz != "" {
-				sample += "/" + sz
+			if szStr != "" {
+				sample += "/" + szStr
 			}
 			if prot := strings.TrimSpace(e.Extra["protect"]); prot != "" {
 				sample += " (" + prot + ")"
 			}
-			if len(g.rwxSamples) < 6 {
-				g.rwxSamples[truncate(cmdsem.Redact(sample), 80)] = true
+			if anomaly == "private_rwx" {
+				g.rwxCount++
+				if len(g.rwxSamples) < 6 {
+					g.rwxSamples[truncate(cmdsem.Redact(sample), 80)] = true
+				}
+			} else {
+				g.unbackedExecCount++
+				if len(g.unbackedExecSamples) < 6 {
+					g.unbackedExecSamples[truncate(cmdsem.Redact(sample), 80)] = true
+				}
 			}
 			g.events = append(g.events, e)
 
@@ -348,25 +366,38 @@ func (r artifactMinidumpAnomalousRegion) Evaluate(events []model.Event) []model.
 			samples := sortedMapKeys(g.rwxSamples)
 			parts = append(parts, fmt.Sprintf("%d private RWX memory region(s) [%s]", g.rwxCount, strings.Join(samples, ", ")))
 		}
+		if g.unbackedExecCount > 0 {
+			samples := sortedMapKeys(g.unbackedExecSamples)
+			parts = append(parts, fmt.Sprintf("%d unbacked private executable (RX) memory region(s) [%s]", g.unbackedExecCount, strings.Join(samples, ", ")))
+		}
 		if len(g.suspModules) > 0 {
 			mods := sortedMapKeys(g.suspModules)
 			parts = append(parts, fmt.Sprintf("%d suspicious loaded module(s) [%s]", len(mods), strings.Join(mods, "; ")))
 		}
 
 		title := "Minidump anomalous executable memory or suspicious loaded module"
-		if g.rwxCount > 0 && len(g.suspModules) == 0 {
+		if g.rwxCount > 0 && g.unbackedExecCount == 0 && len(g.suspModules) == 0 {
 			title = fmt.Sprintf("Minidump private RWX memory region(s) detected (%d)", g.rwxCount)
-		} else if g.rwxCount == 0 && len(g.suspModules) > 0 {
+		} else if g.unbackedExecCount > 0 && g.rwxCount == 0 && len(g.suspModules) == 0 {
+			title = fmt.Sprintf("Minidump unbacked private executable memory region(s) detected (%d)", g.unbackedExecCount)
+		} else if g.rwxCount == 0 && g.unbackedExecCount == 0 && len(g.suspModules) > 0 {
 			title = fmt.Sprintf("Minidump suspicious loaded module(s) detected (%d)", len(g.suspModules))
+		}
+
+		sev := model.SeverityMedium
+		conf := model.ConfidenceMedium
+		if g.rwxCount > 0 || len(g.suspModules) > 0 {
+			sev = model.SeverityHigh
+			conf = model.ConfidenceHigh
 		}
 
 		desc := fmt.Sprintf(
 			"Process minidump %q on host %s (timestamp %s) contained %s. "+
-				"Private PAGE_EXECUTE_READWRITE memory regions and modules loaded from staging/temp paths or known offensive DLLs/drivers indicate in-memory code injection or DLL hijacking (T1055, T1055.001).",
+				"Private PAGE_EXECUTE_READWRITE or unbacked MEM_PRIVATE PAGE_EXECUTE_READ memory regions (typical of reflective loaders transitioning RW -> RX) and modules loaded from staging/temp paths or known offensive DLLs/drivers indicate in-memory code injection or DLL hijacking (T1055, T1055.001).",
 			srcDisp, orDash(first.Host), fmtTime(first.Timestamp), strings.Join(parts, " and "))
 
 		out = append(out, newFinding(first.CaseID, r.ID(), title,
-			model.SeverityHigh, model.ConfidenceHigh, desc,
+			sev, conf, desc,
 			[]string{"T1055", "T1055.001"}, capEvents(g.events)))
 	}
 	return out
