@@ -529,7 +529,7 @@ func (r netPCAPTransferredExecutableOrMasquerade) Evaluate(events []model.Event)
 			if !isVerifiedOSUpdateHost(httpHost) {
 				reason = fmt.Sprintf("binary executable (%s) transferred as %q (%d bytes)", magic, e.Extra["filename"], sz)
 			}
-		} else if sz >= 8192 && ent >= 7.5 && !isBenignHighEntropyMediaOrPackage(magic, httpHost, e.Extra["filename"]) {
+		} else if sz >= 8192 && ent >= 7.5 && !isBenignHighEntropyMediaOrPackage(magic, httpHost, e.Extra["filename"], e.Extra["content_type"]) {
 			reason = fmt.Sprintf("high-entropy (%0.2f) payload %q (%d bytes)", ent, e.Extra["filename"], sz)
 		}
 		if reason == "" {

@@ -252,6 +252,12 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 	if len(an.Redis) > 0 {
 		sum["redis_commands"] = strconv.Itoa(len(an.Redis))
 	}
+	if len(an.PJL) > 0 {
+		sum["pjl_commands"] = strconv.Itoa(len(an.PJL))
+	}
+	if len(an.SIP) > 0 {
+		sum["sip_messages"] = strconv.Itoa(len(an.SIP))
+	}
 	if omitted > 0 {
 		sum["conversations_omitted"] = strconv.Itoa(omitted)
 	}
@@ -363,6 +369,10 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		set("ntlm_user", h.NTLMUser)
 		set("ntlm_domain", h.NTLMDomain)
 		set("ntlm_workstation", h.NTLMWorkstation)
+		if h.BasicAuthPresent {
+			ex["http_basic_auth_present"] = "true"
+			set("http_basic_auth_user", h.BasicAuthUser)
+		}
 		set("content_type", h.ContentType)
 		set("content_encoding", h.ContentEncoding)
 		set("filename", firstNonEmpty(h.Disposition, urlFileName(h.URI)))
@@ -433,9 +443,13 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		if ts.IsZero() {
 			ts = h.ResponseAt
 		}
+		evUser := h.NTLMUser
+		if evUser == "" && h.BasicAuthPresent && h.BasicAuthUser != "" {
+			evUser = h.BasicAuthUser
+		}
 		b.add(model.Event{
 			Timestamp: ts.UTC(), EventType: model.EventWebRequest,
-			User: h.NTLMUser,
+			User:          evUser,
 			NetworkSource: h.Client.String(), NetworkDest: h.Server.String(), NetworkDestPort: int(h.ServerPort), Extra: ex,
 		}, fmt.Sprintf("http:%d", i+1),
 			fmt.Sprintf("%s %s%s -> %d %s sha256=%s", h.Method, h.Host, h.URI, h.Status, h.Signature, h.BodySHA256))
@@ -568,7 +582,7 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			fmt.Sprintf("tls %s:%d -> %s:%d sni=%s ja3=%s ja4=%s ja3s=%s", tl.Client, tl.ClientPort, tl.Server, tl.ServerPort, tl.ServerName, tl.JA3, tl.JA4, tl.JA3S))
 	}
 
-	// ---- FTP commands (PASS arguments are never stored)
+	// ---- FTP commands & auth responses (PASS arguments are never stored)
 	for i, ft := range an.FTP {
 		evType := model.EventNetworkConnection
 		if ft.Command == "RETR" || ft.Command == "STOR" || ft.Command == "APPE" {
@@ -586,17 +600,36 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 				ex["filename"] = ft.Arg
 			}
 		}
+		if ft.ResponseCode > 0 {
+			ex["ftp_response_code"] = strconv.Itoa(ft.ResponseCode)
+		}
+		if ft.ResponseMsg != "" {
+			ex["ftp_response_msg"] = ft.ResponseMsg
+		}
+		switch ft.Command {
+		case "AUTH_OK":
+			ex["ftp_auth_status"] = "success"
+		case "AUTH_FAIL":
+			ex["ftp_auth_status"] = "failure"
+		}
+		filePath := ft.Arg
+		if ft.Command == "AUTH_OK" || ft.Command == "AUTH_FAIL" {
+			filePath = ""
+		}
+		raw := fmt.Sprintf("ftp %s:%d -> %s:%d user=%s cmd=%s arg=%s", ft.Client, ft.ClientPort, ft.Server, ft.ServerPort, ft.User, ft.Command, ft.Arg)
+		if ft.ResponseCode > 0 {
+			raw += fmt.Sprintf(" code=%d", ft.ResponseCode)
+		}
 		b.add(model.Event{
 			Timestamp:       ft.Time.UTC(),
 			User:            ft.User,
 			EventType:       evType,
-			FilePath:        ft.Arg,
+			FilePath:        filePath,
 			NetworkSource:   ft.Client.String(),
 			NetworkDest:     ft.Server.String(),
 			NetworkDestPort: int(ft.ServerPort),
 			Extra:           ex,
-		}, fmt.Sprintf("ftp:%d", i+1),
-			fmt.Sprintf("ftp %s:%d -> %s:%d user=%s cmd=%s arg=%s", ft.Client, ft.ClientPort, ft.Server, ft.ServerPort, ft.User, ft.Command, ft.Arg))
+		}, fmt.Sprintf("ftp:%d", i+1), raw)
 	}
 
 	// ---- SMTP mail transactions
@@ -1148,6 +1181,97 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			NetworkDestPort: int(rd.ServerPort),
 			Extra:           ex,
 		}, fmt.Sprintf("redis:%d", i+1), summary)
+	}
+
+	// ---- JetDirect / PJL commands & printer responses (TCP/9100 or UEL/@PJL)
+	for i, pj := range an.PJL {
+		ex := map[string]string{
+			"protocol":      "pjl",
+			"client_port":   port(pj.ClientPort),
+			"server_port":   port(pj.ServerPort),
+			"pjl_command":   pj.Command,
+			"pjl_direction": pj.Direction,
+		}
+		set := func(k, v string) {
+			if v != "" {
+				ex[k] = v
+			}
+		}
+		set("pjl_path", pj.Path)
+		if pj.Size > 0 {
+			ex["pjl_size"] = strconv.FormatInt(pj.Size, 10)
+		}
+		if pj.Offset > 0 {
+			ex["pjl_offset"] = strconv.FormatInt(pj.Offset, 10)
+		}
+		set("pjl_detail", pj.Detail)
+		cmdLine := pj.Command
+		if pj.Path != "" {
+			cmdLine += " " + pj.Path
+		} else if pj.Detail != "" {
+			cmdLine += " " + pj.Detail
+		}
+		summary := fmt.Sprintf("pjl %s %s %s:%d -> %s:%d path=%q size=%d detail=%q",
+			pj.Direction, pj.Command, pj.Client, pj.ClientPort, pj.Server, pj.ServerPort, pj.Path, pj.Size, pj.Detail)
+		b.add(model.Event{
+			Timestamp:       pj.Time.UTC(),
+			EventType:       model.EventNetworkPJL,
+			FilePath:        pj.Path,
+			CommandLine:     cmdLine,
+			NetworkSource:   pj.Client.String(),
+			NetworkDest:     pj.Server.String(),
+			NetworkDestPort: int(pj.ServerPort),
+			Extra:           ex,
+		}, fmt.Sprintf("pjl:%d", i+1), summary)
+	}
+
+	// ---- SIP / VoIP signaling messages (UDP/TCP 5060/5061 or SIP signature)
+	for i, sp := range an.SIP {
+		ex := map[string]string{
+			"protocol":        "sip",
+			"transport_proto": proto(sp.Proto),
+			"client_port":     port(sp.ClientPort),
+			"server_port":     port(sp.ServerPort),
+			"sip_is_response": strconv.FormatBool(sp.IsResponse),
+		}
+		set := func(k, v string) {
+			if v != "" {
+				ex[k] = v
+			}
+		}
+		set("sip_method", sp.Method)
+		if sp.StatusCode > 0 {
+			ex["sip_status"] = strconv.Itoa(sp.StatusCode)
+		}
+		set("sip_reason", sp.Reason)
+		set("sip_request_uri", sp.RequestURI)
+		set("sip_from", sp.From)
+		set("sip_to", sp.To)
+		set("sip_call_id", sp.CallID)
+		set("sip_user_agent", sp.UserAgent)
+		set("sip_cseq", sp.CSeq)
+		set("sip_auth_user", sp.AuthUser)
+		set("sdp_media_ip", sp.SDPMediaIP)
+		if sp.SDPMediaPort > 0 {
+			ex["sdp_media_port"] = port(sp.SDPMediaPort)
+		}
+		var summary string
+		if sp.IsResponse {
+			summary = fmt.Sprintf("sip/%s %d %s %s:%d <- %s:%d from=%q to=%q call_id=%q",
+				proto(sp.Proto), sp.StatusCode, sp.Reason, sp.Client, sp.ClientPort, sp.Server, sp.ServerPort, sp.From, sp.To, sp.CallID)
+		} else {
+			summary = fmt.Sprintf("sip/%s %s %s %s:%d -> %s:%d from=%q to=%q call_id=%q",
+				proto(sp.Proto), sp.Method, sp.RequestURI, sp.Client, sp.ClientPort, sp.Server, sp.ServerPort, sp.From, sp.To, sp.CallID)
+		}
+		b.add(model.Event{
+			Timestamp:       sp.Time.UTC(),
+			EventType:       model.EventNetworkSIP,
+			User:            sp.AuthUser,
+			NetworkSource:   sp.Client.String(),
+			NetworkDest:     sp.Server.String(),
+			NetworkDestPort: int(sp.ServerPort),
+			Extra:           ex,
+		}, fmt.Sprintf("sip:%d", i+1), summary)
 	}
 	return b.out
 }

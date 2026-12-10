@@ -31,6 +31,7 @@ const (
 	maxHeaderValue          = 2048
 	maxCookieHeaderBytes    = 8192
 	maxAuthHeaderBytes      = 8192
+	maxBasicAuthTokenBytes  = 512
 	maxReqBodyPreview       = 1024
 	maxReqBodyInspect       = 32 << 10
 	largePOSTBodyThreshold  = 64 << 10
@@ -68,7 +69,9 @@ type msg struct {
 	method, uri, host, ua, ref          string
 	cookie                              string
 	ntlmUser, ntlmDomain, ntlmWorkstation string
-	upgrade, origin                     string
+	basicAuthUser                         string
+	basicAuthPresent                      bool
+	upgrade, origin                       string
 	secWebSocketKey            string
 	capturePreview             bool
 	reqBodyBuf                 []byte
@@ -413,6 +416,9 @@ func (a *analyzer) httpHeaders(f *flow, dir *httpDir, head []byte) bool {
 			if dir.isReq {
 				if dom, usr, wks, ok := parseHTTPAuthorizationNTLM(val); ok && (dom != "" || usr != "" || wks != "") {
 					m.ntlmDomain, m.ntlmUser, m.ntlmWorkstation = dom, usr, wks
+				} else if usr, present := parseHTTPAuthorizationBasic(val); present {
+					m.basicAuthUser = usr
+					m.basicAuthPresent = true
 				}
 			}
 		case "content-type":
@@ -550,6 +556,63 @@ func parseHTTPAuthorizationNTLM(val string) (domain, user, workstation string, o
 	return parseNTLMSSPType3(raw)
 }
 
+// parseHTTPAuthorizationBasic inspects HTTP Authorization: Basic <b64>
+// headers (token bounded to <= 512 bytes) and decodes ONLY the username
+// portion before the first ':'. Plaintext passwords are never stored.
+func parseHTTPAuthorizationBasic(val string) (user string, present bool) {
+	val = strings.TrimSpace(val)
+	sep := strings.IndexAny(val, " \t")
+	if sep <= 0 {
+		return "", false
+	}
+	if !strings.EqualFold(val[:sep], "Basic") {
+		return "", false
+	}
+	tok := strings.TrimSpace(val[sep+1:])
+	if tok == "" {
+		return "", false
+	}
+	if len(tok) > maxBasicAuthTokenBytes {
+		return "", true
+	}
+	raw, err := base64.StdEncoding.DecodeString(tok)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(tok, "="))
+		if err != nil {
+			return "", true
+		}
+	}
+	if len(raw) == 0 || len(raw) > maxBasicAuthTokenBytes {
+		return "", true
+	}
+	usr, _, ok := strings.Cut(string(raw), ":")
+	if !ok {
+		return "", true
+	}
+	return sanitizeHeader(usr), true
+}
+
+func sanitizeHeader(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	const maxLen = 256
+	var b strings.Builder
+	b.Grow(min(len(s), maxLen))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f {
+			continue
+		}
+		b.WriteByte(c)
+		if b.Len() >= maxLen {
+			break
+		}
+	}
+	return strings.TrimSpace(clipBounded(b.String(), maxLen))
+}
+
 // httpDone finishes the message being parsed.
 func (a *analyzer) httpDone(f *flow, dir *httpDir, t time.Time) {
 	m := dir.cur
@@ -592,6 +655,7 @@ func (a *analyzer) emitResponse(f *flow, m *msg, t time.Time) {
 		r := m.req
 		tx.RequestAt, tx.Method, tx.URI, tx.Host, tx.UserAgent, tx.Referrer = r.start, r.method, r.uri, r.host, r.ua, r.ref
 		tx.NTLMUser, tx.NTLMDomain, tx.NTLMWorkstation = r.ntlmUser, r.ntlmDomain, r.ntlmWorkstation
+		tx.BasicAuthUser, tx.BasicAuthPresent = r.basicAuthUser, r.basicAuthPresent
 		tx.RequestBodySize = r.size
 		tx.RequestBodySHA256 = r.reqBodyHex
 		applyHTTPRequestDeepInspection(&tx, r.cookie, r.reqBodyBuf)
@@ -659,6 +723,7 @@ func (a *analyzer) endFlow(f *flow, t time.Time, why string) {
 			RequestAt: r.start, Client: f.client.ip, Server: f.server.ip, ClientPort: f.client.port, ServerPort: f.server.port,
 			Method: r.method, URI: r.uri, Host: r.host, UserAgent: r.ua, Referrer: r.ref,
 			NTLMUser: r.ntlmUser, NTLMDomain: r.ntlmDomain, NTLMWorkstation: r.ntlmWorkstation,
+			BasicAuthUser: r.basicAuthUser, BasicAuthPresent: r.basicAuthPresent,
 			RequestBodySize: r.size, RequestBodySHA256: r.reqBodyHex, ResponseAbsent: true,
 			Incomplete: "no response in the capture",
 		}

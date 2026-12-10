@@ -36,6 +36,8 @@ type Limits struct {
 	MaxLDAPOps       int
 	MaxMySQL         int
 	MaxRedis         int
+	MaxPJL           int
+	MaxSIP           int
 	KeyLog           *KeyLog // optional read-only SSLKEYLOGFILE secrets
 }
 
@@ -49,6 +51,7 @@ func DefaultLimits() Limits {
 		MaxTDS: defaultMaxTDS, MaxHTTP2: defaultMaxHTTP2, MaxTunnels: defaultMaxTunnels, MaxObjects: defaultMaxObjects,
 		MaxReverseShells: defaultMaxRevShells, MaxWebSockets: defaultMaxWebSockets,
 		MaxLDAPOps: defaultMaxLDAPOps, MaxMySQL: defaultMaxMySQL, MaxRedis: defaultMaxRedis,
+		MaxPJL: defaultMaxPJL, MaxSIP: defaultMaxSIP,
 	}
 }
 
@@ -134,6 +137,12 @@ func (a *analyzer) recordSession(f *flow) {
 	if f.redis != nil {
 		a.flushRedis(f)
 	}
+	if f.pjl != nil {
+		a.flushPJL(f)
+	}
+	if f.sip != nil {
+		a.flushSIP(f)
+	}
 	if f.tlsRec != nil {
 		if isKnownDoHHost(f.tlsRec.ServerName) {
 			a.recordTunnel(TunnelRecord{
@@ -198,6 +207,8 @@ type HTTPTransaction struct {
 	NTLMUser                               string // NTLMSSP Type 3 username from Authorization: NTLM/Negotiate
 	NTLMDomain                             string // NTLMSSP Type 3 domain from Authorization: NTLM/Negotiate
 	NTLMWorkstation                        string // NTLMSSP Type 3 workstation from Authorization: NTLM/Negotiate
+	BasicAuthUser                          string // decoded username from Authorization: Basic (password is never stored)
+	BasicAuthPresent                       bool   // true when an Authorization: Basic header was observed
 	RequestBodySize                        uint64
 	RequestBodySHA256                      string
 	RequestBodyPreview                     string   // printable text/JSON/form-urlencoded preview for POST/PUT/PATCH (<= 1024 bytes)
@@ -287,6 +298,8 @@ type Analysis struct {
 	LDAP          []LDAPRecord
 	MySQL         []MySQLRecord
 	Redis         []RedisRecord
+	PJL           []PJLRecord
+	SIP           []SIPRecord
 	Clock         []ClockObservation
 	Notes         []string
 	Err           error // set when the read ended early; everything before it is valid
@@ -352,6 +365,7 @@ type flow struct {
 	isSSH             bool
 	isFTP             bool
 	ftpUser           string
+	ftpLastRecPlus1   int // 1-based index into a.an.FTP for the last client command on this flow
 	isSMTP            bool
 	smtpHelo          string
 	smtpInData        bool
@@ -364,6 +378,10 @@ type flow struct {
 	mysql             *mysqlState
 	isRedis           bool
 	redis             *redisState
+	isPJL             bool
+	pjl               *pjlState
+	isSIP             bool
+	sip               *sipState
 	isDNSTCP          bool
 	isKerberos        bool
 	rpcCtx            map[uint16]rpcBoundIface
@@ -495,20 +513,20 @@ func (a *analyzer) packet(p Packet) {
 
 var udpServerPorts = map[uint16]bool{
 	53: true, 67: true, 68: false, 123: true, 137: true, 138: true, 161: true, 389: true, 443: true, 500: true,
-	514: true, 1900: true, 4500: true, 5353: true, 5355: true,
+	514: true, 1900: true, 4500: true, 5060: true, 5061: true, 5353: true, 5355: true,
 }
 
 var tcpServerPorts = map[uint16]bool{
 	20: true, 21: true, 22: true, 23: true, 25: true, 53: true, 80: true, 88: true, 110: true, 135: true, 139: true,
 	143: true, 389: true, 443: true, 445: true, 465: true, 587: true, 636: true, 993: true, 995: true, 1433: true,
-	3268: true, 3306: true, 3389: true, 5432: true, 5985: true, 5986: true, 6379: true, 8080: true, 8443: true,
+	3268: true, 3306: true, 3389: true, 5060: true, 5061: true, 5432: true, 5985: true, 5986: true, 6379: true, 8080: true, 8443: true, 9100: true,
 }
 
 func hintFor(proto uint8, port uint16) string {
 	names := map[uint16]string{
 		22: "ssh", 23: "telnet", 25: "smtp", 53: "dns", 80: "http", 88: "kerberos", 110: "pop3", 123: "ntp", 135: "msrpc",
 		137: "netbios-ns", 139: "netbios-ssn", 143: "imap", 389: "ldap", 443: "https", 445: "smb", 636: "ldaps", 1433: "mssql",
-		3268: "ldap-gc", 3306: "mysql", 3389: "rdp", 5353: "mdns", 5355: "llmnr", 5432: "postgres", 5985: "winrm", 5986: "winrm-tls", 6379: "redis", 8080: "http-alt",
+		3268: "ldap-gc", 3306: "mysql", 3389: "rdp", 5060: "sip", 5061: "sips", 5353: "mdns", 5355: "llmnr", 5432: "postgres", 5985: "winrm", 5986: "winrm-tls", 6379: "redis", 8080: "http-alt", 9100: "jetdirect",
 	}
 	return names[port]
 }
@@ -587,6 +605,7 @@ func (a *analyzer) udp(t time.Time, d Decoded) {
 			a.inspectQUICInitial(t, cl, sv, c, d.Payload)
 		}
 		a.inspectWireGuard(t, cl, sv, c, d.Payload)
+		a.inspectSIPUDP(t, src, dst, c, d.Payload)
 	}
 }
 
@@ -648,6 +667,8 @@ func (a *analyzer) finish() {
 	sort.SliceStable(a.an.LDAP, func(i, j int) bool { return a.an.LDAP[i].Time.Before(a.an.LDAP[j].Time) })
 	sort.SliceStable(a.an.MySQL, func(i, j int) bool { return a.an.MySQL[i].Time.Before(a.an.MySQL[j].Time) })
 	sort.SliceStable(a.an.Redis, func(i, j int) bool { return a.an.Redis[i].Time.Before(a.an.Redis[j].Time) })
+	sort.SliceStable(a.an.PJL, func(i, j int) bool { return a.an.PJL[i].Time.Before(a.an.PJL[j].Time) })
+	sort.SliceStable(a.an.SIP, func(i, j int) bool { return a.an.SIP[i].Time.Before(a.an.SIP[j].Time) })
 	sort.SliceStable(a.an.ICMP, func(i, j int) bool {
 		if !a.an.ICMP[i].First.Equal(a.an.ICMP[j].First) {
 			return a.an.ICMP[i].First.Before(a.an.ICMP[j].First)

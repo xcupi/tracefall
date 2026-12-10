@@ -1054,6 +1054,15 @@ const (
 	// ArtifactGitRepository covers bounded .git loose-object commit history
 	// secret and deleted-token triage.
 	ArtifactGitRepository = "git_repository"
+
+	// ArtifactPDFDocument covers bounded PDF document triage (JavaScript,
+	// OpenAction/AA, Launch actions, external URIs, and EmbeddedFile streams).
+	ArtifactPDFDocument = "pdf_document"
+
+	// ArtifactK8sManifest covers Kubernetes cluster YAML manifest snapshots
+	// (Pods, Deployments, DaemonSets, Jobs, CronJobs, Roles, ClusterRoles,
+	// RoleBindings, ClusterRoleBindings, ConfigMaps, and Secret key metadata).
+	ArtifactK8sManifest = "k8s_manifest"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -2090,6 +2099,22 @@ const (
 	// EventDiskADS records a named NTFS Alternate Data Stream (other than
 	// Zone.Identifier) discovered inside a disk image or volume.
 	EventDiskADS = "disk_ads_stream"
+
+	// EventPDFTriage records active content, launch/URI actions, or embedded
+	// files extracted from a PDF document.
+	EventPDFTriage = "pdf_triage"
+
+	// EventK8sManifest records a workload, RBAC policy, or metadata summary
+	// parsed from a Kubernetes YAML manifest snapshot.
+	EventK8sManifest = "k8s_manifest"
+
+	// EventNetworkPJL records a JetDirect / Printer Job Language (PJL)
+	// command or printer filesystem operation observed in a packet capture.
+	EventNetworkPJL = "network_pjl"
+
+	// EventNetworkSIP records a Session Initiation Protocol (SIP / VoIP)
+	// signaling request or response observed in a packet capture.
+	EventNetworkSIP = "network_sip"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

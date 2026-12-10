@@ -1028,6 +1028,8 @@ const ARTIFACT_TYPE_LABELS = {
   cloud_json_telemetry: "Enterprise & Cloud JSON Telemetry (Okta, WinSec/Sysmon, Defender, SharePoint, DNS, NetFlow)",
   windows_defender_mplog: "Windows Defender Support Log Triage (SDN Hashes & Sideloading)",
   android_apk: "Android APK Static Triage (Manifest AXML & DEX URL/C2 Scan)",
+  pdf_document: "PDF Document Static Triage (JS, Actions & Embedded Files)",
+  k8s_manifest: "Kubernetes Cluster YAML Manifest Snapshot",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1483,6 +1485,10 @@ const EVENT_CATEGORIES = {
   network_mysql: "network",
   network_redis: "network",
   disk_ads_stream: "filesystem",
+  pdf_triage: "execution",
+  k8s_manifest: "system",
+  network_pjl: "network",
+  network_sip: "network",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",

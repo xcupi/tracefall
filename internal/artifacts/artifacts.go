@@ -871,6 +871,16 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Inspects .git loose objects and reflogs to surface leaked API tokens, private keys, or credential-removal commits retained in git history.",
 		note: "Bounded zlib decompression with secret redaction; routine source blobs emit zero events.",
 	},
+	model.ArtifactPDFDocument: {
+		label: "PDF Document Static Triage (JS, Actions & Embedded Files)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Statically inspects PDF structures and FlateDecode streams for auto-executing /OpenAction or /AA JavaScript, /Launch commands, hex-obfuscated keywords, /ObjStm-hidden actions, and embedded executable/archive payloads.",
+		note: "Bounded pure-Go static triage without rendering or executing PDF JavaScript; hashes embedded files with SHA-256 and classifies magic headers.",
+	},
+	model.ArtifactK8sManifest: {
+		label: "Kubernetes Cluster YAML Manifest Snapshot", family: FamilyLog, priority: PriorityHigh,
+		why:  "Parses kubectl YAML cluster snapshots and static pod manifests to identify privileged or hostPath container-escape workloads, excessive wildcard RBAC roles, and rogue cluster-admin or anonymous bindings even when API audit logs are unavailable.",
+		note: "Secret-safe pure-Go YAML parser; records Secret/ConfigMap key names and counts only and never persists raw Secret values.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

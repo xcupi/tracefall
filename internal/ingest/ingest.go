@@ -83,6 +83,7 @@ import (
 	"tracefall/internal/parsers/journal"
 	jumplistparser "tracefall/internal/parsers/jumplist"
 	"tracefall/internal/parsers/k8saudit"
+	"tracefall/internal/parsers/k8smanifest"
 	"tracefall/internal/parsers/kdump"
 	"tracefall/internal/parsers/linuxaudit"
 	"tracefall/internal/parsers/linuxbpf"
@@ -125,6 +126,7 @@ import (
 	"tracefall/internal/parsers/onenote"
 	"tracefall/internal/parsers/packagelog"
 	"tracefall/internal/parsers/pagefile"
+	"tracefall/internal/parsers/pdftriage"
 	"tracefall/internal/parsers/pecmd"
 	"tracefall/internal/parsers/pfirewall"
 	"tracefall/internal/parsers/phperror"
@@ -353,10 +355,12 @@ func Registry() []parsers.ArtifactParser {
 		// MMC (.msc GrimResource), OneNote (.one), RFC 5322 email (.eml/MIME),
 		// Git loose-object secret triage, and standalone script/webshell triage.
 		officedoc.New(),
+		pdftriage.New(),
 		mmcconsole.New(),
 		onenote.New(),
 		emailmsg.New(),
 		gitrepo.New(),
+		k8smanifest.New(),
 		// Enterprise/Cloud JSON-array and NDJSON telemetry exports (Okta System
 		// Log, JSON Windows Security/Sysmon, Defender Alerts, SharePoint Audit,
 		// DNS Resolver JSON, NetFlow JSON). Registered after dedicated JSON

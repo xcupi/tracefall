@@ -76,6 +76,8 @@ func (a *analyzer) tcp(t time.Time, d Decoded) {
 		if !f.isSSH {
 			a.inspectFTP(f, toServer, t, d.Payload)
 			a.inspectSMTP(f, toServer, t, d.Payload)
+			a.inspectPJL(f, toServer, t, d.Payload)
+			a.inspectSIPTCP(f, toServer, t, d.Payload)
 			if f.server.port == 53 && a.dnsTCP(t, d.Payload, f.client, f.server) {
 				f.isDNSTCP = true
 				if f.conv != nil && f.conv.Application == "" {
@@ -94,10 +96,10 @@ func (a *analyzer) tcp(t time.Time, d Decoded) {
 			}
 			a.inspectTDS(f, toServer, t, d.Payload)
 			a.inspectSMB2(f, t, d.Payload)
-			if !f.isSMB && !f.isFTP && !f.isSMTP && !f.isTDS && !f.isLDAP && !f.isMySQL && !f.isRedis {
+			if !f.isSMB && !f.isFTP && !f.isSMTP && !f.isTDS && !f.isLDAP && !f.isMySQL && !f.isRedis && !f.isPJL && !f.isSIP {
 				a.inspectDCERPC(f, t, "tcp_rpc", d.Payload)
 			}
-			if !f.isSMB && !f.isLDAP && !f.isMySQL && !f.isRedis && (f.conv == nil || f.conv.Application != "tls") && f.openWireProbes < maxOpenWireProbes {
+			if !f.isSMB && !f.isLDAP && !f.isMySQL && !f.isRedis && !f.isPJL && !f.isSIP && (f.conv == nil || f.conv.Application != "tls") && f.openWireProbes < maxOpenWireProbes {
 				f.openWireProbes++
 				a.inspectOpenWire(f, d.Payload)
 			}

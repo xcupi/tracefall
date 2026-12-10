@@ -107,8 +107,12 @@ func isVerifiedOSUpdateHost(httpHost string) bool {
 	return false
 }
 
-func isBenignHighEntropyMediaOrPackage(magic, httpHost, filename string) bool {
+func isBenignHighEntropyMediaOrPackage(magic, httpHost, filename, contentType string) bool {
 	m := strings.ToLower(strings.TrimSpace(magic))
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+		ct = strings.TrimSpace(ct[:semi])
+	}
 	switch m {
 	case "pdf", "jpeg", "jpg", "png", "gif", "webp", "ico", "woff", "woff2":
 		return true
@@ -130,6 +134,22 @@ func isBenignHighEntropyMediaOrPackage(magic, httpHost, filename string) bool {
 		return true
 	}
 	ext := strings.ToLower(path.Ext(strings.TrimSpace(filename)))
+	// Standard compressed web fonts (WOFF/WOFF2) are natively high-entropy.
+	if ext == ".woff2" || ext == ".woff" || ct == "font/woff2" || ct == "font/woff" ||
+		ct == "application/font-woff" || ct == "application/font-woff2" {
+		return true
+	}
+	// Standard HTTP Content-Encoding: gzip responses for web text/script/style
+	// assets naturally exhibit ~7.9+ Shannon entropy (magic_mismatch is checked
+	// before this helper, so masqueraded executables still fire Critical).
+	if m == "gzip" || m == "gzip data" {
+		switch ct {
+		case "text/html", "text/css", "text/javascript", "application/javascript",
+			"application/x-javascript", "application/json", "application/xml",
+			"text/xml", "image/svg+xml":
+			return true
+		}
+	}
 	if (ext == ".deb" || ext == ".cab" || ext == ".msu") && isVerifiedOSUpdateHost(httpHost) {
 		return true
 	}

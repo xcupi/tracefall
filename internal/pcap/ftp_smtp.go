@@ -18,17 +18,20 @@ const (
 	maxSMTPAttachments = 16
 )
 
-// FTPRecord captures one cleartext FTP control command observed on the wire.
-// PASS command arguments are strictly redacted and never stored.
+// FTPRecord captures one cleartext FTP control command or auth response
+// observed on the wire. PASS command arguments are strictly redacted and never
+// stored.
 type FTPRecord struct {
-	Time       time.Time
-	Client     netip.Addr
-	Server     netip.Addr
-	ClientPort uint16
-	ServerPort uint16
-	User       string
-	Command    string // USER, RETR, STOR, APPE, DELE, CWD, MKD, PASS (redacted)
-	Arg        string
+	Time         time.Time
+	Client       netip.Addr
+	Server       netip.Addr
+	ClientPort   uint16
+	ServerPort   uint16
+	User         string
+	Command      string // USER, RETR, STOR, APPE, DELE, CWD, MKD, PASS (redacted), AUTH_OK, AUTH_FAIL
+	Arg          string
+	ResponseCode int    // 3-digit FTP server reply code (e.g. 230, 530, 226, 550) when observed
+	ResponseMsg  string // bounded FTP server reply message (passwords are never stored)
 }
 
 // SMTPRecord captures envelope and header metadata from one SMTP transaction.
@@ -61,10 +64,14 @@ var ftpInterestingCmds = map[string]bool{
 }
 
 func (a *analyzer) inspectFTP(f *flow, toServer bool, t time.Time, p []byte) {
-	if len(p) == 0 || !toServer {
+	if len(p) == 0 {
 		return
 	}
 	if !f.isFTP && f.server.port != 21 {
+		return
+	}
+	if !toServer {
+		a.inspectFTPServerResponse(f, t, p)
 		return
 	}
 	lines := bytes.Split(p, []byte("\n"))
@@ -85,32 +92,122 @@ func (a *analyzer) inspectFTP(f *flow, toServer bool, t time.Time, p []byte) {
 			f.conv.Application = "ftp"
 		}
 		if cmd == "USER" {
-			f.ftpUser = arg
+			f.ftpUser = sanitizeHeader(arg)
+			arg = f.ftpUser
 		}
 		// Never store plaintext FTP passwords.
 		if cmd == "PASS" {
 			arg = ""
 		}
 
-		maxFTP := a.lim.MaxFTP
-		if maxFTP <= 0 {
-			maxFTP = defaultMaxFTP
-		}
-		if len(a.an.FTP) < maxFTP {
-			a.an.FTP = append(a.an.FTP, FTPRecord{
-				Time:       t,
-				Client:     f.client.ip,
-				Server:     f.server.ip,
-				ClientPort: f.client.port,
-				ServerPort: f.server.port,
-				User:       f.ftpUser,
-				Command:    cmd,
-				Arg:        arg,
-			})
-		} else {
-			a.note("FTP record limit reached: further FTP commands are not recorded")
+		if idx := a.appendFTPRecord(FTPRecord{
+			Time:       t,
+			Client:     f.client.ip,
+			Server:     f.server.ip,
+			ClientPort: f.client.port,
+			ServerPort: f.server.port,
+			User:       f.ftpUser,
+			Command:    cmd,
+			Arg:        arg,
+		}); idx >= 0 {
+			f.ftpLastRecPlus1 = idx + 1
 		}
 	}
+}
+
+func (a *analyzer) inspectFTPServerResponse(f *flow, t time.Time, p []byte) {
+	lines := bytes.Split(p, []byte("\n"))
+	for _, raw := range lines {
+		line := strings.TrimSpace(strings.TrimRight(string(raw), "\r"))
+		if len(line) < 3 || len(line) > 1024 {
+			continue
+		}
+		if !isDigitASCII(line[0]) || !isDigitASCII(line[1]) || !isDigitASCII(line[2]) {
+			continue
+		}
+		// Skip intermediate multi-line reply prefixes like "230-Welcome" so we
+		// emit once on the terminating "230 ..." line.
+		if len(line) > 3 && line[3] != ' ' {
+			if line[3] == '-' && f.server.port == 21 {
+				f.isFTP = true
+				if f.conv != nil && f.conv.Application == "" {
+					f.conv.Application = "ftp"
+				}
+			}
+			continue
+		}
+		code := int(line[0]-'0')*100 + int(line[1]-'0')*10 + int(line[2]-'0')
+		msg := ""
+		if len(line) > 3 {
+			msg = sanitizeHeader(line[3:])
+		}
+
+		if code == 220 && f.server.port == 21 {
+			f.isFTP = true
+			if f.conv != nil && f.conv.Application == "" {
+				f.conv.Application = "ftp"
+			}
+			continue
+		}
+
+		switch {
+		case code == 230 || code == 530:
+			f.isFTP = true
+			if f.conv != nil && f.conv.Application == "" {
+				f.conv.Application = "ftp"
+			}
+			if f.ftpLastRecPlus1 > 0 && f.ftpLastRecPlus1 <= len(a.an.FTP) {
+				prev := &a.an.FTP[f.ftpLastRecPlus1-1]
+				if (prev.Command == "PASS" || prev.Command == "USER") && prev.ResponseCode == 0 {
+					prev.ResponseCode = code
+					prev.ResponseMsg = msg
+				}
+			}
+			f.ftpLastRecPlus1 = 0
+			authCmd := "AUTH_OK"
+			if code == 530 {
+				authCmd = "AUTH_FAIL"
+			}
+			a.appendFTPRecord(FTPRecord{
+				Time:         t,
+				Client:       f.client.ip,
+				Server:       f.server.ip,
+				ClientPort:   f.client.port,
+				ServerPort:   f.server.port,
+				User:         f.ftpUser,
+				Command:      authCmd,
+				Arg:          msg,
+				ResponseCode: code,
+				ResponseMsg:  msg,
+			})
+		case code == 226 || (code >= 500 && code <= 553):
+			f.isFTP = true
+			if f.conv != nil && f.conv.Application == "" {
+				f.conv.Application = "ftp"
+			}
+			if f.ftpLastRecPlus1 > 0 && f.ftpLastRecPlus1 <= len(a.an.FTP) {
+				prev := &a.an.FTP[f.ftpLastRecPlus1-1]
+				if prev.ResponseCode == 0 {
+					prev.ResponseCode = code
+					prev.ResponseMsg = msg
+				}
+				f.ftpLastRecPlus1 = 0
+			}
+		}
+	}
+}
+
+func (a *analyzer) appendFTPRecord(rec FTPRecord) int {
+	maxFTP := a.lim.MaxFTP
+	if maxFTP <= 0 {
+		maxFTP = defaultMaxFTP
+	}
+	if len(a.an.FTP) < maxFTP {
+		a.an.FTP = append(a.an.FTP, rec)
+		return len(a.an.FTP) - 1
+	}
+	a.note("FTP record limit reached: further FTP commands are not recorded")
+	return -1
 }
 
 func (a *analyzer) inspectSMTP(f *flow, toServer bool, t time.Time, p []byte) {
