@@ -137,6 +137,7 @@ type Hive struct {
 	lim    Limits
 
 	seq1, seq2   uint32
+	baseFlags    uint32
 	baseChecksum bool
 	recovery     Recovery
 
@@ -272,6 +273,7 @@ func Open(path string, lim Limits) (*Hive, error) {
 		closer:       f,
 		seq1:         binary.LittleEndian.Uint32(base[4:8]),
 		seq2:         binary.LittleEndian.Uint32(base[8:12]),
+		baseFlags:    binary.LittleEndian.Uint32(base[144:148]),
 		baseChecksum: baseChecksumOK(base),
 		size:         info.Size(),
 		lim:          lim,

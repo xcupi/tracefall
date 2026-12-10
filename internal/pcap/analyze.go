@@ -233,6 +233,7 @@ type HTTPTransaction struct {
 	Signature           string   // what the first bytes of the body are, by magic number
 	BodyIsText          bool     // true when the sniffed response prefix is printable UTF-8/ASCII text with no binary signature
 	ResponseBodyPreview string   // bounded printable preview (<= 512 bytes) for plaintext HTTP script downloads
+	RespBodyPreview     string   // bounded printable text/JSON/XML response body preview (<= 2048 bytes)
 	ScriptIndicators    []string // detected interpreter/staging tokens in plaintext HTTP script downloads
 	Complete            bool     // body fully reassembled; false after a gap or when the capture ended
 	Incomplete      string // why not

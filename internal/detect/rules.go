@@ -77,7 +77,7 @@ func All() []Rule {
 		suspiciousHTTPPayloadCapture{},
 		browserDownloadOffensiveTool{},
 		edrContainmentActivity{}, // responder activity; see rules_edr_containment.go
-	}, append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), windowsExfilCredRules()...), sqlRules()...), enterpriseSQLEDRRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...), linuxMemoryRules()...), winPCARules()...), phpErrorRules()...), windowsWave1Rules()...), windowsWave2Rules()...), windowsWave3Rules()...), windowsWave4Rules()...), windowsWave5Rules()...), windowsEvasionHardeningRules()...), windowsFOR500FOR508Rules()...), for526For577For572Rules()...), mobileFOR585Rules()...), networkWave1Rules()...), networkWave2Rules()...), networkWave3Rules()...), networkWave4Rules()...), networkWave5Rules()...), memoryWave1Rules()...), memoryWave2Rules()...), memoryWave3Rules()...), linuxMemoryWave4Rules()...), macMemoryRules()...), memoryWave5Rules()...), linuxDeepWave1Rules()...), linuxDeepWave2Rules()...), linuxDeepWave3Rules()...), cloudAWSRules()...), cloudAzureM365Rules()...), cloudGCPGWSRules()...), cloudK8sRules()...), appleWave1Rules()...), appleWave2Rules()...), appleWave3Rules()...), appleWave4Rules()...), sherlockGapWave1Rules()...), sherlockGapWave2Rules()...), dfirGapWave3Rules()...), dfirGapWave4Rules()...), dfirGapWave5Rules()...), dfirGapWave6Rules()...), dfirGapWave7Rules()...), dfirGapWave8Rules()...)...)
+	}, append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), windowsExfilCredRules()...), sqlRules()...), enterpriseSQLEDRRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...), linuxMemoryRules()...), winPCARules()...), phpErrorRules()...), windowsWave1Rules()...), windowsWave2Rules()...), windowsWave3Rules()...), windowsWave4Rules()...), windowsWave5Rules()...), windowsEvasionHardeningRules()...), windowsFOR500FOR508Rules()...), for526For577For572Rules()...), mobileFOR585Rules()...), networkWave1Rules()...), networkWave2Rules()...), networkWave3Rules()...), networkWave4Rules()...), networkWave5Rules()...), memoryWave1Rules()...), memoryWave2Rules()...), memoryWave3Rules()...), linuxMemoryWave4Rules()...), macMemoryRules()...), memoryWave5Rules()...), linuxDeepWave1Rules()...), linuxDeepWave2Rules()...), linuxDeepWave3Rules()...), cloudAWSRules()...), cloudAzureM365Rules()...), cloudGCPGWSRules()...), cloudK8sRules()...), appleWave1Rules()...), appleWave2Rules()...), appleWave3Rules()...), appleWave4Rules()...), sherlockGapWave1Rules()...), sherlockGapWave2Rules()...), dfirGapWave3Rules()...), dfirGapWave4Rules()...), dfirGapWave5Rules()...), dfirGapWave6Rules()...), dfirGapWave7Rules()...), dfirGapWave8Rules()...), dfirGapWave9NetRules()...), dfirGapWave9EndpointRules()...)...)
 }
 
 // ---------- Rule 1: Office application spawning PowerShell ----------
@@ -1145,7 +1145,7 @@ func (r suspiciousParentChildLineage) Evaluate(events []model.Event) []model.Fin
 			if e.ProcessName == "" || !corroborated(e) {
 				continue
 			}
-			if isVerifiedDefenderPlatformChild(e, true) || isVerifiedOneDriveFileCoAuth(e) {
+			if isVerifiedDefenderPlatformChild(e, true) || isVerifiedOneDriveFileCoAuth(e) || isBenignIISOrOneDriveSvchostChild(e) {
 				continue
 			}
 			reason = "svchost.exe child with corroborating user-writable path or suspicious command indicators; lineage alone was not used"
@@ -1642,7 +1642,7 @@ func (r networkAfterExecution) Evaluate(events []model.Event) []model.Finding {
 		if ex.ArtifactType == model.ArtifactMemoryAnalysis {
 			continue
 		}
-		if isBenignOneDriveSyncBinary(ex) || isBenignVendorUpdaterBinary(ex) || isVerifiedDefenderPlatformChild(ex, true) {
+		if isBenignOneDriveSyncBinary(ex) || isBenignVendorUpdaterBinary(ex) || isVerifiedDefenderPlatformChild(ex, true) || isKnownDFIRAcquisitionTool(ex) {
 			continue
 		}
 		// Gated on process behavior (a scripting interpreter/LOLBin, or a

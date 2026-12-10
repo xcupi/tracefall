@@ -129,3 +129,88 @@ func TestParse_CleanHiveCarriesNoRecoveryNoise(t *testing.T) {
 		t.Fatalf("notes on a clean hive: %v", res.Coverage.Notes)
 	}
 }
+
+func amcacheHiveWith(includeRecentDropper, includeSecondStage bool) []byte {
+	files := []*regfgen.Key{
+		regfgen.NewKey("notepad.exe|1111").WithLastWrite(lastWrite).WithValues(
+			regfgen.StringValue("LowerCaseLongPath", `c:\windows\system32\notepad.exe`),
+			regfgen.StringValue("Name", "notepad.exe"),
+			regfgen.StringValue("FileId", "0000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+		),
+	}
+	if includeRecentDropper {
+		files = append(files, regfgen.NewKey("dropper.exe|2222").WithLastWrite(lastWrite).WithValues(
+			regfgen.StringValue("LowerCaseLongPath", `c:\windows\temp\dropper.exe`),
+			regfgen.StringValue("Name", "dropper.exe"),
+			regfgen.StringValue("FileId", "0000bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+		))
+	}
+	if includeSecondStage {
+		files = append(files, regfgen.NewKey("stage2.exe|3333").WithLastWrite(lastWrite).WithValues(
+			regfgen.StringValue("LowerCaseLongPath", `c:\users\public\stage2.exe`),
+			regfgen.StringValue("Name", "stage2.exe"),
+			regfgen.StringValue("FileId", "0000cccccccccccccccccccccccccccccccccccccccc"),
+		))
+	}
+	root := regfgen.NewKey("ROOT",
+		regfgen.NewKey("Root",
+			regfgen.NewKey("InventoryApplicationFile", files...),
+		),
+	).WithLastWrite(lastWrite)
+	return regfgen.Build(`C:\Windows\AppCompat\Programs\Amcache.hve`, root)
+}
+
+func hasAmcachePath(events []model.Event, want string) bool {
+	for _, e := range events {
+		if e.EventType == model.EventAmcacheApplication && strings.EqualFold(e.FilePath, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestParse_AmcacheReplaysDirtyLOG1AndLOG2Companions(t *testing.T) {
+	if !parser.New().Detect("Windows/AppCompat/Programs/Amcache.hve") {
+		t.Fatal("registry parser Detect did not match Amcache.hve by name")
+	}
+	base := amcacheHiveWith(false, false)
+	afterLog1 := amcacheHiveWith(true, false)
+	afterLog2 := amcacheHiveWith(true, true)
+
+	dir := t.TempDir()
+	amPath := filepath.Join(dir, "Amcache.hve")
+	if err := os.WriteFile(amPath, regfgen.WithSequences(base, 4, 3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Amcache.hve.LOG1"), regfgen.NewFormatLog(base, afterLog1, 3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Amcache.hve.LOG2"), regfgen.NewFormatLog(afterLog1, afterLog2, 4), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := parseWithRes(t, amPath)
+	if !hasAmcachePath(res.Events, `c:\windows\temp\dropper.exe`) {
+		t.Fatal("Amcache entry present only in Amcache.hve.LOG1 was not recovered")
+	}
+	if !hasAmcachePath(res.Events, `c:\users\public\stage2.exe`) {
+		t.Fatal("Amcache entry present only in Amcache.hve.LOG2 was not recovered")
+	}
+	if res.Coverage == nil || res.Coverage.HiveReplay == nil || res.Coverage.HiveReplay.State != "replayed" {
+		t.Fatalf("unexpected Amcache HiveReplay coverage: %+v", res.Coverage)
+	}
+	if got := strings.Join(res.Coverage.HiveReplay.LogsApplied, ","); got != "Amcache.hve.LOG1,Amcache.hve.LOG2" {
+		t.Fatalf("LogsApplied = %q, want Amcache.hve.LOG1,Amcache.hve.LOG2", got)
+	}
+
+	// Negative control: same dirty primary hive without sibling logs must NOT contain LOG1/LOG2 entries.
+	aloneDir := t.TempDir()
+	alonePath := filepath.Join(aloneDir, "Amcache.hve")
+	if err := os.WriteFile(alonePath, regfgen.WithSequences(base, 4, 3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aloneRes := parseWithRes(t, alonePath)
+	if hasAmcachePath(aloneRes.Events, `c:\windows\temp\dropper.exe`) {
+		t.Fatal("negative control saw LOG1 entry without a log file")
+	}
+}

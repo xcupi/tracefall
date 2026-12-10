@@ -452,6 +452,11 @@ var registry = map[string]Technique{
 		Tactic: "Defense Evasion, Persistence, Privilege Escalation, Initial Access",
 		URL:    "https://attack.mitre.org/techniques/T1078/001/",
 	},
+	"T1078.003": {
+		ID: "T1078.003", Name: "Valid Accounts: Local Accounts",
+		Tactic: "Defense Evasion, Persistence, Privilege Escalation, Initial Access",
+		URL:    "https://attack.mitre.org/techniques/T1078/003/",
+	},
 	"T1078.004": {
 		ID: "T1078.004", Name: "Valid Accounts: Cloud Accounts",
 		Tactic: "Defense Evasion, Persistence, Privilege Escalation, Initial Access",

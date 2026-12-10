@@ -499,3 +499,38 @@ func TestParser_EntryWithoutTimestampsMakesNoEvent(t *testing.T) {
 		t.Errorf("the timeless entry is not marked as metadata-only: %q", res.Raw[0].SourceReference)
 	}
 }
+
+func TestParser_ResolvesWindowsScriptHostAndLOLBinAppIDs(t *testing.T) {
+	cases := []struct {
+		appID string
+		want  string
+	}{
+		{"9f5c7755804b850a", "Windows Script Host (wscript.exe)"},
+		{"466f2c68d440f1ad", "Windows Script Host (cscript.exe)"},
+		{"44be3b15926df2a4", "Microsoft HTML Application Host (mshta.exe)"},
+		{"6728dd69a3088f97", "Windows Command Processor (cmd.exe, 64-bit)"},
+		{"590aee7bdd69b59b", "Windows PowerShell (64-bit)"},
+		{"5afe4de1b92fc382", "Windows Command Processor (cmd.exe)"},
+		{"b0459de4674aab56", "Windows PowerShell"},
+	}
+	for _, tc := range cases {
+		res, err := parser.NewAutomatic().Parse(
+			write(t, tc.appID+".automaticDestinations-ms", autoFixture()))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.appID, err)
+		}
+		if len(res.Events) == 0 {
+			t.Fatalf("%s: no events emitted", tc.appID)
+		}
+		e := res.Events[0]
+		if e.Extra["app_id"] != tc.appID {
+			t.Errorf("%s: app_id = %q", tc.appID, e.Extra["app_id"])
+		}
+		if e.Extra["app_id_resolved"] != "true" {
+			t.Errorf("%s: app_id_resolved = %q, want true", tc.appID, e.Extra["app_id_resolved"])
+		}
+		if e.Extra["application"] != tc.want {
+			t.Errorf("%s: application = %q, want %q", tc.appID, e.Extra["application"], tc.want)
+		}
+	}
+}

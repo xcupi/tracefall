@@ -84,6 +84,12 @@ const (
 	maxOverlayBytes   = 512 << 20
 	maxDirtyPageCount = 1 << 20
 	fileTypeLogNew    = 6
+
+	// baseFlagPendingTransactions is bit 0 of the REGF base block Flags field
+	// (offset 0x90). Windows 8.1+ sets this flag while uncommitted transactions
+	// remain pending in .LOG1/.LOG2 even if primary/secondary sequence numbers
+	// in the base block currently match.
+	baseFlagPendingTransactions uint32 = 0x00000001
 )
 
 // marvin32 is the Marvin32 hash as the registry uses it for log entries. Log
@@ -154,7 +160,8 @@ func OpenWithLogs(path string, logPaths []string, lim Limits) (*Hive, Recovery, 
 		return nil, Recovery{}, err
 	}
 	rec := Recovery{PrimarySeq1: h.seq1, PrimarySeq2: h.seq2}
-	if h.seq1 == h.seq2 {
+	pendingFlag := (h.baseFlags & baseFlagPendingTransactions) != 0
+	if h.seq1 == h.seq2 && !pendingFlag {
 		rec.State = RecoveryClean
 		h.recovery = rec
 		return h, rec, nil
@@ -166,7 +173,11 @@ func OpenWithLogs(path string, logPaths []string, lim Limits) (*Hive, Recovery, 
 	}
 	if len(logPaths) == 0 {
 		rec.State = RecoveryNoLogs
-		rec.Reason = fmt.Sprintf("the hive was not cleanly written (sequence %d begun, %d finished) and no transaction log was found beside it", h.seq1, h.seq2)
+		if h.seq1 == h.seq2 && pendingFlag {
+			rec.Reason = fmt.Sprintf("the hive has pending transactions (sequence %d) and no transaction log was found beside it", h.seq2)
+		} else {
+			rec.Reason = fmt.Sprintf("the hive was not cleanly written (sequence %d begun, %d finished) and no transaction log was found beside it", h.seq1, h.seq2)
+		}
 		h.recovery = rec
 		return h, rec, nil
 	}
@@ -182,8 +193,37 @@ func OpenWithLogs(path string, logPaths []string, lim Limits) (*Hive, Recovery, 
 			logs = append(logs, lf)
 		}
 	}
-	chain, why := chooseChain(logs, h.seq1, h.seq2)
+	chain, why := chooseChain(logs, h.seq1, h.seq2, pendingFlag)
+	liveGapNote := ""
 	if len(chain) == 0 {
+		// Live Windows 10/11 acquisitions (e.g. KAPE/Velociraptor) can capture a
+		// dirty primary hive whose hbin pages already advanced to match a newer
+		// transaction log's starting hbins size while the base-block sequence
+		// counters lagged behind. Only bridge such a gap when a validated HvLE
+		// log's first entry matches the primary hive's exact binsDataSize AND
+		// the resulting overlaid hive passes full hbin-chain + root-nk validation.
+		if aligned := chooseBinsAlignedChain(logs, h.seq2, h.binsDataSize); len(aligned) > 0 {
+			if ov, candRec, finalBins, last, ok := tryBuildVerifiedOverlay(h, aligned); ok {
+				candRec.State = RecoveryReplayedPartial
+				candRec.Reason = fmt.Sprintf(
+					"live-acquisition sequence gap (%s): bridged via hbinsz-aligned verified HvLE replay (%s seq %d..%d)",
+					why, aligned[0].name, candRec.FirstSeq, candRec.LastSeq)
+				h.r = ov
+				h.size = ov.size
+				h.binsDataSize = finalBins
+				if last.root != 0 {
+					h.rootOffset = last.root
+				}
+				if last.minor != 0 {
+					h.minorVersion = last.minor
+				}
+				if !last.stamp.IsZero() {
+					h.lastModified = last.stamp
+				}
+				h.recovery = candRec
+				return h, candRec, nil
+			}
+		}
 		rec.State = RecoveryNotRecoverable
 		rec.Reason = why
 		for _, n := range notes {
@@ -192,6 +232,7 @@ func OpenWithLogs(path string, logPaths []string, lim Limits) (*Hive, Recovery, 
 		h.recovery = rec
 		return h, rec, nil
 	}
+	_ = liveGapNote
 
 	ov := &overlay{base: h.r, baseSize: h.size, sectors: map[int64][]byte{}}
 	var last *parsedLog
@@ -217,7 +258,12 @@ func OpenWithLogs(path string, logPaths []string, lim Limits) (*Hive, Recovery, 
 	ov.size = int64(hiveBinsOffset) + int64(h.binsDataSize)
 	h.r = ov
 	h.size = ov.size
-	h.rootOffset, h.minorVersion = last.root, last.minor
+	if last.root != 0 {
+		h.rootOffset = last.root
+	}
+	if last.minor != 0 {
+		h.minorVersion = last.minor
+	}
 	if !last.stamp.IsZero() {
 		h.lastModified = last.stamp
 	}
@@ -231,32 +277,66 @@ func OpenWithLogs(path string, logPaths []string, lim Limits) (*Hive, Recovery, 
 	return h, rec, nil
 }
 
+// sliceFrom returns a view of lf starting at minSeq (or lf itself when it
+// already starts at or after minSeq), or nil if every entry in lf precedes
+// minSeq. This handles Windows 10 transaction logs that keep appending HvLE
+// entries across partial flushes so lf.start < seq2 while later entries in the
+// same log span seq2 and beyond.
+func sliceFrom(lf *parsedLog, minSeq uint32) *parsedLog {
+	if lf == nil || len(lf.entries) == 0 {
+		return nil
+	}
+	last := lf.entries[len(lf.entries)-1].seq
+	if seqBefore(last, minSeq) {
+		return nil
+	}
+	if !seqBefore(lf.start, minSeq) {
+		return lf
+	}
+	for i, e := range lf.entries {
+		if e.seq == minSeq {
+			cp := *lf
+			cp.start = minSeq
+			cp.entries = lf.entries[i:]
+			return &cp
+		}
+	}
+	return nil
+}
+
 // chooseChain picks the logs to apply, in order, and says why if none.
 //
-// The first log must start at or after the last transaction the primary file
-// finished (older content is a previous use of the file), and at or before the
-// one it began. A log that starts later leaves transactions between the two that
-// are in no file given: applying it anyway would write the newer changes onto a
-// hive missing the older ones, a state that never existed. That case is refused.
-// A second log continues the chain only when it starts at the sequence right
-// after the first one's last entry.
-func chooseChain(logs []*parsedLog, seq1, seq2 uint32) ([]*parsedLog, string) {
+// The first log must reach at or after the last transaction the primary file
+// finished (older content is a previous use of the file), and connect at or
+// before the one it began (or seq2+1 when pending transactions are flagged on a
+// hive whose base-block sequences currently match). A log that starts later
+// leaves transactions between the two that are in no file given: applying it
+// anyway would write the newer changes onto a hive missing the older ones, a
+// state that never existed. That case is refused. A second log continues the
+// chain only when it reaches the sequence right after the first one's last
+// entry.
+func chooseChain(logs []*parsedLog, seq1, seq2 uint32, pendingFlag bool) ([]*parsedLog, string) {
 	if len(logs) == 0 {
 		return nil, fmt.Sprintf("the hive was not cleanly written (sequence %d begun, %d finished) and none of the transaction logs holds a valid entry", seq1, seq2)
 	}
 	sort.SliceStable(logs, func(i, j int) bool { return seqBefore(logs[i].start, logs[j].start) })
+	maxStart := seq1
+	if pendingFlag && seq1 == seq2 {
+		maxStart = seq2 + 1
+	}
 	var first, gap *parsedLog
 	for _, lf := range logs {
-		if seqBefore(lf.start, seq2) {
+		trimmed := sliceFrom(lf, seq2)
+		if trimmed == nil {
 			continue // older than what the primary file already finished
 		}
-		if seqBefore(seq1, lf.start) {
+		if seqBefore(maxStart, trimmed.start) {
 			if gap == nil {
-				gap = lf
+				gap = trimmed
 			}
 			continue
 		}
-		first = lf
+		first = trimmed
 		break
 	}
 	if first == nil {
@@ -269,12 +349,120 @@ func chooseChain(logs []*parsedLog, seq1, seq2 uint32) ([]*parsedLog, string) {
 	chain := []*parsedLog{first}
 	end := first.entries[len(first.entries)-1].seq
 	for _, lf := range logs {
-		if lf != first && lf.start == end+1 {
-			chain = append(chain, lf)
+		if lf.name == first.name {
+			continue
+		}
+		if next := sliceFrom(lf, end+1); next != nil && next.start == end+1 {
+			chain = append(chain, next)
 			break
 		}
 	}
 	return chain, ""
+}
+
+// chooseBinsAlignedChain finds a continuous HvLE log chain newer than seq2
+// whose first entry's HiveBinsDataSize exactly equals primaryBinsSize. This
+// handles live-acquired Windows 10/11 hives (such as Amcache.hve via KAPE)
+// where hive bins on disk already flushed earlier transactions while the
+// base-block sequence numbers lagged behind.
+func chooseBinsAlignedChain(logs []*parsedLog, seq2, primaryBinsSize uint32) []*parsedLog {
+	if len(logs) == 0 || primaryBinsSize == 0 {
+		return nil
+	}
+	sort.SliceStable(logs, func(i, j int) bool { return seqBefore(logs[i].start, logs[j].start) })
+	var first *parsedLog
+	for _, lf := range logs {
+		if len(lf.entries) == 0 {
+			continue
+		}
+		if !seqBefore(seq2, lf.start) {
+			continue
+		}
+		if lf.entries[0].hbins == primaryBinsSize {
+			first = lf
+			break
+		}
+	}
+	if first == nil {
+		return nil
+	}
+	chain := []*parsedLog{first}
+	end := first.entries[len(first.entries)-1].seq
+	for _, lf := range logs {
+		if lf.name == first.name {
+			continue
+		}
+		if next := sliceFrom(lf, end+1); next != nil && next.start == end+1 {
+			chain = append(chain, next)
+			break
+		}
+	}
+	return chain
+}
+
+// tryBuildVerifiedOverlay applies chain onto a temporary overlay over h and
+// validates that every hbin header from hiveBinsOffset to hiveBinsOffset+hbins
+// and the root nk cell are structurally intact before accepting it.
+func tryBuildVerifiedOverlay(h *Hive, chain []*parsedLog) (*overlay, Recovery, uint32, *parsedLog, bool) {
+	ov := &overlay{base: h.r, baseSize: h.size, sectors: map[int64][]byte{}}
+	rec := Recovery{PrimarySeq1: h.seq1, PrimarySeq2: h.seq2}
+	finalBins := h.binsDataSize
+	var last *parsedLog
+	for _, lf := range chain {
+		for _, e := range lf.entries {
+			if ov.bytes += int64(len(e.data)); ov.bytes > maxOverlayBytes {
+				return nil, Recovery{}, 0, nil, false
+			}
+			for _, pg := range e.pages {
+				ov.put(int64(hiveBinsOffset)+int64(pg.off), e.data[pg.at:pg.at+int(pg.size)])
+				rec.Pages++
+			}
+			rec.Entries++
+			rec.LastSeq = e.seq
+			finalBins = e.hbins
+		}
+		last = lf
+		rec.LogsApplied = append(rec.LogsApplied, lf.name)
+	}
+	if last == nil || rec.Entries == 0 || finalBins == 0 || finalBins%4096 != 0 {
+		return nil, Recovery{}, 0, nil, false
+	}
+	rec.FirstSeq = chain[0].entries[0].seq
+	ov.size = int64(hiveBinsOffset) + int64(finalBins)
+
+	// Strictly validate the entire hbin chain across the replayed overlay.
+	var hdr [32]byte
+	for off := uint32(0); off < finalBins; {
+		if _, err := ov.ReadAt(hdr[:], int64(hiveBinsOffset)+int64(off)); err != nil {
+			return nil, Recovery{}, 0, nil, false
+		}
+		if string(hdr[0:4]) != "hbin" {
+			return nil, Recovery{}, 0, nil, false
+		}
+		binOff := binary.LittleEndian.Uint32(hdr[4:8])
+		binSize := binary.LittleEndian.Uint32(hdr[8:12])
+		if binOff != off || binSize == 0 || binSize%4096 != 0 || binSize > finalBins-off {
+			return nil, Recovery{}, 0, nil, false
+		}
+		off += binSize
+	}
+
+	// Verify the root key cell has an allocated negative size and "nk" signature.
+	rootOff := h.rootOffset
+	if last.root != 0 {
+		rootOff = last.root
+	}
+	if rootOff+6 > finalBins {
+		return nil, Recovery{}, 0, nil, false
+	}
+	var rootHdr [6]byte
+	if _, err := ov.ReadAt(rootHdr[:], int64(hiveBinsOffset)+int64(rootOff)); err != nil {
+		return nil, Recovery{}, 0, nil, false
+	}
+	if int32(binary.LittleEndian.Uint32(rootHdr[0:4])) >= 0 || string(rootHdr[4:6]) != "nk" {
+		return nil, Recovery{}, 0, nil, false
+	}
+	return ov, rec, finalBins, last, true
 }
 
 // readLog reads and validates the entries of one log. It returns nil and a note
@@ -313,17 +501,34 @@ func readLog(path string) (*parsedLog, string) {
 	if !baseChecksumOK(base) {
 		return nil, name + ": base block checksum is wrong"
 	}
-	if binary.LittleEndian.Uint32(base[4:8]) != binary.LittleEndian.Uint32(base[8:12]) {
-		return nil, name + ": was itself not cleanly written"
-	}
+	s1 := binary.LittleEndian.Uint32(base[4:8])
+	s2 := binary.LittleEndian.Uint32(base[8:12])
 	lf := &parsedLog{
 		name:  name,
-		start: binary.LittleEndian.Uint32(base[4:8]),
+		start: s1,
 		root:  binary.LittleEndian.Uint32(base[36:40]),
 		minor: binary.LittleEndian.Uint32(base[24:28]),
 		stamp: fileTime(binary.LittleEndian.Uint64(base[12:20])),
 	}
-	pos, want := int64(logBaseBlockSize), lf.start
+	pos := int64(logBaseBlockSize)
+	if pos+logEntryHeader > st.Size() {
+		return lf, ""
+	}
+	// Windows 10 new-format logs copy the primary base block (where s1 and s2
+	// may legitimately differ on a dirty hive). Verify the first HvLE entry
+	// against s1, and if s2 differs and is non-zero, also check s2. Every
+	// entry is authenticated by both Marvin32 hashes and strict +1 sequencing.
+	first, ok := readEntry(f, pos, st.Size(), s1)
+	if !ok && s2 != s1 && s2 != 0 {
+		first, ok = readEntry(f, pos, st.Size(), s2)
+	}
+	if !ok {
+		return lf, ""
+	}
+	lf.start = first.seq
+	lf.entries = append(lf.entries, first)
+	pos += int64(len(first.data))
+	want := first.seq + 1
 	for pos+logEntryHeader <= st.Size() {
 		e, ok := readEntry(f, pos, st.Size(), want)
 		if !ok {

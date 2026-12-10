@@ -151,6 +151,8 @@ var standardUbuntuSUIDHelperBasenames = map[string]bool{
 	"pkexec":                    true,
 	"ksu":                       true,
 	"polkit-agent-helper-1":     true,
+	"utempter":                  true,
+	"write.ul":                  true,
 }
 
 func isAllowlistedLinuxSUIDPath(rawPath string) bool {
@@ -194,7 +196,7 @@ func (r linuxNonStandardSUIDRule) Evaluate(events []model.Event) []model.Finding
 		if e.Extra["non_standard_special_bit"] != "true" {
 			continue
 		}
-		if isAllowlistedLinuxSUIDPath(e.FilePath) {
+		if isLinuxDirectoryMode(e) || isAllowlistedLinuxSUIDPath(e.FilePath) {
 			continue
 		}
 		key := e.Host + "|" + e.FilePath

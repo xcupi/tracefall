@@ -389,6 +389,7 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			ex["body_is_text"] = "true"
 		}
 		set("body_preview", h.ResponseBodyPreview)
+		set("http_response_body", h.RespBodyPreview)
 		if len(h.ScriptIndicators) > 0 {
 			ex["script_indicators"] = strings.Join(h.ScriptIndicators, ",")
 		}

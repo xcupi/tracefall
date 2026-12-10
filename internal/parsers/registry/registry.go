@@ -75,6 +75,7 @@ func (Parser) EventArtifactTypes() []string {
 var hiveNames = map[string]bool{
 	"system": true, "software": true, "sam": true, "security": true,
 	"default": true, "ntuser.dat": true, "usrclass.dat": true, "components": true,
+	"amcache.hve": true,
 }
 
 func (Parser) Detect(relPath string) bool {

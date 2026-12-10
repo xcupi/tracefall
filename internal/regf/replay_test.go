@@ -302,6 +302,78 @@ func TestOpenWithLogs_ALogOlderThanThePrimaryIsSkipped(t *testing.T) {
 	}
 }
 
+func TestOpenWithLogs_OverlappingLogStartingBeforeSeq2AppliesNewerEntries(t *testing.T) {
+	w := newWorld(t)
+	dir := t.TempDir()
+	// Primary finished seq 4, began seq 5; LOG1 started back at seq 2 and
+	// kept appending through seq 5. Entries < 4 must be skipped and 4..5 applied.
+	p := writeFile(t, dir, "Amcache.hve", withSequences(w.old, 5, 4))
+	half := len(w.pages) / 2
+	stale := []page{{0, make([]byte, 4096)}} // seq 2 & 3 would corrupt if applied
+	l1 := writeFile(t, dir, "Amcache.hve.LOG1", logFile(2, w.root, 5,
+		entry(2, w.hbins, stale),
+		entry(3, w.hbins, stale),
+		entry(4, w.hbins, w.pages[:half]),
+		entry(5, w.hbins, w.pages[half:]),
+	))
+	h, rec, err := OpenWithLogs(p, []string{l1}, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if rec.State != RecoveryReplayed || rec.FirstSeq != 4 || rec.LastSeq != 5 || rec.Entries != 2 {
+		t.Fatalf("unexpected recovery: %+v", rec)
+	}
+	if !reflect.DeepEqual(dump(t, h), dumpBytes(t, w.truth)) {
+		t.Fatal("replayed overlapping log differs from truth")
+	}
+}
+
+func TestOpenWithLogs_LogWithMismatchedBaseBlockSequencesStillReplays(t *testing.T) {
+	w := newWorld(t)
+	dir := t.TempDir()
+	p := writeFile(t, dir, "Amcache.hve", withSequences(w.old, 3, 2))
+	rawLog := logFile(2, w.root, 5, entry(2, w.hbins, w.pages[:2]), entry(3, w.hbins, w.pages[2:]))
+	// Simulate Windows 10 writing a log base block copied from a dirty primary
+	// where base[4:8] (3) != base[8:12] (2), while the first HvLE entry is seq 2.
+	put32(rawLog, 4, 3)
+	put32(rawLog, 8, 2)
+	fixChecksum(rawLog[:512])
+	l1 := writeFile(t, dir, "Amcache.hve.LOG1", rawLog)
+	h, rec, err := OpenWithLogs(p, []string{l1}, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if rec.State != RecoveryReplayed || rec.FirstSeq != 2 || rec.LastSeq != 3 || rec.Entries != 2 {
+		t.Fatalf("unexpected recovery: %+v", rec)
+	}
+	if !reflect.DeepEqual(dump(t, h), dumpBytes(t, w.truth)) {
+		t.Fatal("replayed log with dirty base block differs from truth")
+	}
+}
+
+func TestOpenWithLogs_PendingTransactionsFlagReplaysEvenWhenBaseSequencesMatch(t *testing.T) {
+	w := newWorld(t)
+	dir := t.TempDir()
+	pri := withSequences(w.old, 2, 2)
+	put32(pri, 144, baseFlagPendingTransactions)
+	fixChecksum(pri[:512])
+	p := writeFile(t, dir, "Amcache.hve", pri)
+	l1 := writeFile(t, dir, "Amcache.hve.LOG1", logFile(3, w.root, 5, entry(3, w.hbins, w.pages)))
+	h, rec, err := OpenWithLogs(p, []string{l1}, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if rec.State != RecoveryReplayed || rec.FirstSeq != 3 || rec.LastSeq != 3 || rec.Entries != 1 {
+		t.Fatalf("unexpected recovery: %+v", rec)
+	}
+	if !reflect.DeepEqual(dump(t, h), dumpBytes(t, w.truth)) {
+		t.Fatal("pending-transactions hive did not replay LOG1")
+	}
+}
+
 func TestOpenWithLogs_AGapBetweenThePrimaryAndTheLogIsNotGuessedAcross(t *testing.T) {
 	w := newWorld(t)
 	dir := t.TempDir()
@@ -619,6 +691,48 @@ func hexOf(b []byte) string {
 }
 
 const yarpNewDirty1SHA256 = "1249ab3e9eb0612e83215ab5777d7d57abf6e3eb036917e825c948941b9581f6"
+
+func TestOpenWithLogs_LiveAcquisitionBinsAlignedGapReplaysWhenStructurallyValid(t *testing.T) {
+	// Simulate a live KAPE/Velociraptor Windows 10/11 acquisition where the
+	// primary hive's hbins on disk already match LOG1's starting hbins size
+	// (same size, dirty sequence gap due to lagging base block header), and
+	// LOG1 holds valid HvLE updates that pass full hbin + root-nk validation.
+	base := regfgen.Build("W",
+		regfgen.NewKey("ROOT",
+			regfgen.NewKey("Software",
+				regfgen.NewKey("App").WithValues(regfgen.StringValue("a", "one")))))
+	updated := regfgen.Build("W",
+		regfgen.NewKey("ROOT",
+			regfgen.NewKey("Software",
+				regfgen.NewKey("App").WithValues(regfgen.StringValue("a", "two")))))
+	if len(binsOf(base)) != len(binsOf(updated)) {
+		t.Fatalf("fixture bins size mismatch: base=%d updated=%d", len(binsOf(base)), len(binsOf(updated)))
+	}
+	pages := diffPages(binsOf(base), binsOf(updated))
+	if len(pages) == 0 {
+		t.Fatal("expected at least one changed page")
+	}
+	dir := t.TempDir()
+	// Primary claims seq1=99, seq2=98 while LOG1 starts at seq=130 with exact
+	// matching hbins size.
+	p := writeFile(t, dir, "Amcache.hve", withSequences(base, 99, 98))
+	l1 := writeFile(t, dir, "Amcache.hve.LOG1", logFile(130, binary.LittleEndian.Uint32(updated[36:40]), 5,
+		entry(130, uint32(len(binsOf(base))), pages)))
+	h, rec, err := OpenWithLogs(p, []string{l1}, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if rec.State != RecoveryReplayedPartial || rec.FirstSeq != 130 || rec.LastSeq != 130 || rec.Entries != 1 {
+		t.Fatalf("unexpected recovery: %+v", rec)
+	}
+	if !strings.Contains(rec.Reason, "hbinsz-aligned") {
+		t.Errorf("expected live-acquisition hbinsz-aligned note, got %q", rec.Reason)
+	}
+	if !reflect.DeepEqual(dump(t, h), dumpBytes(t, updated)) {
+		t.Fatal("hbinsz-aligned replayed hive differs from updated state")
+	}
+}
 
 // TRACEFALL_REAL_REGF_DIR points at the Windows\System32\config folder of a
 // real Windows 10 collection whose hives were copied while the system ran. The

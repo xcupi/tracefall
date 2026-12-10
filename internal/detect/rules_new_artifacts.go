@@ -39,7 +39,7 @@ var (
 	psInvokeExprRe   = regexp.MustCompile(`(?i)(?:\biex\b|invoke-expression|reflection\.assembly)`)
 	psDownloadSrcRe  = regexp.MustCompile(`(?i)(?:downloadstring|downloaddata|downloadfile|net\.webclient|invoke-webrequest|\biwr\b|invoke-restmethod|\birm\b|bitstransfer)`)
 	psShadowDeleteRe = regexp.MustCompile(`(?i)(?:vssadmin(?:\.exe)?\s+delete\s+shadows|wmic(?:\.exe)?\s+shadowcopy\s+delete|win32_shadowcopy[^\n]*delete|wbadmin(?:\.exe)?\s+delete\s+(?:catalog|systemstatebackup)|bcdedit(?:\.exe)?[^\n]*recoveryenabled\s+no)`)
-	psLSASSDumpRe    = regexp.MustCompile(`(?i)(?:comsvcs\.dll[^\n]*minidump|procdump(?:\.exe)?[^\n]*lsass|out-minidump[^\n]*lsass|sekurlsa|invoke-mimikatz|mimikatz)`)
+	psLSASSDumpRe    = regexp.MustCompile(`(?i)(?:comsvcs(?:\.dll)?[^\n]*(?:minidump|#24\b)|procdump(?:\.exe)?[^\n]*lsass|out-minidump[^\n]*lsass|sekurlsa|invoke-mimikatz|mimikatz)`)
 )
 
 func (r psTranscriptSuspiciousCommand) Evaluate(events []model.Event) []model.Finding {

@@ -253,6 +253,93 @@ func TestClassify_OnlyPrimaryHivesAreRegistryHives(t *testing.T) {
 	if at, supported := classify(t, "triage/blob.bin", primaryHive()); at != model.ArtifactRegistryHive || !supported {
 		t.Errorf("a renamed hive: artifact=%q supported=%v", at, supported)
 	}
+
+	// Amcache.hve is a primary hive; its .LOG1/.LOG2 companions are transaction logs.
+	if at, supported := classify(t, "Windows/AppCompat/Programs/Amcache.hve", primaryHive()); at != model.ArtifactRegistryHive || !supported {
+		t.Errorf("Amcache.hve: artifact=%q supported=%v, want registry_hive/true", at, supported)
+	}
+	for _, name := range []string{"Amcache.hve.LOG1", "Amcache.hve.LOG2"} {
+		at, supported := classify(t, "Windows/AppCompat/Programs/"+name, transactionLog())
+		if at != model.ArtifactRegistryTransactionLog || supported {
+			t.Errorf("%s: artifact=%q supported=%v, want registry_transaction_log/false", name, at, supported)
+		}
+	}
+}
+
+func TestIngest_AmcacheCompanionLOG1Replay(t *testing.T) {
+	ts := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+	buildAmcache := func(withDropper bool) []byte {
+		entries := []*regfgen.Key{
+			regfgen.NewKey("cmd.exe|1111").WithLastWrite(ts).WithValues(
+				regfgen.StringValue("LowerCaseLongPath", `c:\windows\system32\cmd.exe`),
+				regfgen.StringValue("Name", "cmd.exe"),
+				regfgen.StringValue("FileId", "0000111111111111111111111111111111111111"),
+			),
+		}
+		if withDropper {
+			entries = append(entries, regfgen.NewKey("recent.exe|2222").WithLastWrite(ts).WithValues(
+				regfgen.StringValue("LowerCaseLongPath", `c:\windows\temp\recent.exe`),
+				regfgen.StringValue("Name", "recent.exe"),
+				regfgen.StringValue("FileId", "0000222222222222222222222222222222222222"),
+			))
+		}
+		return regfgen.Build(`C:\Windows\AppCompat\Programs\Amcache.hve`,
+			regfgen.NewKey("ROOT", regfgen.NewKey("Root", regfgen.NewKey("InventoryApplicationFile", entries...))).WithLastWrite(ts))
+	}
+
+	root := t.TempDir()
+	amDir := filepath.Join(root, "Windows", "AppCompat", "Programs")
+	if err := os.MkdirAll(amDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := buildAmcache(false)
+	truth := buildAmcache(true)
+	if err := os.WriteFile(filepath.Join(amDir, "Amcache.hve"), regfgen.WithSequences(base, 3, 2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(amDir, "Amcache.hve.LOG1"), regfgen.NewFormatLog(base, truth, 2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := ingest.Registry()
+	files, err := ingest.Discover(root, reg)
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	var amFile *ingest.DiscoveredFile
+	var log1File *ingest.DiscoveredFile
+	for i := range files {
+		switch files[i].OriginalName {
+		case "Amcache.hve":
+			amFile = &files[i]
+		case "Amcache.hve.LOG1":
+			log1File = &files[i]
+		}
+	}
+	if amFile == nil || !amFile.Supported || amFile.ArtifactType != model.ArtifactRegistryHive {
+		t.Fatalf("Amcache.hve discovery = %+v, want supported registry_hive", amFile)
+	}
+	if log1File == nil || log1File.Supported || log1File.ArtifactType != model.ArtifactRegistryTransactionLog {
+		t.Fatalf("Amcache.hve.LOG1 discovery = %+v, want unsupported registry_transaction_log", log1File)
+	}
+
+	var matched = ingest.MatchParser(amFile.Path, base[:512], reg)
+	if matched == nil {
+		t.Fatal("MatchParser returned nil for Amcache.hve")
+	}
+	parsed, err := ingest.ParseFile("case-1", "col-1", "sf-1", root, amFile.Path, matched)
+	if err != nil {
+		t.Fatalf("ParseFile: %v", err)
+	}
+	foundRecent := false
+	for _, ev := range parsed.Events {
+		if ev.EventType == model.EventAmcacheApplication && strings.EqualFold(ev.FilePath, `c:\windows\temp\recent.exe`) {
+			foundRecent = true
+		}
+	}
+	if !foundRecent {
+		t.Fatalf("Amcache.hve.LOG1 entry c:\\windows\\temp\\recent.exe was missing from ingested events (got %d events)", len(parsed.Events))
+	}
 }
 
 // ---------------- prefetch ----------------

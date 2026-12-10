@@ -3,6 +3,7 @@ package detect
 import (
 	"fmt"
 	"net"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -312,6 +313,11 @@ func (processMemoryCredentialDumpRule) Inputs() model.EventFilter {
 	}}
 }
 
+// comsvcsMiniDumpCmdRe matches rundll32/LOLBin invocations of comsvcs.dll
+// MiniDump (or export ordinal #24) regardless of optional commas, quotes, or
+// spaces/tabs between comsvcs.dll and MiniDump/#24.
+var comsvcsMiniDumpCmdRe = regexp.MustCompile(`(?i)\bcomsvcs(?:\.dll)?[\s,"']*(?:minidump|#24\b)`)
+
 func isCrashDumpNoisePath(pathLower string) bool {
 	return strings.Contains(pathLower, `\windows\minidump\`) ||
 		strings.Contains(pathLower, `\crashdumps\`) ||
@@ -374,6 +380,14 @@ func (r processMemoryCredentialDumpRule) Evaluate(events []model.Event) []model.
 		ck := caseKey{e.CaseID}
 		if isProcessHackerArtifact(e) {
 			phByCase[ck] = append(phByCase[ck], e)
+		}
+		if e.CommandLine != "" && comsvcsMiniDumpCmdRe.MatchString(e.CommandLine) {
+			explicitByCase[ck] = append(explicitByCase[ck], e)
+			if explicitLabels[ck] == nil {
+				explicitLabels[ck] = map[string]bool{}
+			}
+			explicitLabels[ck]["comsvcs.dll MiniDump LSASS credential dump command"] = true
+			continue
 		}
 		for _, cand := range []string{e.FilePath, e.Extra["target_path"], e.Extra["local_base_path"]} {
 			cl := strings.ToLower(strings.TrimSpace(cand))
@@ -464,7 +478,7 @@ func (r processMemoryCredentialDumpRule) Evaluate(events []model.Event) []model.
 			"Host artifacts recorded process-memory credential dumping indicators (%s). "+
 				"Creating LSASS or KeePass process memory dumps (or running ProcessHacker/kprocesshacker.sys alongside user-space .dmp files) strongly indicates credential harvesting such as LSASS dumping or KeePass master-password extraction (CVE-2023-32784).",
 			strings.Join(details, "; "))
-		out = append(out, newFinding(ck.caseID, r.ID(), title, model.SeverityHigh, conf, desc, []string{"T1003", "T1555.005"}, capEvents(combined)))
+		out = append(out, newFinding(ck.caseID, r.ID(), title, model.SeverityHigh, conf, desc, []string{"T1003", "T1003.001", "T1555.005"}, capEvents(combined)))
 	}
 	sortExtFindings(out)
 	return out
@@ -498,16 +512,16 @@ func init() {
 
 	ruleDocs["process-memory-credential-dump"] = RuleDoc{
 		Title:          "Process memory credential dump activity observed",
-		Detects:        "LSASS or KeePass process memory dump files (lsass*.dmp, keepass*.dmp), or ProcessHacker/kprocesshacker.sys telemetry corroborated by user-space .dmp file artifacts outside standard Windows crash-dump directories.",
+		Detects:        "LSASS or KeePass process memory dump files (lsass*.dmp, keepass*.dmp), rundll32 comsvcs.dll MiniDump/#24 process-creation commands, or ProcessHacker/kprocesshacker.sys telemetry corroborated by user-space .dmp file artifacts outside standard Windows crash-dump directories.",
 		BaseSeverity:   model.SeverityHigh,
 		MaxSeverity:    model.SeverityHigh,
 		BaseConfidence: model.ConfidenceMedium,
 		MaxConfidence:  model.ConfidenceHigh,
 		Escalates: []string{
-			"Explicit LSASS/KeePass dump filename or ProcessHacker paired with KeePass .kdbx activity (confidence to high)",
+			"Explicit LSASS/KeePass dump filename, comsvcs.dll MiniDump/#24 command, or ProcessHacker paired with KeePass .kdbx activity (confidence to high)",
 		},
-		Basis:      "Excluding Windows Error Reporting and Minidump/CrashDumps paths prevents routine crash-dump false positives while catching LSASS and KeePass (CVE-2023-32784) credential dumps.",
-		Techniques: []string{"T1003", "T1555.005"},
+		Basis:      "Excluding Windows Error Reporting and Minidump/CrashDumps paths prevents routine crash-dump false positives while catching LSASS (including comsvcs.dll MiniDump/#24) and KeePass (CVE-2023-32784) credential dumps.",
+		Techniques: []string{"T1003", "T1003.001", "T1555.005"},
 	}
 
 	ruleDocs["double-extension-masquerading"] = RuleDoc{

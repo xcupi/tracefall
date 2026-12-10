@@ -24,6 +24,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -771,10 +772,14 @@ func parseSS(rawLines []string, sourcePath string) (parsers.ParseResult, error) 
 		}
 
 		evType := model.EventNetworkConnection
-		netDest := peerAddr
+		var (
+			netDest     string
+			netDestPort int
+		)
 		if state == "LISTEN" || (state == "UNCONN" && isWildcardPeer(peerAddr)) {
 			evType = model.EventNetworkListener
-			netDest = ""
+		} else {
+			netDest, netDestPort = splitSocketEndpoint(peerAddr)
 		}
 
 		ref := "line:" + strconv.Itoa(lineNo)
@@ -784,8 +789,12 @@ func parseSS(rawLines []string, sourcePath string) (parsers.ParseResult, error) 
 			"live_source":     "ss",
 			"protocol":        proto,
 			"state":           state,
+			"socket_state":    state,
 			"timestamp_known": "false",
 			"claim_note":      "Live-response Linux socket table snapshot (ss); records an active socket or listener at collection time without a start timestamp.",
+		}
+		if _, localPort := splitSocketEndpoint(localAddr); localPort > 0 {
+			extra["local_port"] = strconv.Itoa(localPort)
 		}
 
 		ev := model.Event{
@@ -795,6 +804,7 @@ func parseSS(rawLines []string, sourcePath string) (parsers.ParseResult, error) 
 			FilePath:        sourcePath,
 			NetworkSource:   localAddr,
 			NetworkDest:     netDest,
+			NetworkDestPort: netDestPort,
 			ArtifactType:    model.ArtifactLinuxLiveResponse,
 			Parser:          parserName,
 			SourceReference: ref,
@@ -888,13 +898,17 @@ func parseNetstat(rawLines []string, sourcePath string) (parsers.ParseResult, er
 		}
 
 		evType := model.EventNetworkConnection
-		netDest := foreignAddr
+		var (
+			netDest     string
+			netDestPort int
+		)
 		if state == "LISTEN" || (state == "" && isWildcardPeer(foreignAddr)) {
 			evType = model.EventNetworkListener
-			netDest = ""
 			if state == "" {
 				state = "UNCONN"
 			}
+		} else {
+			netDest, netDestPort = splitSocketEndpoint(foreignAddr)
 		}
 
 		ref := "line:" + strconv.Itoa(lineNo)
@@ -904,8 +918,12 @@ func parseNetstat(rawLines []string, sourcePath string) (parsers.ParseResult, er
 			"live_source":     "netstat",
 			"protocol":        proto,
 			"state":           state,
+			"socket_state":    state,
 			"timestamp_known": "false",
 			"claim_note":      "Live-response Linux socket table snapshot (netstat); records an active socket or listener at collection time without a start timestamp.",
+		}
+		if _, localPort := splitSocketEndpoint(localAddr); localPort > 0 {
+			extra["local_port"] = strconv.Itoa(localPort)
 		}
 
 		ev := model.Event{
@@ -915,6 +933,7 @@ func parseNetstat(rawLines []string, sourcePath string) (parsers.ParseResult, er
 			FilePath:        sourcePath,
 			NetworkSource:   localAddr,
 			NetworkDest:     netDest,
+			NetworkDestPort: netDestPort,
 			ArtifactType:    model.ArtifactLinuxLiveResponse,
 			Parser:          parserName,
 			SourceReference: ref,
@@ -946,11 +965,65 @@ func isIPProto(proto string) bool {
 
 func isWildcardPeer(peer string) bool {
 	switch strings.TrimSpace(peer) {
-	case "", "*", "*:*", "0.0.0.0:*", "0.0.0.0:0", "[::]:*", ":::*", "[*]:*":
+	case "", "*", "*:*", "0.0.0.0:*", "0.0.0.0:0", "[::]:*", "[::]:0", ":::*", ":::0", "[*]:*":
 		return true
 	default:
 		return false
 	}
+}
+
+func splitSocketEndpoint(raw string) (string, int) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", 0
+	}
+	host, portStr, err := net.SplitHostPort(s)
+	if err != nil && strings.Count(s, ":") >= 2 {
+		// Handle unbracketed IPv6 host:port from netstat (e.g. "2001:db8::1:443", ":::22").
+		if idx := strings.LastIndexByte(s, ':'); idx > 0 && idx+1 < len(s) {
+			candHost := s[:idx]
+			candPort := s[idx+1:]
+			if candPort == "*" || isValidPortString(candPort) {
+				if candHost == "*" || net.ParseIP(stripIPScope(candHost)) != nil {
+					host = candHost
+					portStr = candPort
+					err = nil
+				}
+			}
+		}
+	}
+	if err != nil {
+		return normalizeSocketHost(s), 0
+	}
+	port := 0
+	if p, convErr := strconv.Atoi(portStr); convErr == nil && p > 0 && p <= 65535 {
+		port = p
+	}
+	return normalizeSocketHost(host), port
+}
+
+func isValidPortString(s string) bool {
+	p, err := strconv.Atoi(s)
+	return err == nil && p >= 0 && p <= 65535
+}
+
+func stripIPScope(h string) string {
+	h = strings.TrimSpace(strings.Trim(h, "[]"))
+	if idx := strings.IndexByte(h, '%'); idx > 0 {
+		h = h[:idx]
+	}
+	return h
+}
+
+func normalizeSocketHost(h string) string {
+	h = stripIPScope(h)
+	if h == "" || h == "*" || h == "0.0.0.0" || h == "::" {
+		return h
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.String()
+	}
+	return h
 }
 
 func isNetstatState(tok string) bool {

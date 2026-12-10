@@ -215,13 +215,54 @@ func TestParseSSAndNetstat(t *testing.T) {
 		t.Fatalf("ss got %d events (unmapped=%d), want 2 events / 1 unmapped", len(resSS.Events), resSS.Coverage.Unmapped)
 	}
 	if resSS.Events[0].EventType != model.EventNetworkListener || resSS.Events[0].NetworkSource != "0.0.0.0:22" ||
-		resSS.Events[0].NetworkDest != "" || resSS.Events[0].PID != 912 || resSS.Events[0].ProcessName != "sshd" ||
-		resSS.Events[0].Extra["live_source"] != "ss" || resSS.Events[0].Extra["protocol"] != "tcp" || resSS.Events[0].Extra["state"] != "LISTEN" {
+		resSS.Events[0].NetworkDest != "" || resSS.Events[0].NetworkDestPort != 0 ||
+		resSS.Events[0].PID != 912 || resSS.Events[0].ProcessName != "sshd" ||
+		resSS.Events[0].Extra["live_source"] != "ss" || resSS.Events[0].Extra["protocol"] != "tcp" ||
+		resSS.Events[0].Extra["state"] != "LISTEN" || resSS.Events[0].Extra["socket_state"] != "LISTEN" {
 		t.Errorf("ss listener unexpected: %+v", resSS.Events[0])
 	}
 	if resSS.Events[1].EventType != model.EventNetworkConnection || resSS.Events[1].NetworkSource != "192.0.2.10:44322" ||
-		resSS.Events[1].NetworkDest != "198.51.100.44:4444" || resSS.Events[1].PID != 4120 || resSS.Events[1].ProcessName != "python3" {
+		resSS.Events[1].NetworkDest != "198.51.100.44" || resSS.Events[1].NetworkDestPort != 4444 ||
+		resSS.Events[1].PID != 4120 || resSS.Events[1].ProcessName != "python3" ||
+		resSS.Events[1].Extra["socket_state"] != "ESTAB" {
 		t.Errorf("ss established unexpected: %+v", resSS.Events[1])
+	}
+
+	// Test ss -tanp (no Netid column) with IPv4, bracketed IPv6, and IPv4-mapped IPv6 endpoints.
+	ssTanpData := strings.Join([]string{
+		"State   Recv-Q  Send-Q  Local Address:Port      Peer Address:Port               Process",
+		`ESTAB   0       0       10.0.0.5:50120          198.51.100.42:1200              users:(("beacon",pid=2244,fd=4))`,
+		`ESTAB   0       0       [2001:db8::10]:48210    [2001:db8::99]:8443             users:(("curl",pid=2245,fd=5))`,
+		`ESTAB   0       0       [::ffff:10.0.0.5]:49900 [::ffff:198.51.100.42]:1200     users:(("agent",pid=2246,fd=6))`,
+		`LISTEN  0       128     [::]:443                [::]:*                          users:(("nginx",pid=1001,fd=7))`,
+	}, "\n") + "\n"
+	fpTanp := writeTempFile(t, dir, "live_response/network/ss_-tanp.txt", ssTanpData)
+	resTanp, err := New().ParseWithContext(fpTanp, parsers.ParseContext{EvidencePath: "live_response/network/ss_-tanp.txt"})
+	if err != nil {
+		t.Fatalf("ParseWithContext(ss_-tanp) failed: %v", err)
+	}
+	if len(resTanp.Events) != 4 {
+		t.Fatalf("ss_-tanp got %d events, want 4", len(resTanp.Events))
+	}
+	if resTanp.Events[0].NetworkDest != "198.51.100.42" || resTanp.Events[0].NetworkDestPort != 1200 ||
+		resTanp.Events[0].ProcessName != "beacon" || resTanp.Events[0].PID != 2244 ||
+		resTanp.Events[0].Extra["socket_state"] != "ESTAB" {
+		t.Errorf("ss_-tanp IPv4 unexpected: %+v", resTanp.Events[0])
+	}
+	if resTanp.Events[1].NetworkDest != "2001:db8::99" || resTanp.Events[1].NetworkDestPort != 8443 ||
+		resTanp.Events[1].ProcessName != "curl" || resTanp.Events[1].PID != 2245 ||
+		resTanp.Events[1].Extra["socket_state"] != "ESTAB" {
+		t.Errorf("ss_-tanp IPv6 unexpected: %+v", resTanp.Events[1])
+	}
+	if resTanp.Events[2].NetworkDest != "198.51.100.42" || resTanp.Events[2].NetworkDestPort != 1200 ||
+		resTanp.Events[2].ProcessName != "agent" || resTanp.Events[2].PID != 2246 ||
+		resTanp.Events[2].Extra["socket_state"] != "ESTAB" {
+		t.Errorf("ss_-tanp IPv4-mapped IPv6 unexpected: %+v", resTanp.Events[2])
+	}
+	if resTanp.Events[3].EventType != model.EventNetworkListener || resTanp.Events[3].NetworkDest != "" ||
+		resTanp.Events[3].NetworkDestPort != 0 || resTanp.Events[3].Extra["socket_state"] != "LISTEN" ||
+		resTanp.Events[3].Extra["local_port"] != "443" {
+		t.Errorf("ss_-tanp IPv6 listener unexpected: %+v", resTanp.Events[3])
 	}
 
 	netstatData := strings.Join([]string{
@@ -229,6 +270,7 @@ func TestParseSSAndNetstat(t *testing.T) {
 		"Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name",
 		"tcp        0      0 0.0.0.0:80              0.0.0.0:*               LISTEN      1044/nginx",
 		"tcp        0      0 192.0.2.10:51234        203.0.113.99:443        ESTABLISHED 4125/curl",
+		"tcp6       0      0 2001:db8::10:51235      2001:db8::42:8443       ESTABLISHED 4126/python3",
 		"udp        0      0 0.0.0.0:5353            0.0.0.0:*                           612/avahi-daemon",
 		"Active UNIX domain sockets (servers and established)",
 		"unix  2      [ ACC ]     STREAM     LISTENING     12345    1/init              /run/systemd/private",
@@ -238,18 +280,26 @@ func TestParseSSAndNetstat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseWithContext(netstat) failed: %v", err)
 	}
-	if len(resNS.Events) != 3 {
-		t.Fatalf("netstat got %d events, want 3", len(resNS.Events))
+	if len(resNS.Events) != 4 {
+		t.Fatalf("netstat got %d events, want 4", len(resNS.Events))
 	}
-	if resNS.Events[0].EventType != model.EventNetworkListener || resNS.Events[0].Extra["live_source"] != "netstat" {
+	if resNS.Events[0].EventType != model.EventNetworkListener || resNS.Events[0].Extra["live_source"] != "netstat" ||
+		resNS.Events[0].Extra["socket_state"] != "LISTEN" {
 		t.Errorf("netstat ev[0] unexpected: %+v", resNS.Events[0])
 	}
-	if resNS.Events[1].EventType != model.EventNetworkConnection || resNS.Events[1].NetworkDest != "203.0.113.99:443" ||
-		resNS.Events[1].PID != 4125 || resNS.Events[1].ProcessName != "curl" {
+	if resNS.Events[1].EventType != model.EventNetworkConnection || resNS.Events[1].NetworkDest != "203.0.113.99" ||
+		resNS.Events[1].NetworkDestPort != 443 || resNS.Events[1].PID != 4125 || resNS.Events[1].ProcessName != "curl" ||
+		resNS.Events[1].Extra["socket_state"] != "ESTABLISHED" {
 		t.Errorf("netstat ev[1] unexpected: %+v", resNS.Events[1])
 	}
-	if resNS.Events[2].EventType != model.EventNetworkListener || resNS.Events[2].Extra["protocol"] != "udp" || resNS.Events[2].PID != 612 {
-		t.Errorf("netstat ev[2] unexpected: %+v", resNS.Events[2])
+	if resNS.Events[2].EventType != model.EventNetworkConnection || resNS.Events[2].NetworkDest != "2001:db8::42" ||
+		resNS.Events[2].NetworkDestPort != 8443 || resNS.Events[2].PID != 4126 || resNS.Events[2].ProcessName != "python3" ||
+		resNS.Events[2].Extra["socket_state"] != "ESTABLISHED" {
+		t.Errorf("netstat ev[2] IPv6 unexpected: %+v", resNS.Events[2])
+	}
+	if resNS.Events[3].EventType != model.EventNetworkListener || resNS.Events[3].Extra["protocol"] != "udp" ||
+		resNS.Events[3].PID != 612 || resNS.Events[3].Extra["socket_state"] != "UNCONN" {
+		t.Errorf("netstat ev[3] unexpected: %+v", resNS.Events[3])
 	}
 }
 

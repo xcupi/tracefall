@@ -183,9 +183,148 @@ func (linuxBodyfileRansomwareRule) Inputs() model.EventFilter {
 	return model.EventFilter{Types: []string{evLinuxRansomwareBurst}}
 }
 
+var benignRansomwareBurstExtensions = map[string]bool{
+	".vm": true, ".soy": true, ".vmd": true, ".mod": true, ".dsh-also": true,
+	".inc": true, ".cachedfile": true, ".cache": true, ".class": true, ".jar": true,
+	".war": true, ".jsp": true, ".ftl": true, ".hbs": true, ".ejs": true,
+	".twig": true, ".tmpl": true, ".tpl": true, ".mo": true, ".po": true,
+	".pyc": true, ".pyo": true, ".so": true, ".ko": true, ".o": true,
+	".a": true, ".h": true, ".hpp": true, ".png": true, ".svg": true,
+	".woff": true, ".woff2": true, ".ttf": true, ".map": true, ".gz": true,
+	".xz": true, ".bz2": true, ".zst": true, ".deb": true, ".rpm": true,
+	".conf": true, ".cfg": true, ".ini": true, ".properties": true, ".xml": true,
+	".json": true, ".yaml": true, ".yml": true, ".txt": true, ".md": true,
+	".log": true, ".html": true, ".css": true, ".js": true, "(unknown)": true,
+}
+
+var knownRansomwareBurstExtensions = map[string]bool{
+	".locked": true, ".enc": true, ".encrypted": true, ".crypt": true, ".crypted": true,
+	".crypto": true, ".lockbit": true, ".blackcat": true, ".alphv": true, ".akira": true,
+	".play": true, ".royal": true, ".babuk": true, ".conti": true, ".revil": true,
+	".ryuk": true, ".clop": true, ".rhysida": true, ".bianlian": true, ".qilin": true,
+	".medusa": true, ".ransom": true, ".rnsm": true, ".lock": true, ".blackbasta": true,
+	".basta": true, ".hive": true, ".vice": true, ".wannacry": true, ".wnry": true,
+	".wncry": true, ".locky": true, ".cerber": true, ".lck": true, ".encry": true,
+	".encrptd": true,
+}
+
+var readOnlyPackageTreePrefixes = []string{
+	"/usr/lib/grub",
+	"/usr/share",
+	"/boot/grub",
+	"/opt/atlassian",
+	"/var/lib/dpkg",
+	"/etc/needrestart",
+	"/etc/apt",
+}
+
+func isUnderReadOnlyPackageTree(rawPath string) bool {
+	p := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(rawPath, `\`, "/")))
+	if p == "" {
+		return false
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	for _, pref := range readOnlyPackageTreePrefixes {
+		if p == pref || strings.HasPrefix(p, pref+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isBenignLinuxBodyfileBurst(e model.Event) bool {
+	mode := strings.ToLower(strings.TrimSpace(e.Extra["detection_mode"]))
+	hasRansomNotes := strings.TrimSpace(e.Extra["ransom_note_filename"]) != "" || strings.Contains(mode, "ransom_notes")
+
+	if hasRansomNotes {
+		noteName := strings.ToLower(strings.TrimSpace(e.Extra["ransom_note_filename"]))
+		// Suppress benign Linux package READMEs dropped inside OS/package config
+		// directories (e.g. /etc/needrestart/*/README.needrestart).
+		if strings.HasPrefix(noteName, "readme.") && !strings.Contains(noteName, "ransom") &&
+			!strings.Contains(noteName, "decrypt") && !strings.Contains(noteName, "recover") {
+			var notePaths []string
+			if dirs := strings.TrimSpace(e.Extra["directories_affected"]); dirs != "" {
+				for _, d := range strings.Split(dirs, ",") {
+					if d = strings.TrimSpace(d); d != "" {
+						notePaths = append(notePaths, d)
+					}
+				}
+			}
+			if len(notePaths) == 0 && strings.TrimSpace(e.FilePath) != "" {
+				notePaths = append(notePaths, strings.TrimSpace(e.FilePath))
+			}
+			if len(notePaths) > 0 {
+				allReadOnly := true
+				for _, p := range notePaths {
+					if !isUnderReadOnlyPackageTree(p) {
+						allReadOnly = false
+						break
+					}
+				}
+				if allReadOnly {
+					return true
+				}
+			}
+		}
+	}
+
+	rawExt := strings.ToLower(strings.TrimSpace(e.Extra["extension"]))
+	if rawExt == "" {
+		// Standalone ransom-note drops carry no extension; keep them.
+		// Extension bursts with missing/empty extension are noise.
+		return !hasRansomNotes
+	}
+	normExt := rawExt
+	if normExt != "(unknown)" && !strings.HasPrefix(normExt, ".") {
+		normExt = "." + normExt
+	}
+
+	if benignRansomwareBurstExtensions[normExt] || normExt == ".-" {
+		if !hasRansomNotes {
+			return true
+		}
+	}
+
+	if knownRansomwareBurstExtensions[normExt] || hasRansomNotes {
+		return false
+	}
+
+	// Collect affected directory paths; if present and all fall within read-only
+	// OS/package/app trees, suppress unknown non-ransomware extensions.
+	var paths []string
+	if dirs := strings.TrimSpace(e.Extra["directories_affected"]); dirs != "" {
+		for _, d := range strings.Split(dirs, ",") {
+			if d = strings.TrimSpace(d); d != "" {
+				paths = append(paths, d)
+			}
+		}
+	}
+	if len(paths) == 0 && strings.TrimSpace(e.FilePath) != "" {
+		paths = append(paths, strings.TrimSpace(e.FilePath))
+	}
+	if len(paths) > 0 {
+		allReadOnly := true
+		for _, p := range paths {
+			if !isUnderReadOnlyPackageTree(p) {
+				allReadOnly = false
+				break
+			}
+		}
+		if allReadOnly {
+			return true
+		}
+	}
+	return false
+}
+
 func (r linuxBodyfileRansomwareRule) Evaluate(events []model.Event) []model.Finding {
 	var out []model.Finding
 	for _, e := range byType(events, evLinuxRansomwareBurst) {
+		if isBenignLinuxBodyfileBurst(e) {
+			continue
+		}
 		ext := orDash(e.Extra["extension"])
 		cnt := orDash(e.Extra["file_count"])
 		dirs := orDash(e.Extra["directories_affected_count"])

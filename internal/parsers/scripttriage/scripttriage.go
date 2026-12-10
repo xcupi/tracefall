@@ -64,6 +64,9 @@ type TriageResult struct {
 	SmuggledSize     int
 	SmuggledMagic    string
 	SmuggledSHA256   string
+
+	// InStartupFolder is true when the script resides inside a Windows Startup folder.
+	InStartupFolder bool
 }
 
 // Parser implements parsers.ArtifactParser, parsers.ContextualParser, and
@@ -327,6 +330,12 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	if triage.SmuggledSHA256 != "" {
 		extra["smuggled_sha256"] = triage.SmuggledSHA256
 	}
+	if triage.InStartupFolder {
+		extra["in_startup_folder"] = "true"
+	}
+	if logicalPath != "" {
+		extra["rel_path"] = logicalPath
+	}
 
 	ref := "script:" + path.Base(strings.ReplaceAll(logicalPath, `\`, "/"))
 	ev := model.Event{
@@ -340,9 +349,16 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		Extra:           extra,
 	}
 
+	rawLimit := maxRawBytes
+	for _, ind := range triage.Indicators {
+		if ind == "obfuscated_batch" || ind == "embedded_b64_payload" {
+			rawLimit = 2048
+			break
+		}
+	}
 	rawSnippet := triage.DecodedPreview
 	if len(raw) > 0 {
-		rawSnippet = clip(decodeTextBytes(raw), maxRawBytes)
+		rawSnippet = clip(decodeTextBytes(raw), rawLimit)
 	}
 
 	cov.Mapped++
@@ -491,6 +507,27 @@ func AnalyzeContent(filename string, data []byte) *TriageResult {
 		// Content-based fallback when called directly by emailmsg on an
 		// attachment with a generic or missing extension (e.g. .txt).
 		inds, sev, kind, evType, smRes = detectGenericContent(deob.NormalizedOriginal, combined, deob)
+	}
+
+	if isWindowsStartupFolderPath(normName) && scriptExtensions[ext] {
+		res.InStartupFolder = true
+		hasStartupInd := false
+		for _, existing := range inds {
+			if existing == "startup_folder_script" {
+				hasStartupInd = true
+				break
+			}
+		}
+		if !hasStartupInd {
+			inds = append(inds, "startup_folder_script")
+		}
+		evType = model.EventScriptTriage
+		if kind == "" {
+			kind = "script"
+		}
+		if sev == "" {
+			sev = "medium"
+		}
 	}
 
 	if len(inds) == 0 {
@@ -1605,12 +1642,194 @@ func collectWSHIndicators(orig, combined string, deob deobfuscateResult, allowVB
 }
 
 // 8. Batch (.bat / .cmd)
-var (
-	reBatPSEncoded   = regexp.MustCompile(`(?i)powershell(?:\.exe)?\b[^\r\n]*(?:-(?:e|ec|enc|encodedcommand)\s+[A-Za-z0-9+/=]{16,}|-w(?:indowstyle)?\s+hidden|downloadstring|invoke-expression|\biex\b|frombase64string)`)
-	reBatLOLBinDL    = regexp.MustCompile(`(?i)(?:certutil(?:\.exe)?[^\r\n]*-urlcache|bitsadmin(?:\.exe)?[^\r\n]*/transfer|mshta(?:\.exe)?\s+https?://|regsvr32(?:\.exe)?[^\r\n]*/i:https?://|rundll32(?:\.exe)?[^\r\n]*javascript:)`)
-	reBatDefenseKill = regexp.MustCompile(`(?i)(?:vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin\s+delete\s+catalog|bcdedit(?:\.exe)?\s+/set\s+\{default\}\s+recoveryenabled\s+no|wevtutil(?:\.exe)?\s+cl\s+|netsh\s+advfirewall\s+set\s+allprofiles\s+state\s+off|sc\s+(?:stop|config|delete)\s+(?:WinDefend|Sense|WdNisSvc))`)
-	reBatPersistence = regexp.MustCompile(`(?i)(?:\breg\s+add\s+[^\r\n]*\\CurrentVersion\\Run|\bschtasks(?:\.exe)?\s+/create\b)`)
+const (
+	batchHighPctMinBytes = 16 << 10 // 16 KiB
+	batchMinB64RunLen    = 256
 )
+
+var (
+	reBatPSEncoded     = regexp.MustCompile(`(?i)powershell(?:\.exe)?\b[^\r\n]*(?:-(?:e|ec|enc|encodedcommand)\s+[A-Za-z0-9+/=]{16,}|-w(?:indowstyle)?\s+hidden|downloadstring|invoke-expression|\biex\b|frombase64string)`)
+	reBatLOLBinDL      = regexp.MustCompile(`(?i)(?:certutil(?:\.exe)?[^\r\n]*-urlcache|bitsadmin(?:\.exe)?[^\r\n]*/transfer|mshta(?:\.exe)?\s+https?://|regsvr32(?:\.exe)?[^\r\n]*/i:https?://|rundll32(?:\.exe)?[^\r\n]*javascript:)`)
+	reBatDefenseKill   = regexp.MustCompile(`(?i)(?:vssadmin(?:\.exe)?\s+delete\s+shadows|wbadmin\s+delete\s+catalog|bcdedit(?:\.exe)?\s+/set\s+\{default\}\s+recoveryenabled\s+no|wevtutil(?:\.exe)?\s+cl\s+|netsh\s+advfirewall\s+set\s+allprofiles\s+state\s+off|sc\s+(?:stop|config|delete)\s+(?:WinDefend|Sense|WdNisSvc))`)
+	reBatPersistence   = regexp.MustCompile(`(?i)(?:\breg\s+add\s+[^\r\n]*\\CurrentVersion\\Run|\bschtasks(?:\.exe)?\s+/create\b)`)
+	reBatPctVar        = regexp.MustCompile(`%([A-Za-z0-9_]+)%`)
+	reBatChainedPctVar = regexp.MustCompile(`%[A-Za-z0-9_]+%%[A-Za-z0-9_]+%`)
+	reBatVarSlice      = regexp.MustCompile(`(?i)[%!]([A-Za-z_][A-Za-z0-9_]*):~-?\d+,-?\d+[%!]`)
+	reBatSetLongAssign = regexp.MustCompile(`(?im)^\s*@?set\s+"?[A-Za-z_][A-Za-z0-9_]*=[^\r\n]{16,}`)
+)
+
+var standardWindowsEnvVars = map[string]bool{
+	"ALLUSERSPROFILE":        true,
+	"APPDATA":                true,
+	"CD":                     true,
+	"COMMONPROGRAMFILES":     true,
+	"COMPUTERNAME":           true,
+	"COMSPEC":                true,
+	"DATE":                   true,
+	"ERRORLEVEL":             true,
+	"HOMEDRIVE":              true,
+	"HOMEPATH":               true,
+	"LOCALAPPDATA":           true,
+	"LOGONSERVER":            true,
+	"NUMBER_OF_PROCESSORS":   true,
+	"OS":                     true,
+	"PATH":                   true,
+	"PATHEXT":                true,
+	"PROCESSOR_ARCHITECTURE": true,
+	"PROGRAMDATA":            true,
+	"PROGRAMFILES":           true,
+	"PROMPT":                 true,
+	"PUBLIC":                 true,
+	"RANDOM":                 true,
+	"SESSIONNAME":            true,
+	"SYSTEMDRIVE":            true,
+	"SYSTEMROOT":             true,
+	"TEMP":                   true,
+	"TIME":                   true,
+	"TMP":                    true,
+	"USERDOMAIN":             true,
+	"USERNAME":               true,
+	"USERPROFILE":            true,
+	"WINDIR":                 true,
+}
+
+func isWindowsStartupFolderPath(p string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"))
+	if norm == "" {
+		return false
+	}
+	check := "/" + strings.TrimPrefix(norm, "/")
+	return strings.Contains(check, "/start menu/programs/startup/")
+}
+
+func detectBatchObfuscation(orig string) (obfuscated, embeddedB64 bool) {
+	// 1. High-density non-standard %var% substitutions (BatCloak / Phantom chunking).
+	customPctVars := 0
+	for _, m := range reBatPctVar.FindAllStringSubmatch(orig, 256) {
+		if len(m) >= 2 && !standardWindowsEnvVars[strings.ToUpper(m[1])] {
+			customPctVars++
+			if customPctVars >= 20 {
+				obfuscated = true
+				break
+			}
+		}
+	}
+
+	// 2. Chained adjacent %var1%%var2% token substitutions.
+	if !obfuscated && len(reBatChainedPctVar.FindAllStringIndex(orig, 16)) >= 6 {
+		obfuscated = true
+	}
+
+	// 3. Batch variable-slicing obfuscation (%var:~0,1% / !var:~0,1!).
+	if !obfuscated {
+		sliceMatches := reBatVarSlice.FindAllStringSubmatch(orig, 32)
+		nonDateSlice := 0
+		for _, m := range sliceMatches {
+			if len(m) >= 2 {
+				up := strings.ToUpper(m[1])
+				if up != "DATE" && up != "TIME" {
+					nonDateSlice++
+				}
+			}
+		}
+		if len(sliceMatches) >= 6 || nonDateSlice >= 3 || (nonDateSlice >= 1 && reBatSetLongAssign.MatchString(orig)) {
+			obfuscated = true
+		}
+	}
+
+	// 4. Large batch file (>= 16 KiB) with high '%' character density (>= 5%).
+	if !obfuscated && len(orig) >= batchHighPctMinBytes {
+		pctCount := strings.Count(orig, "%")
+		if pctCount*100 >= len(orig)*5 {
+			obfuscated = true
+		}
+	}
+
+	// 5. Embedded long Base64 payload hidden inside batch comment lines (:: / ::: / rem).
+	embeddedB64 = hasEmbeddedBatchBase64Payload(orig)
+	return obfuscated, embeddedB64
+}
+
+func hasEmbeddedBatchBase64Payload(orig string) bool {
+	start := 0
+	for start < len(orig) {
+		end := strings.IndexByte(orig[start:], '\n')
+		var line string
+		if end < 0 {
+			line = orig[start:]
+			start = len(orig)
+		} else {
+			line = orig[start : start+end]
+			start += end + 1
+		}
+		line = strings.TrimRight(line, "\r")
+		trimmed := strings.TrimLeft(line, " \t")
+		if strings.HasPrefix(trimmed, "@") {
+			trimmed = strings.TrimLeft(trimmed[1:], " \t")
+		}
+		var body string
+		switch {
+		case strings.HasPrefix(trimmed, "::"):
+			body = strings.TrimLeft(trimmed, ":")
+		case len(trimmed) >= 4 && strings.EqualFold(trimmed[:3], "rem") && (trimmed[3] == ' ' || trimmed[3] == '\t'):
+			body = trimmed[4:]
+		default:
+			continue
+		}
+		if len(body) < batchMinB64RunLen {
+			continue
+		}
+		if hasLongBase64Run(body, batchMinB64RunLen) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasLongBase64Run(s string, minLen int) bool {
+	runLen := 0
+	var seen [128]bool
+	distinct := 0
+	hasLetter := false
+	hasDigit := false
+
+	reset := func() {
+		runLen = 0
+		seen = [128]bool{}
+		distinct = 0
+		hasLetter = false
+		hasDigit = false
+	}
+
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if isBase64Char(c) {
+			runLen++
+			if c < 128 && !seen[c] {
+				seen[c] = true
+				distinct++
+			}
+			if isASCIIAlpha(c) {
+				hasLetter = true
+			} else if isASCIIDigit(c) {
+				hasDigit = true
+			}
+			if runLen >= minLen && distinct >= 16 && (hasLetter && hasDigit || distinct >= 24) {
+				return true
+			}
+		} else {
+			reset()
+		}
+	}
+	return false
+}
+
+func isBase64Char(c byte) bool {
+	return (c >= 'A' && c <= 'Z') ||
+		(c >= 'a' && c <= 'z') ||
+		(c >= '0' && c <= '9') ||
+		c == '+' || c == '/' || c == '=' || c == '-' || c == '_'
+}
 
 func detectBatch(orig, combined string) ([]string, string) {
 	seen := map[string]bool{}
@@ -1634,6 +1853,16 @@ func detectBatch(orig, combined string) ([]string, string) {
 	if len(reBatCaret.FindAllStringIndex(orig, 50)) >= 10 {
 		seen["bat_caret_obfuscation"] = true
 		high = true
+	}
+	if obf, embB64 := detectBatchObfuscation(orig); obf || embB64 {
+		if obf {
+			seen["obfuscated_batch"] = true
+			high = true
+		}
+		if embB64 {
+			seen["embedded_b64_payload"] = true
+			high = true
+		}
 	}
 	psInds, _ := detectPowerShell(orig, combined, deobfuscateResult{})
 	for _, ind := range psInds {

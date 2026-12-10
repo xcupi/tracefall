@@ -427,8 +427,11 @@ func (a *analyzer) flushDecryptedTLS(f *flow) {
 						continue
 					}
 					v = strings.TrimSpace(v)
-					if strings.EqualFold(strings.TrimSpace(k), "content-type") {
+					switch strings.ToLower(strings.TrimSpace(k)) {
+					case "content-type":
 						tx.ContentType = v
+					case "content-encoding":
+						tx.ContentEncoding = v
 					}
 				}
 				body := sPlain[sHdrEnd+4:]
@@ -437,6 +440,7 @@ func (a *analyzer) flushDecryptedTLS(f *flow) {
 				if len(body) > 0 {
 					sum := sha256.Sum256(body)
 					tx.BodySHA256 = hex.EncodeToString(sum[:])
+					tx.RespBodyPreview = extractHTTPRespTextPreview(tx.ContentType, tx.ContentEncoding, "", body)
 				}
 			}
 		}

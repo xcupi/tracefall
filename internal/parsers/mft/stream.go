@@ -171,6 +171,7 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 	}
 	cancelled := func() bool { return ctx.Err() != nil || (p.cancelled != nil && p.cancelled()) }
 	var regularEmitted, overflowEmitted, overflowFiltered int
+	reservoir := newOverflowReservoir(maxOverflow)
 	err = ntfs.Scan(path, ntfs.ScanOptions{Strict: true, Limits: lim, Cancelled: cancelled, EmptySlot: func(int) { cov.Ntfs.ZeroSlots++ }}, func(r ntfs.Record) error {
 		cov.RecordsRead++
 		if len(r.Warnings) > 0 {
@@ -194,7 +195,7 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 		}
 		inOverflow := regularEmitted >= streamThreshold
 		if inOverflow {
-			if r.IsDirectory || overflowEmitted >= maxOverflow {
+			if r.IsDirectory {
 				overflowFiltered++
 				cov.Unmapped++
 				cov.Ntfs.UnmappedUnsupported++
@@ -212,53 +213,37 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 			if err != nil {
 				return err
 			}
-			if timestomped {
-				if strings.Contains(strings.ToLower(strings.ReplaceAll(full, "/", `\`)), `\windows\winsxs\`) {
-					overflowFiltered++
-					cov.Unmapped++
-					cov.Ntfs.UnmappedUnsupported++
-					return nil
-				}
-			} else if !hasMotWURL && !isPriorityMFTFile(full, n.Name) {
+			tier := classifyMFTOverflowTier(full, n.Name, timestomped, hasMotWURL)
+			if tier == mftOverflowTierNone {
 				overflowFiltered++
 				cov.Unmapped++
 				cov.Ntfs.UnmappedUnsupported++
 				return nil
 			}
-			events, raw := p.eventsFor(r, n, full, complete, filepath.Base(path))
-			if remaining := maxOverflow - overflowEmitted; len(events) > remaining {
-				events = events[:remaining]
-				raw = raw[:remaining]
-			}
-			if len(events) == 0 {
+			evCount := countSIEvents(r)
+			if evCount == 0 {
 				overflowFiltered++
 				cov.Unmapped++
 				cov.Ntfs.UnmappedUnsupported++
 				return nil
 			}
-			for i := range events {
-				events[i].Extra["mft_record_offset"] = strconv.FormatUint(r.RecordNumber*uint64(d.stride), 10)
-				events[i].Extra["mft_record_size"] = strconv.Itoa(d.stride)
-				events[i].Extra["mft_overflow_priority"] = "true"
-			}
-			if len(batch.Events)+len(events) > 128 {
-				if err := flush(); err != nil {
-					return err
-				}
-			}
-			cov.Mapped++
-			if !r.InUse {
-				cov.Ntfs.FreeMapped++
-			}
-			if r.HasAttributeList {
-				cov.Ntfs.AttributeListRecords++
-			}
-			emitted += len(events)
-			overflowEmitted += len(events)
-			batch.Events = append(batch.Events, events...)
-			batch.Raw = append(batch.Raw, raw...)
-			if len(batch.Events) >= 128 {
-				return flush()
+			admitted, evicted := reservoir.Offer(overflowItem{
+				rec:        r,
+				name:       n,
+				fullPath:   full,
+				complete:   complete,
+				tier:       tier,
+				recency:    mftRecordRecency(r, n),
+				eventCount: evCount,
+			})
+			if !admitted {
+				overflowFiltered++
+				cov.Unmapped++
+				cov.Ntfs.UnmappedUnsupported++
+			} else if evicted > 0 {
+				overflowFiltered += evicted
+				cov.Unmapped += evicted
+				cov.Ntfs.UnmappedUnsupported += evicted
 			}
 			return nil
 		}
@@ -292,11 +277,71 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 		}
 		return nil
 	})
-	if overflowFiltered > 0 {
-		cov.Notes = append(cov.Notes, fmt.Sprintf("MFT forensic priority overflow mode activated after %d baseline events: retained %d high-priority overflow events and filtered %d lower-priority records out of %d total records.", streamThreshold, overflowEmitted, overflowFiltered, cov.RecordsRead))
-	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
+	}
+	if err == nil {
+		source := filepath.Base(path)
+		survivors, dropped := reservoir.Drain()
+		if dropped > 0 {
+			overflowFiltered += dropped
+			cov.Unmapped += dropped
+			cov.Ntfs.UnmappedUnsupported += dropped
+		}
+		for idx, item := range survivors {
+			events, raw := p.eventsFor(item.rec, item.name, item.fullPath, item.complete, source)
+			if item.keepEvents < len(events) {
+				events = events[:item.keepEvents]
+				raw = raw[:item.keepEvents]
+			}
+			if len(events) == 0 {
+				overflowFiltered++
+				cov.Unmapped++
+				cov.Ntfs.UnmappedUnsupported++
+				continue
+			}
+			for i := range events {
+				events[i].Extra["mft_record_offset"] = strconv.FormatUint(item.rec.RecordNumber*uint64(d.stride), 10)
+				events[i].Extra["mft_record_size"] = strconv.Itoa(d.stride)
+				events[i].Extra["mft_overflow_priority"] = "true"
+			}
+			if len(batch.Events)+len(events) > 128 {
+				if err = flush(); err != nil {
+					remaining := len(survivors) - idx
+					overflowFiltered += remaining
+					cov.Unmapped += remaining
+					cov.Ntfs.UnmappedUnsupported += remaining
+					break
+				}
+			}
+			cov.Mapped++
+			if !item.rec.InUse {
+				cov.Ntfs.FreeMapped++
+			}
+			if item.rec.HasAttributeList {
+				cov.Ntfs.AttributeListRecords++
+			}
+			emitted += len(events)
+			overflowEmitted += len(events)
+			batch.Events = append(batch.Events, events...)
+			batch.Raw = append(batch.Raw, raw...)
+			if len(batch.Events) >= 128 {
+				if err = flush(); err != nil {
+					remaining := len(survivors) - (idx + 1)
+					overflowFiltered += remaining
+					cov.Unmapped += remaining
+					cov.Ntfs.UnmappedUnsupported += remaining
+					break
+				}
+			}
+		}
+	} else if queued := reservoir.Len(); queued > 0 {
+		overflowFiltered += queued
+		cov.Unmapped += queued
+		cov.Ntfs.UnmappedUnsupported += queued
+	}
+	if overflowFiltered > 0 {
+		cov.Notes = append(cov.Notes, fmt.Sprintf("MFT forensic priority overflow mode activated after %d baseline events: retained %d high-priority overflow events and filtered %d lower-priority records out of %d total records.", streamThreshold, overflowEmitted, overflowFiltered, cov.RecordsRead))
 	}
 	if err == nil {
 		err = flush()

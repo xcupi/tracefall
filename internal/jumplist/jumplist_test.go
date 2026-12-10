@@ -603,6 +603,20 @@ func TestJL_AppIDResolution(t *testing.T) {
 	if jumplist.ResolveAppID("5F7B5F1E01B83767") == "" {
 		t.Error("AppID resolution is case-sensitive")
 	}
+	for id, want := range map[string]string{
+		"9f5c7755804b850a": "Windows Script Host (wscript.exe)",
+		"954ea5f70258b502": "Windows Script Host (wscript.exe, 32-bit)",
+		"466f2c68d440f1ad": "Windows Script Host (cscript.exe)",
+		"44be3b15926df2a4": "Microsoft HTML Application Host (mshta.exe)",
+		"6728dd69a3088f97": "Windows Command Processor (cmd.exe, 64-bit)",
+		"590aee7bdd69b59b": "Windows PowerShell (64-bit)",
+		"6642ee36ab1c2fda": "Microsoft Management Console (mmc.exe, 64-bit)",
+		"766c6474ef2adc83": "Registry Editor (regedit.exe)",
+	} {
+		if got := jumplist.ResolveAppID(id); got != want {
+			t.Errorf("ResolveAppID(%q) = %q, want %q", id, got, want)
+		}
+	}
 }
 
 func keys(m map[string]jumplist.Entry) []string {

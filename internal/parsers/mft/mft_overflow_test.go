@@ -304,3 +304,202 @@ func TestParseStream_PriorityOverflowRetainsHighValueAndTimestompedPastThreshold
 		t.Errorf("NTFS stream coverage invariant violated: unmappedSum=%d cov=%+v ntfs=%+v", unmappedSum, cov, cov.Ntfs)
 	}
 }
+
+func TestPriorityOverflow_RetainsRecentHighRiskUserArtifactsAtHighRecordNumbers(t *testing.T) {
+	oldBase := time.Date(2023, 5, 1, 9, 0, 0, 0, time.UTC)
+	oldTimes := func(offset time.Duration) mftgen.Times {
+		b := oldBase.Add(offset)
+		return mftgen.Times{Created: b, Modified: b.Add(time.Minute), Changed: b.Add(2 * time.Minute), Accessed: b.Add(3 * time.Minute)}
+	}
+	recentBase := time.Date(2026, 4, 15, 14, 30, 0, 0, time.UTC)
+	recentTimes := func(offset time.Duration) mftgen.Times {
+		b := recentBase.Add(offset)
+		return mftgen.Times{Created: b, Modified: b.Add(time.Minute), Changed: b.Add(2 * time.Minute), Accessed: b.Add(3 * time.Minute)}
+	}
+
+	ts := oldTimes(0)
+	files := mftgen.SystemRecords(ts)
+	// Directory tree:
+	// 40: \Windows
+	// 41: \Windows\System32
+	// 42: \ProgramData
+	// 43: \Users
+	// 44: \Users\victim
+	// 45: \Users\victim\Downloads
+	// 46: \Users\victim\AppData
+	// 47: \Users\victim\AppData\Local
+	// 48: \Users\victim\AppData\Local\Temp
+	// 49: \Users\victim\AppData\Local\Packages
+	// 50: \Users\victim\AppData\Roaming
+	// 51: \Users\victim\AppData\Roaming\Microsoft
+	// 52: \Users\victim\AppData\Roaming\Microsoft\Windows
+	// 53: \Users\victim\AppData\Roaming\Microsoft\Windows\Start Menu
+	// 54: \Users\victim\AppData\Roaming\Microsoft\Windows\Start Menu\Programs
+	// 55: \Users\victim\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup
+	files = append(files,
+		mftgen.File{RecordNumber: 40, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Windows", Namespace: mftgen.NamespaceWin32, ParentRef: 5, ParentSeq: 5}}},
+		mftgen.File{RecordNumber: 41, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "System32", Namespace: mftgen.NamespaceWin32, ParentRef: 40, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 42, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "ProgramData", Namespace: mftgen.NamespaceWin32, ParentRef: 5, ParentSeq: 5}}},
+		mftgen.File{RecordNumber: 43, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Users", Namespace: mftgen.NamespaceWin32, ParentRef: 5, ParentSeq: 5}}},
+		mftgen.File{RecordNumber: 44, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "victim", Namespace: mftgen.NamespaceWin32, ParentRef: 43, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 45, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Downloads", Namespace: mftgen.NamespaceWin32, ParentRef: 44, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 46, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "AppData", Namespace: mftgen.NamespaceWin32, ParentRef: 44, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 47, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Local", Namespace: mftgen.NamespaceWin32, ParentRef: 46, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 48, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Temp", Namespace: mftgen.NamespaceWin32, ParentRef: 47, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 49, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Packages", Namespace: mftgen.NamespaceWin32, ParentRef: 47, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 50, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Roaming", Namespace: mftgen.NamespaceWin32, ParentRef: 46, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 51, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Microsoft", Namespace: mftgen.NamespaceWin32, ParentRef: 50, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 52, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Windows", Namespace: mftgen.NamespaceWin32, ParentRef: 51, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 53, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Start Menu", Namespace: mftgen.NamespaceWin32, ParentRef: 52, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 54, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Programs", Namespace: mftgen.NamespaceWin32, ParentRef: 53, ParentSeq: 1}}},
+		mftgen.File{RecordNumber: 55, SequenceNumber: 1, InUse: true, IsDirectory: true, SI: ts,
+			Names: []mftgen.Name{{Name: "Startup", Namespace: mftgen.NamespaceWin32, ParentRef: 54, ParentSeq: 1}}},
+	)
+
+	// 1) Older OS System32 files filling the baseline budget.
+	nextRec := uint64(60)
+	for i := 0; i < 40; i++ {
+		files = append(files, mftgen.File{
+			RecordNumber: nextRec, SequenceNumber: 1, InUse: true, SI: oldTimes(time.Duration(i) * time.Minute),
+			Names:        []mftgen.Name{{Name: "os_file.dll", Namespace: mftgen.NamespaceWin32, ParentRef: 41, ParentSeq: 1}},
+			ResidentData: []byte("MZ"),
+		})
+		nextRec++
+	}
+
+	// 2) Older ProgramData, AppData\Local\Packages, and stale Temp entries that
+	//    far exceed the overflow budget (80 files * 4 = 320 overflow events vs cap 40).
+	for i := 0; i < 30; i++ {
+		files = append(files, mftgen.File{
+			RecordNumber: nextRec, SequenceNumber: 1, InUse: true, SI: oldTimes(time.Duration(100+i) * time.Minute),
+			Names:        []mftgen.Name{{Name: "old_pkg.dll", Namespace: mftgen.NamespaceWin32, ParentRef: 42, ParentSeq: 1}},
+			ResidentData: []byte("MZ"),
+		})
+		nextRec++
+	}
+	for i := 0; i < 30; i++ {
+		files = append(files, mftgen.File{
+			RecordNumber: nextRec, SequenceNumber: 1, InUse: true, SI: oldTimes(time.Duration(200+i) * time.Minute),
+			Names:        []mftgen.Name{{Name: "cached_store.js", Namespace: mftgen.NamespaceWin32, ParentRef: 49, ParentSeq: 1}},
+			ResidentData: []byte("//"),
+		})
+		nextRec++
+	}
+	for i := 0; i < 20; i++ {
+		files = append(files, mftgen.File{
+			RecordNumber: nextRec, SequenceNumber: 1, InUse: true, SI: oldTimes(time.Duration(300+i) * time.Minute),
+			Names:        []mftgen.Name{{Name: "stale_temp.exe", Namespace: mftgen.NamespaceWin32, ParentRef: 48, ParentSeq: 1}},
+			ResidentData: []byte("MZ"),
+		})
+		nextRec++
+	}
+
+	// 3) Newly created attacker artifacts at high MFT record numbers (simulating #87728-#102577).
+	highRecBase := uint64(500)
+	files = append(files,
+		mftgen.File{RecordNumber: highRecBase, SequenceNumber: 1, InUse: true, SI: recentTimes(0),
+			Names:        []mftgen.Name{{Name: "invoice_dropper.js", Namespace: mftgen.NamespaceWin32, ParentRef: 45, ParentSeq: 1, Times: recentTimes(0)}},
+			ResidentData: []byte("WScript.Shell")},
+		mftgen.File{RecordNumber: highRecBase + 1, SequenceNumber: 1, InUse: true, SI: recentTimes(time.Minute),
+			Names:        []mftgen.Name{{Name: "stage.bat", Namespace: mftgen.NamespaceWin32, ParentRef: 48, ParentSeq: 1, Times: recentTimes(time.Minute)}},
+			ResidentData: []byte("@echo off")},
+		mftgen.File{RecordNumber: highRecBase + 2, SequenceNumber: 1, InUse: true, SI: recentTimes(2 * time.Minute),
+			Names:        []mftgen.Name{{Name: "persist.bat", Namespace: mftgen.NamespaceWin32, ParentRef: 55, ParentSeq: 1, Times: recentTimes(2 * time.Minute)}},
+			ResidentData: []byte("@echo off")},
+		mftgen.File{RecordNumber: highRecBase + 3, SequenceNumber: 1, InUse: true, SI: recentTimes(3 * time.Minute),
+			Names:        []mftgen.Name{{Name: "run.bat", Namespace: mftgen.NamespaceWin32, ParentRef: 44, ParentSeq: 1, Times: recentTimes(3 * time.Minute)}},
+			ResidentData: []byte("@echo off")},
+	)
+
+	path := filepath.Join(t.TempDir(), "$MFT")
+	if err := os.WriteFile(path, mftgen.Build(files), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	wantRetained := []string{
+		`\users\victim\downloads\invoice_dropper.js`,
+		`\users\victim\appdata\local\temp\stage.bat`,
+		`\users\victim\appdata\roaming\microsoft\windows\start menu\programs\startup\persist.bat`,
+		`\users\victim\run.bat`,
+	}
+
+	// Test ParseStream with tight baseline (100 events) and overflow (40 events) budgets.
+	p := &Parser{
+		limits:                  ntfs.DefaultLimits(),
+		maxEvents:               100,
+		maxOverflowEvents:       40,
+		streamPriorityThreshold: 100,
+	}
+	streamOverflow := map[string]int{}
+	streamOverflowCount := 0
+	cov, err := p.ParseStream(context.Background(), path, parsers.ParseContext{}, func(b parsers.ParseResult) error {
+		if len(b.Events) > 128 {
+			t.Errorf("stream batch exceeded 128 events: %d", len(b.Events))
+		}
+		if len(b.Events) != len(b.Raw) {
+			t.Errorf("stream batch event/raw mismatch: %d vs %d", len(b.Events), len(b.Raw))
+		}
+		for _, ev := range b.Events {
+			if ev.Extra["mft_overflow_priority"] == "true" {
+				streamOverflowCount++
+				streamOverflow[strings.ToLower(ev.FilePath)]++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ParseStream: %v", err)
+	}
+	if streamOverflowCount != 40 {
+		t.Fatalf("ParseStream overflowCount = %d, want exact cap 40", streamOverflowCount)
+	}
+	for _, want := range wantRetained {
+		if streamOverflow[want] != 4 {
+			t.Errorf("ParseStream dropped recent high-risk path %q: got %d events, want 4", want, streamOverflow[want])
+		}
+	}
+	if streamOverflow[`\programdata\old_pkg.dll`] != 0 {
+		t.Errorf("ParseStream kept older lower-tier ProgramData entries when higher-tier/newer entries existed: %d", streamOverflow[`\programdata\old_pkg.dll`])
+	}
+	unmappedSum := cov.Ntfs.UnmappedNonBase + cov.Ntfs.UnmappedNoName + cov.Ntfs.UnmappedNoTime + cov.Ntfs.UnmappedUndated + cov.Ntfs.UnmappedUnsupported
+	if unmappedSum != cov.Unmapped || cov.Unmapped != cov.RecordsRead-cov.Mapped {
+		t.Errorf("NTFS stream coverage invariant violated: unmappedSum=%d cov=%+v ntfs=%+v", unmappedSum, cov, cov.Ntfs)
+	}
+
+	// Test legacy Parse with identical budgets.
+	res, err := p.Parse(path)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	parseOverflow := map[string]int{}
+	parseOverflowCount := 0
+	for _, ev := range res.Events {
+		if ev.Extra["mft_overflow_priority"] == "true" {
+			parseOverflowCount++
+			parseOverflow[strings.ToLower(ev.FilePath)]++
+		}
+	}
+	if parseOverflowCount != 40 {
+		t.Fatalf("Parse overflowCount = %d, want exact cap 40", parseOverflowCount)
+	}
+	for _, want := range wantRetained {
+		if parseOverflow[want] != 4 {
+			t.Errorf("Parse dropped recent high-risk path %q: got %d events, want 4", want, parseOverflow[want])
+		}
+	}
+}

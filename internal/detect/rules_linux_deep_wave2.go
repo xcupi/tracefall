@@ -980,6 +980,14 @@ var benignDotHiddenSystemBasenames = map[string]bool{
 	".build-id":                         true,
 }
 
+var benignOpenJDKHiddenBasenames = map[string]bool{
+	".java":              true,
+	".systemprefs":       true,
+	".systemrootmodfile": true,
+	".system.lock":       true,
+	".jinfo":             true,
+}
+
 func hasBTMPActiveTruncationEvidence(events []model.Event) bool {
 	parseExtraTS := func(raw string) (time.Time, bool) {
 		raw = strings.TrimSpace(raw)
@@ -1023,6 +1031,32 @@ func hasBTMPActiveTruncationEvidence(events []model.Event) bool {
 	return false
 }
 
+// isLinuxDirectoryMode reports whether a filesystem/inventory event represents
+// a directory (e.g. "drwxr-sr-x", "d/drwxr-sr-x"). SGID on a directory is
+// standard Unix group inheritance, not an SUID/SGID executable binary.
+func isLinuxDirectoryMode(e model.Event) bool {
+	ft := strings.ToLower(strings.TrimSpace(e.Extra["file_type"]))
+	if ft == "d" || ft == "dir" || ft == "directory" {
+		return true
+	}
+	for _, raw := range []string{e.Extra["mode"], e.Extra["permissions"]} {
+		m := strings.ToLower(strings.TrimSpace(raw))
+		if m == "" {
+			continue
+		}
+		if strings.HasPrefix(m, "d/") || (len(m) >= 10 && m[0] == 'd') {
+			return true
+		}
+		if slash := strings.IndexByte(m, '/'); slash >= 0 {
+			right := m[slash+1:]
+			if len(right) >= 10 && right[0] == 'd' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func isBenignDotHiddenSystemPath(normPath string) bool {
 	low := strings.ToLower(strings.TrimSpace(normPath))
 	if low == "" {
@@ -1031,7 +1065,8 @@ func isBenignDotHiddenSystemPath(normPath string) bool {
 	trimmed := strings.TrimRight(low, "/")
 	if strings.HasPrefix(low, "/etc/skel/") ||
 		strings.HasPrefix(low, "/usr/lib/libreoffice/share/.registry/") ||
-		strings.HasPrefix(low, "/tmp/snap-private-tmp/") {
+		strings.HasPrefix(low, "/tmp/snap-private-tmp/") ||
+		strings.HasPrefix(low, "/etc/.java/.systemprefs/") {
 		return true
 	}
 	// Stock X11/ICE IPC directories under /tmp/ (directory itself) and /tmp/.X*-lock lockfiles.
@@ -1046,6 +1081,13 @@ func isBenignDotHiddenSystemPath(normPath string) bool {
 		}
 	}
 	base := path.Base(trimmed)
+	// Standard OpenJDK / JVM metadata files (e.g. /usr/lib/jvm/.java-1.11.0-openjdk-amd64.jinfo,
+	// /etc/.java/.systemPrefs/.system.lock). Never allowlist under /dev/shm/.
+	if !strings.HasPrefix(trimmed, "/dev/shm/") {
+		if benignOpenJDKHiddenBasenames[base] || strings.HasPrefix(base, ".java-") || strings.HasSuffix(base, ".jinfo") {
+			return true
+		}
+	}
 	return benignDotHiddenSystemBasenames[base]
 }
 
@@ -1083,7 +1125,16 @@ func (r linuxSUIDOrDevHiddenFile) Evaluate(events []model.Event) []model.Finding
 
 		rawPath := strings.TrimSpace(firstNonEmptyStr(e.FilePath, e.Extra["file_path"]))
 		normPath := normalizeLinuxWave2Path(rawPath)
-		if hasDotHidden && !hasDevFile && !hasSuspSUID && isBenignDotHiddenSystemPath(normPath) {
+		// SGID/SUID bit on directories (e.g. drwxr-sr-x) is standard Unix group
+		// inheritance, not an SUID/SGID executable binary; also skip allowlisted
+		// Ubuntu/Debian helper binaries.
+		if hasSuspSUID && (isLinuxDirectoryMode(e) || isAllowlistedLinuxSUIDPath(normPath)) {
+			hasSuspSUID = false
+		}
+		if hasDotHidden && isBenignDotHiddenSystemPath(normPath) {
+			hasDotHidden = false
+		}
+		if !hasDevFile && !hasDotHidden && !hasSuspSUID {
 			continue
 		}
 		keyPath := normPath

@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,12 +32,15 @@ const parserName = "velociraptor@1"
 
 const (
 	maxLineBytes       = 4 << 20 // 4 MiB (Docker.Info / Pstree rows can be large)
+	maxMetaFileBytes   = 256 << 10
 	maxRawBytes        = 16 << 10
 	maxFieldLen        = 4096
 	batchEvents        = 256
 	batchByteLimit     = 1 << 20
 	maxEventsNonStream = 1_000_000
 )
+
+var reVeloClientDir = regexp.MustCompile(`^(.+)-(C\.[0-9A-Za-z]+)$`)
 
 // Parser implements parsers.ArtifactParser, parsers.ContextualParser,
 // parsers.ContentConfirmer, and parsers.StreamingParser.
@@ -63,11 +67,14 @@ func (Parser) Detect(relPath string) bool {
 	if !strings.HasSuffix(base, ".json") && !strings.HasSuffix(base, ".jsonl") && !strings.HasSuffix(base, ".ndjson") {
 		return false
 	}
-	// Exclude known non-Velociraptor metadata / package / container files.
+	// Exclude known non-Velociraptor metadata / package / container files and
+	// Velociraptor companion metadata files (consumed via ParseContext/siblings).
 	switch base {
 	case "metadata.json", "package.json", "package-lock.json", "tsconfig.json",
 		"composer.json", "manifest.json", "config.v2.json", "hostconfig.json",
-		"volatility.json", "diskimage.json", "memory.json":
+		"volatility.json", "diskimage.json", "memory.json",
+		"client_info.json", "collection_context.json", "uploads.json",
+		"requests.json", "logs.json", "log.json", "results_index.json":
 		return false
 	}
 	return true
@@ -79,16 +86,33 @@ var veloIdentityKeys = []string{
 
 var veloSchemaKeys = []string{
 	`"Pid"`, `"Ppid"`, `"LocalAddr"`, `"Laddr"`, `"RemoteAddr"`, `"Raddr"`,
-	`"Unit"`, `"CommandLine"`, `"Container"`, `"Containers"`, `"Exe"`,
-	`"Username"`, `"CreatedTime"`, `"CreateTime"`, `"Active"`, `"Sub"`,
+	`"Unit"`, `"CommandLine"`, `"Container"`, `"Containers"`, `"ContainersRunning"`,
+	`"Exe"`, `"Username"`, `"CreatedTime"`, `"CreateTime"`, `"Active"`, `"Sub"`,
 	`"ServerVersion"`, `"DockerVersion"`, `"ApiVersion"`, `"HistoryLine"`,
 	`"Command"`, `"Line"`, `"CallChain"`, `"Hash"`, `"Status"`, `"State"`,
 	`"Description"`, `"OSPath"`, `"FullPath"`, `"Name"`,
 }
 
+func hasJSONKey(trimmed, quotedKey string) bool {
+	return strings.Contains(trimmed, quotedKey+":") || strings.Contains(trimmed, quotedKey+" :")
+}
+
+func hasAnyJSONKey(trimmed string, quotedKeys ...string) bool {
+	for _, k := range quotedKeys {
+		if hasJSONKey(trimmed, k) {
+			return true
+		}
+	}
+	return false
+}
+
 // ConfirmContent strictly verifies that header starts with a JSON object line
-// carrying Velociraptor collection identity fields ("FlowId", "ClientId", or
-// "Fqdn") combined with known Velociraptor artifact schema keys.
+// matching either:
+//  1. A Hunt-level Velociraptor row carrying identity fields ("FlowId",
+//     "ClientId", or "Fqdn") combined with known Velociraptor schema keys, OR
+//  2. A single-host / per-client Velociraptor artifact row carrying an
+//     unmistakable multi-key Velociraptor artifact schema (Pslist/Pstree,
+//     Netstat, Services, BashHistory, Docker.Info, or Docker.Version).
 func (Parser) ConfirmContent(header []byte) bool {
 	if len(header) == 0 || bytes.IndexByte(header, 0) >= 0 {
 		return false
@@ -98,20 +122,51 @@ func (Parser) ConfirmContent(header []byte) bool {
 	if !strings.HasPrefix(trimmed, "{") {
 		return false
 	}
-	hasIdentity := false
-	for _, k := range veloIdentityKeys {
-		if strings.Contains(trimmed, k+":") || strings.Contains(trimmed, k+" :") {
-			hasIdentity = true
-			break
-		}
+	if hasAnyJSONKey(trimmed, veloIdentityKeys...) {
+		return hasAnyJSONKey(trimmed, veloSchemaKeys...)
 	}
-	if !hasIdentity {
+	// Reject unrelated event/log schemas that might reuse generic keys.
+	if hasAnyJSONKey(trimmed, `"EventID"`, `"eventType"`, `"alertId"`, `"manifest_version"`) {
 		return false
 	}
-	for _, k := range veloSchemaKeys {
-		if strings.Contains(trimmed, k+":") || strings.Contains(trimmed, k+" :") {
-			return true
-		}
+	// Single-host Pslist / Pstree.
+	if hasJSONKey(trimmed, `"Pid"`) && hasAnyJSONKey(trimmed, `"Ppid"`, `"CallChain"`, `"Exe"`, `"CommandLine"`, `"CreatedTime"`, `"CreateTime"`) {
+		return true
+	}
+	// Single-host Netstat.
+	if hasJSONKey(trimmed, `"Laddr"`) && hasAnyJSONKey(trimmed, `"Raddr"`, `"Status"`, `"Type"`, `"Pid"`, `"Lport"`) {
+		return true
+	}
+	if hasJSONKey(trimmed, `"Laddr.IP"`) && hasAnyJSONKey(trimmed, `"Raddr.IP"`, `"Status"`, `"Pid"`) {
+		return true
+	}
+	if hasJSONKey(trimmed, `"LocalAddr"`) && hasAnyJSONKey(trimmed, `"RemoteAddr"`, `"LocalPort"`, `"Status"`, `"State"`) {
+		return true
+	}
+	// Single-host Services.
+	if hasJSONKey(trimmed, `"Unit"`) && hasAnyJSONKey(trimmed, `"Active"`, `"Sub"`, `"Load"`, `"Description"`) {
+		return true
+	}
+	if hasJSONKey(trimmed, `"ServiceName"`) && hasAnyJSONKey(trimmed, `"PathName"`, `"StartMode"`, `"State"`, `"Status"`) {
+		return true
+	}
+	// Single-host BashHistory.
+	if hasAnyJSONKey(trimmed, `"OSPath"`, `"HistoryFile"`) && hasAnyJSONKey(trimmed, `"Command"`, `"HistoryLine"`, `"Line"`) {
+		return true
+	}
+	// Single-host Docker.Info (ServerVersion or ContainersRunning block at start of /info JSON).
+	if hasJSONKey(trimmed, `"ServerVersion"`) && hasAnyJSONKey(trimmed, `"Containers"`, `"ContainersRunning"`, `"ContainersStopped"`, `"DockerRootDir"`, `"KernelVersion"`, `"OperatingSystem"`, `"Images"`, `"Name"`) {
+		return true
+	}
+	if hasJSONKey(trimmed, `"ContainersRunning"`) && hasAnyJSONKey(trimmed, `"Containers"`, `"ContainersStopped"`, `"ContainersPaused"`, `"Images"`, `"Driver"`, `"ServerVersion"`) {
+		return true
+	}
+	// Single-host Docker.Version.
+	if hasJSONKey(trimmed, `"ApiVersion"`) && hasAnyJSONKey(trimmed, `"Version"`, `"GoVersion"`, `"MinAPIVersion"`, `"Platform"`, `"Os"`, `"Arch"`, `"KernelVersion"`) {
+		return true
+	}
+	if hasJSONKey(trimmed, `"Platform"`) && hasJSONKey(trimmed, `"Components"`) && (hasJSONKey(trimmed, `"Version"`) || strings.Contains(trimmed, "Docker")) {
+		return true
 	}
 	return false
 }
@@ -149,6 +204,12 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 		return cov, nil
 	}
 
+	// Avoid duplicating events when a Hunt-level results/All <Artifact>.json
+	// aggregate file already exists alongside per-client results/<Artifact>.json.
+	if hasHuntAggregateSibling(absPath, pc) {
+		return cov, nil
+	}
+
 	f, err := os.Open(absPath)
 	if err != nil {
 		return nil, err
@@ -156,6 +217,7 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 	defer f.Close()
 
 	hint := inferArtifactHint(pc.EvidencePath, absPath)
+	meta := loadCollectionMeta(absPath, pc)
 	r := bufio.NewReaderSize(f, 128*1024)
 
 	var batch parsers.ParseResult
@@ -206,7 +268,7 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 			continue
 		}
 
-		ev, ok := mapRow(row, hint, lineNo)
+		ev, ok := mapRow(row, hint, meta, lineNo)
 		if !ok {
 			cov.Unmapped++
 		} else {
@@ -301,11 +363,173 @@ func detectRowKind(row map[string]any, hint artifactKind) artifactKind {
 	return kindUnknown
 }
 
-func mapRow(row map[string]any, hint artifactKind, lineNo int) (model.Event, bool) {
+type collectionMeta struct {
+	Host     string
+	ClientID string
+	FlowID   string
+}
+
+func isWithinRoot(root, target string) bool {
+	if root == "" {
+		return true
+	}
+	absRoot, err1 := filepath.Abs(root)
+	absTarget, err2 := filepath.Abs(target)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func hasHuntAggregateSibling(absPath string, pc parsers.ParseContext) bool {
+	base := filepath.Base(absPath)
+	if strings.HasPrefix(strings.ToLower(base), "all ") {
+		return false
+	}
+	dir := filepath.Dir(absPath)
+	if !strings.EqualFold(filepath.Base(dir), "results") {
+		return false
+	}
+	aggName := "All " + base
+
+	// Check <huntRoot>/results/All <Artifact>.json two levels up from <clientDir>/results/.
+	huntRoot := filepath.Dir(filepath.Dir(dir))
+	candidates := []string{
+		filepath.Join(huntRoot, "results", aggName),
+	}
+	if pc.EvidenceRoot != "" {
+		candidates = append(candidates, filepath.Join(pc.EvidenceRoot, "results", aggName))
+	}
+	for _, cand := range candidates {
+		if !isWithinRoot(pc.EvidenceRoot, cand) {
+			continue
+		}
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Size() > 0 {
+			return true
+		}
+	}
+	wantSuffix := "/results/" + strings.ToLower(aggName)
+	for _, bf := range pc.BundleFiles {
+		norm := "/" + strings.ToLower(strings.TrimLeft(strings.ReplaceAll(bf.Path, `\`, "/"), "/"))
+		if strings.HasSuffix(norm, wantSuffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func loadCollectionMeta(absPath string, pc parsers.ParseContext) collectionMeta {
+	var meta collectionMeta
+	var candidateDirs []string
+
+	dir := filepath.Dir(absPath)
+	if strings.EqualFold(filepath.Base(dir), "results") {
+		parent := filepath.Dir(dir)
+		if isWithinRoot(pc.EvidenceRoot, parent) {
+			candidateDirs = append(candidateDirs, parent)
+		}
+	}
+	if isWithinRoot(pc.EvidenceRoot, dir) {
+		candidateDirs = append(candidateDirs, dir)
+	}
+
+	// Read sibling client_info.json and collection_context.json (bounded).
+	for _, d := range candidateDirs {
+		if m, ok := readJSONObjectBounded(filepath.Join(d, "client_info.json"), maxMetaFileBytes); ok {
+			mergeClientInfoMeta(&meta, m)
+		}
+		if m, ok := readJSONObjectBounded(filepath.Join(d, "collection_context.json"), maxMetaFileBytes); ok {
+			mergeCollectionContextMeta(&meta, m)
+		}
+	}
+
+	// Fallback: derive host and client ID from <host>-C.<id> directory segment.
+	for _, p := range []string{pc.EvidencePath, filepath.ToSlash(absPath)} {
+		if meta.Host != "" && meta.ClientID != "" {
+			break
+		}
+		parts := strings.Split(strings.ReplaceAll(p, `\`, "/"), "/")
+		for i := len(parts) - 2; i >= 0; i-- {
+			if m := reVeloClientDir.FindStringSubmatch(parts[i]); m != nil {
+				if meta.Host == "" {
+					meta.Host = strings.TrimSpace(m[1])
+				}
+				if meta.ClientID == "" {
+					meta.ClientID = strings.TrimSpace(m[2])
+				}
+				break
+			}
+		}
+	}
+	return meta
+}
+
+func readJSONObjectBounded(p string, limit int64) (map[string]any, bool) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil || len(raw) == 0 {
+		return nil, false
+	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	var obj map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &obj); err != nil || len(obj) == 0 {
+		return nil, false
+	}
+	return obj, true
+}
+
+func mergeClientInfoMeta(meta *collectionMeta, m map[string]any) {
+	if meta.ClientID == "" {
+		meta.ClientID = firstNonEmpty(strField(m, "client_id"), strField(m, "ClientId"), strField(m, "clientId"))
+	}
+	if meta.Host == "" {
+		if osInfo, ok := m["os_info"].(map[string]any); ok {
+			meta.Host = firstNonEmpty(strField(osInfo, "fqdn"), strField(osInfo, "Fqdn"), strField(osInfo, "hostname"), strField(osInfo, "Hostname"))
+		}
+	}
+	if meta.Host == "" {
+		if osInfo, ok := m["OsInfo"].(map[string]any); ok {
+			meta.Host = firstNonEmpty(strField(osInfo, "Fqdn"), strField(osInfo, "fqdn"), strField(osInfo, "Hostname"), strField(osInfo, "hostname"))
+		}
+	}
+	if meta.Host == "" {
+		meta.Host = firstNonEmpty(strField(m, "fqdn"), strField(m, "Fqdn"), strField(m, "hostname"), strField(m, "Hostname"))
+	}
+}
+
+func mergeCollectionContextMeta(meta *collectionMeta, m map[string]any) {
+	if meta.ClientID == "" {
+		meta.ClientID = firstNonEmpty(strField(m, "client_id"), strField(m, "ClientId"), strField(m, "clientId"))
+	}
+	if meta.FlowID == "" {
+		meta.FlowID = firstNonEmpty(strField(m, "flow_id"), strField(m, "FlowId"), strField(m, "session_id"), strField(m, "SessionId"))
+		if meta.FlowID == "" {
+			if flowObj, ok := m["flow"].(map[string]any); ok {
+				meta.FlowID = firstNonEmpty(strField(flowObj, "session_id"), strField(flowObj, "flow_id"), strField(flowObj, "FlowId"))
+			}
+		}
+	}
+	if meta.Host == "" {
+		meta.Host = firstNonEmpty(strField(m, "fqdn"), strField(m, "Fqdn"), strField(m, "hostname"), strField(m, "Hostname"))
+	}
+	if ci, ok := m["client_info"].(map[string]any); ok {
+		mergeClientInfoMeta(meta, ci)
+	}
+}
+
+func mapRow(row map[string]any, hint artifactKind, meta collectionMeta, lineNo int) (model.Event, bool) {
 	kind := detectRowKind(row, hint)
-	host := firstNonEmpty(strField(row, "Fqdn"), strField(row, "Hostname"), strField(row, "Host"))
-	clientID := strField(row, "ClientId")
-	flowID := strField(row, "FlowId")
+	host := firstNonEmpty(strField(row, "Fqdn"), strField(row, "Hostname"), strField(row, "Host"), meta.Host)
+	clientID := firstNonEmpty(strField(row, "ClientId"), meta.ClientID)
+	flowID := firstNonEmpty(strField(row, "FlowId"), meta.FlowID)
 
 	extra := map[string]string{}
 	if clientID != "" {
@@ -458,17 +682,29 @@ func mapRow(row map[string]any, hint artifactKind, lineNo int) (model.Event, boo
 		extra["velociraptor_artifact"] = "docker_info"
 		extra["category"] = "velociraptor_docker_info"
 		ev.ProcessName = "dockerd"
-		ev.Timestamp = parseVeloTime(row, "Timestamp", "SystemTime")
+		dockerSrc := row
+		if infoObj, ok := row["Info"].(map[string]any); ok && len(infoObj) > 0 && !hasAnyKey(row, "ServerVersion", "ContainersRunning", "Version", "ApiVersion") {
+			dockerSrc = infoObj
+		}
+		ev.Timestamp = parseVeloTime(dockerSrc, "Timestamp", "SystemTime")
+		if ev.Timestamp.IsZero() && dockerSrc != nil {
+			ev.Timestamp = parseVeloTime(row, "Timestamp", "SystemTime")
+		}
 		var summary []string
 		for _, pair := range [][2]string{
 			{"ServerVersion", "server_version"},
 			{"Version", "version"},
 			{"ApiVersion", "api_version"},
+			{"GoVersion", "go_version"},
+			{"Os", "os"},
+			{"Arch", "arch"},
 			{"OperatingSystem", "operating_system"},
 			{"KernelVersion", "kernel_version"},
 			{"DockerRootDir", "docker_root_dir"},
+			{"Driver", "storage_driver"},
 			{"Containers", "containers"},
 			{"ContainersRunning", "containers_running"},
+			{"ContainersPaused", "containers_paused"},
 			{"ContainersStopped", "containers_stopped"},
 			{"Images", "images"},
 			{"Container", "container"},
@@ -478,13 +714,25 @@ func mapRow(row map[string]any, hint artifactKind, lineNo int) (model.Event, boo
 			{"State", "state"},
 			{"Status", "status"},
 		} {
-			if v := scalarField(row, pair[0]); v != "" {
+			if v := scalarField(dockerSrc, pair[0]); v != "" {
 				extra[pair[1]] = clip(v, 512)
 				summary = append(summary, pair[1]+"="+v)
 			}
 		}
+		if platObj, ok := dockerSrc["Platform"].(map[string]any); ok {
+			if pn := strField(platObj, "Name"); pn != "" {
+				extra["platform"] = clip(pn, 512)
+				summary = append(summary, "platform="+pn)
+			}
+		}
+		if name := scalarField(dockerSrc, "Name"); name != "" {
+			extra["docker_name"] = clip(name, 512)
+			if ev.Host == "" && hasAnyKey(dockerSrc, "ServerVersion", "ContainersRunning", "DockerRootDir", "OperatingSystem") {
+				ev.Host = clip(name, 512)
+			}
+		}
 		if len(summary) == 0 {
-			summary = append(summary, summarizeRow(row))
+			summary = append(summary, summarizeRow(dockerSrc))
 		}
 		extra["message"] = clip("Docker snapshot: "+strings.Join(summary, ", "), maxFieldLen)
 		return ev, true

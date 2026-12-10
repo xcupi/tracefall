@@ -928,6 +928,34 @@ func (windowsRcloneCloudExfilRule) Inputs() model.EventFilter {
 	return model.EventFilter{Types: []string{model.EventProcessCreate, model.EventFileCreate}}
 }
 
+func isForensicCollectorRcloneSelfActivity(procLow, cmdLow string) bool {
+	// Never suppress actual rclone binary execution.
+	if strings.Contains(procLow, "rclone") {
+		return false
+	}
+	normCmd := strings.ReplaceAll(cmdLow, `\`, "/")
+	// UAC Linux forensic collector inspecting its own artifact YAML definitions,
+	// e.g. /tmp/uac-2.8.0/artifacts/files/applications/rclone.yaml or
+	// "dirname files/applications/rclone.yaml".
+	if strings.Contains(normCmd, "files/applications/rclone.yaml") {
+		return true
+	}
+	if strings.Contains(normCmd, "/uac-") && strings.Contains(normCmd, "rclone.yaml") {
+		return true
+	}
+	// UAC/forensic find commands enumerating .config/rclone without running rclone.
+	if (procLow == "find" || strings.Contains(normCmd, "find ")) && strings.Contains(normCmd, ".config/rclone") {
+		if !strings.Contains(normCmd, "-exec") &&
+			!strings.Contains(normCmd, "rclone copy") &&
+			!strings.Contains(normCmd, "rclone sync") &&
+			!strings.Contains(normCmd, "rclone move") &&
+			!strings.Contains(normCmd, "rclone config") {
+			return true
+		}
+	}
+	return false
+}
+
 func (r windowsRcloneCloudExfilRule) Evaluate(events []model.Event) []model.Finding {
 	var out []model.Finding
 	seen := make(map[string]bool)
@@ -936,6 +964,9 @@ func (r windowsRcloneCloudExfilRule) Evaluate(events []model.Event) []model.Find
 		if e.EventType == model.EventProcessCreate {
 			procLow := strings.ToLower(e.ProcessName)
 			cmdLow := strings.ToLower(e.CommandLine)
+			if isForensicCollectorRcloneSelfActivity(procLow, cmdLow) {
+				continue
+			}
 			isRcloneName := strings.Contains(procLow, "rclone") || strings.Contains(cmdLow, "rclone")
 			isRcloneArgs := (strings.Contains(cmdLow, "config create ") && (strings.Contains(cmdLow, " mega ") || strings.Contains(cmdLow, " s3 ") || strings.Contains(cmdLow, " drive ") || strings.Contains(cmdLow, " dropbox ") || strings.Contains(cmdLow, " sftp ") || strings.Contains(cmdLow, " pass "))) ||
 				((strings.Contains(cmdLow, " copy ") || strings.Contains(cmdLow, " sync ") || strings.Contains(cmdLow, " move ")) && (strings.Contains(cmdLow, "--transfers") || strings.Contains(cmdLow, "--max-transfer") || strings.Contains(cmdLow, "--ignore-existing") || strings.Contains(cmdLow, "--no-traverse") || strings.Contains(cmdLow, "remote:")))

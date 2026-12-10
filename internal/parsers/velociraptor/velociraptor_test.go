@@ -201,3 +201,160 @@ func TestParseStreamCountsUndatedCoverage(t *testing.T) {
 		t.Fatalf("coverage = %+v, want RecordsRead=2 Mapped=2 Undated=2", cov)
 	}
 }
+
+func TestSingleHostCollectionDockerInfoAndDedup(t *testing.T) {
+	p := New()
+
+	// Detect accepts single-host collection result paths and rejects companion metadata files.
+	for _, wantTrue := range []string{
+		"web01-C.0123456789abcdef/results/Linux.Sys.Pslist.json",
+		"web01-C.0123456789abcdef/results/Generic.System.Pstree.json",
+		"web01-C.0123456789abcdef/results/Linux.Applications.Docker.Info.json",
+		"web01-C.0123456789abcdef/results/Linux.Applications.Docker.Version.json",
+		"win01-C.abcdef0123456789/results/Windows.System.Pslist.json",
+	} {
+		if !p.Detect(wantTrue) {
+			t.Errorf("Detect(%q) = false, want true", wantTrue)
+		}
+	}
+	for _, wantFalse := range []string{
+		"web01-C.0123456789abcdef/client_info.json",
+		"web01-C.0123456789abcdef/collection_context.json",
+		"web01-C.0123456789abcdef/uploads.json",
+		"web01-C.0123456789abcdef/requests.json",
+	} {
+		if p.Detect(wantFalse) {
+			t.Errorf("Detect(%q) = true, want false", wantFalse)
+		}
+	}
+
+	// ConfirmContent accepts single-host rows (no ClientId/FlowId/Fqdn) and rejects generic JSONs.
+	validSingleHost := []string{
+		`{"Pid":1337,"Ppid":1,"Name":"xmrig","CommandLine":["/tmp/xmrig"],"Exe":"/tmp/xmrig","Username":"root"}`,
+		`{"Pid":1337,"Ppid":1,"Name":"xmrig","CallChain":"systemd -> bash -> xmrig"}`,
+		`{"ID":"DOCKER:1","Containers":5,"ContainersRunning":3,"ContainersPaused":0,"ContainersStopped":2,"Images":9,"Driver":"overlay2","ServerVersion":"24.0.7","Name":"prod-docker-01"}`,
+		`{"Platform":{"Name":"Docker Engine - Community"},"Version":"24.0.7","ApiVersion":"1.43","GoVersion":"go1.20.10","Os":"linux","Arch":"amd64"}`,
+		`{"Pid":101,"Laddr":{"IP":"10.0.0.5","Port":44100},"Raddr":{"IP":"203.0.113.50","Port":3333},"Status":"ESTABLISHED"}`,
+	}
+	for _, s := range validSingleHost {
+		if !p.ConfirmContent([]byte(s)) {
+			t.Errorf("ConfirmContent(single-host %q) = false, want true", s)
+		}
+	}
+	unrelatedJSON := []string{
+		`{"name":"myapp","version":"1.0.0","description":"generic package"}`,
+		`{"Pid":42,"custom":"value"}`,
+		`{"EventID":4688,"ProcessId":42,"CommandLine":"cmd.exe"}`,
+		`{"actor":{"id":"u1"},"eventType":"user.session.start"}`,
+		`{"client_id":"C.0123456789abcdef","os_info":{"hostname":"web01"}}`,
+		`{"manifest_version":3,"name":"ext","version":"1.0"}`,
+	}
+	for _, s := range unrelatedJSON {
+		if p.ConfirmContent([]byte(s)) {
+			t.Errorf("ConfirmContent(unrelated %q) = true, want false", s)
+		}
+	}
+
+	// Build a single-host collection directory with sibling client_info.json + collection_context.json.
+	root := t.TempDir()
+	clientDir := filepath.Join(root, "prod-docker-01-C.0123456789abcdef")
+	resDir := filepath.Join(clientDir, "results")
+	if err := os.MkdirAll(resDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	clientInfo := `{"client_id":"C.0123456789abcdef","os_info":{"hostname":"prod-docker-01","fqdn":"prod-docker-01.corp.local"}}`
+	if err := os.WriteFile(filepath.Join(clientDir, "client_info.json"), []byte(clientInfo), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	collCtx := `{"client_id":"C.0123456789abcdef","flow_id":"F.SINGLEHOST1"}`
+	if err := os.WriteFile(filepath.Join(clientDir, "collection_context.json"), []byte(collCtx), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Single-host Linux.Sys.Pslist.json (no inline ClientId/FlowId/Fqdn).
+	psPath := filepath.Join(resDir, "Linux.Sys.Pslist.json")
+	psRow := `{"Pid":4242,"Ppid":1,"Name":"implant","CommandLine":["/dev/shm/implant","-c","198.51.100.42:1200"],"Exe":"/dev/shm/implant","Username":"root","CreatedTime":"2026-02-10T12:00:00Z"}` + "\n"
+	if err := os.WriteFile(psPath, []byte(psRow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	psRes, err := p.ParseWithContext(psPath, parsers.ParseContext{
+		EvidenceRoot: root,
+		EvidencePath: "prod-docker-01-C.0123456789abcdef/results/Linux.Sys.Pslist.json",
+	})
+	if err != nil || len(psRes.Events) != 1 {
+		t.Fatalf("single-host pslist: events=%d err=%v", len(psRes.Events), err)
+	}
+	pev := psRes.Events[0]
+	if pev.EventType != model.EventProcessCreate || pev.Host != "prod-docker-01.corp.local" ||
+		pev.Extra["velociraptor_client_id"] != "C.0123456789abcdef" ||
+		pev.Extra["velociraptor_flow_id"] != "F.SINGLEHOST1" ||
+		pev.PID != 4242 || pev.ProcessName != "implant" {
+		t.Errorf("single-host pslist enriched event unexpected: %+v", pev)
+	}
+
+	// 2. Single-host Linux.Applications.Docker.Info.json (extracting ServerVersion, ContainersRunning, Name).
+	dockerPath := filepath.Join(resDir, "Linux.Applications.Docker.Info.json")
+	dockerRow := `{"ID":"ABCD:1234","Containers":5,"ContainersRunning":3,"ContainersPaused":0,"ContainersStopped":2,"Images":11,"Driver":"overlay2","ServerVersion":"24.0.7","Name":"prod-docker-01","OperatingSystem":"Ubuntu 22.04.4 LTS"}` + "\n"
+	if err := os.WriteFile(dockerPath, []byte(dockerRow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	docRes, err := p.ParseWithContext(dockerPath, parsers.ParseContext{
+		EvidenceRoot: root,
+		EvidencePath: "prod-docker-01-C.0123456789abcdef/results/Linux.Applications.Docker.Info.json",
+	})
+	if err != nil || len(docRes.Events) != 1 {
+		t.Fatalf("single-host docker.info: events=%d err=%v", len(docRes.Events), err)
+	}
+	dev := docRes.Events[0]
+	if dev.EventType != model.EventServiceMessage || dev.Host != "prod-docker-01.corp.local" ||
+		dev.Extra["server_version"] != "24.0.7" ||
+		dev.Extra["containers_running"] != "3" ||
+		dev.Extra["docker_name"] != "prod-docker-01" ||
+		dev.Extra["storage_driver"] != "overlay2" ||
+		dev.Extra["velociraptor_client_id"] != "C.0123456789abcdef" ||
+		dev.Extra["velociraptor_flow_id"] != "F.SINGLEHOST1" {
+		t.Errorf("single-host docker.info unexpected: %+v", dev)
+	}
+
+	// 3. Single-host Linux.Applications.Docker.Version.json.
+	dockerVerPath := filepath.Join(resDir, "Linux.Applications.Docker.Version.json")
+	dockerVerRow := `{"Platform":{"Name":"Docker Engine - Community"},"Version":"24.0.7","ApiVersion":"1.43","GoVersion":"go1.20.10","Os":"linux","Arch":"amd64"}` + "\n"
+	if err := os.WriteFile(dockerVerPath, []byte(dockerVerRow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	verRes, err := p.ParseWithContext(dockerVerPath, parsers.ParseContext{
+		EvidenceRoot: root,
+		EvidencePath: "prod-docker-01-C.0123456789abcdef/results/Linux.Applications.Docker.Version.json",
+	})
+	if err != nil || len(verRes.Events) != 1 {
+		t.Fatalf("single-host docker.version: events=%d err=%v", len(verRes.Events), err)
+	}
+	if verRes.Events[0].Extra["version"] != "24.0.7" || verRes.Events[0].Extra["api_version"] != "1.43" || verRes.Events[0].Extra["platform"] != "Docker Engine - Community" {
+		t.Errorf("single-host docker.version extra unexpected: %+v", verRes.Events[0].Extra)
+	}
+
+	// 4. Hybrid Hunt + per-client bundle: adding results/All Linux.Sys.Pslist.json avoids duplicating per-client rows.
+	huntResultsDir := filepath.Join(root, "results")
+	if err := os.MkdirAll(huntResultsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	huntPsRow := `{"ClientId":"C.0123456789abcdef","FlowId":"F.HUNT1","Fqdn":"prod-docker-01.corp.local","Pid":4242,"Ppid":1,"Name":"implant","CommandLine":["/dev/shm/implant"],"Exe":"/dev/shm/implant"}` + "\n"
+	if err := os.WriteFile(filepath.Join(huntResultsDir, "All Linux.Sys.Pslist.json"), []byte(huntPsRow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dedupRes, err := p.ParseWithContext(psPath, parsers.ParseContext{
+		EvidenceRoot: root,
+		EvidencePath: "prod-docker-01-C.0123456789abcdef/results/Linux.Sys.Pslist.json",
+	})
+	if err != nil || len(dedupRes.Events) != 0 {
+		t.Errorf("expected per-client pslist to skip when Hunt-level All aggregate exists: events=%d err=%v", len(dedupRes.Events), err)
+	}
+	// Docker.Info has no Hunt-level All aggregate, so it still parses cleanly.
+	stillRes, err := p.ParseWithContext(dockerPath, parsers.ParseContext{
+		EvidenceRoot: root,
+		EvidencePath: "prod-docker-01-C.0123456789abcdef/results/Linux.Applications.Docker.Info.json",
+	})
+	if err != nil || len(stillRes.Events) != 1 {
+		t.Errorf("expected per-client docker.info to still parse without All aggregate: events=%d err=%v", len(stillRes.Events), err)
+	}
+}

@@ -952,3 +952,122 @@ Invoke-WebRequest http://10.10.10.5:8080/beacon
 		}
 	}
 }
+
+func TestBatchObfuscationEmbeddedPayloadAndStartupFolder(t *testing.T) {
+	dir := t.TempDir()
+	p := New()
+
+	// 1. BatCloak-style %var% substitution + ::: embedded huge Base64 payload (simulated ~64 KiB).
+	var obfBuf strings.Builder
+	obfBuf.WriteString("@echo off\r\n")
+	for i := 0; i < 25; i++ {
+		obfBuf.WriteString("set \"k" + strconv.Itoa(i) + "=ab\"\r\n")
+	}
+	obfBuf.WriteString("echo ")
+	for i := 0; i < 25; i++ {
+		obfBuf.WriteString("%k" + strconv.Itoa(i) + "%")
+	}
+	obfBuf.WriteString("\r\n")
+	// Add a ~64 KiB ::: embedded Base64 payload line.
+	b64Chunk := base64.StdEncoding.EncodeToString([]byte("EncryptedStage2Payload-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/=="))
+	obfBuf.WriteString(":::")
+	for i := 0; i < 600; i++ {
+		obfBuf.WriteString(b64Chunk)
+	}
+	obfBuf.WriteString("\r\n")
+
+	obfRel := "Users/alice/Downloads/installer_stage.bat"
+	obfFull := writeTempScript(t, dir, obfRel, []byte(obfBuf.String()))
+	obfRes, err := p.ParseWithContext(obfFull, parsers.ParseContext{EvidencePath: obfRel})
+	if err != nil {
+		t.Fatalf("ParseWithContext(obf bat) error: %v", err)
+	}
+	if len(obfRes.Events) != 1 || obfRes.Coverage.Mapped != 1 {
+		t.Fatalf("obfuscated bat: got %d events (cov=%+v), want 1", len(obfRes.Events), obfRes.Coverage)
+	}
+	ev := obfRes.Events[0]
+	if ev.EventType != model.EventScriptTriage || ev.Extra["script_kind"] != "batch" {
+		t.Errorf("unexpected event/kind: %q / %q", ev.EventType, ev.Extra["script_kind"])
+	}
+	if !strings.Contains(ev.Extra["indicators"], "obfuscated_batch") {
+		t.Errorf("indicators = %q, want obfuscated_batch", ev.Extra["indicators"])
+	}
+	if !strings.Contains(ev.Extra["indicators"], "embedded_b64_payload") {
+		t.Errorf("indicators = %q, want embedded_b64_payload", ev.Extra["indicators"])
+	}
+	if ev.Extra["severity_hint"] != "high" {
+		t.Errorf("severity_hint = %q, want high", ev.Extra["severity_hint"])
+	}
+	if ev.Extra["rel_path"] != obfRel || ev.FilePath != obfRel {
+		t.Errorf("rel_path/FilePath = %q / %q, want %q", ev.Extra["rel_path"], ev.FilePath, obfRel)
+	}
+	// Never dump raw huge payload bodies into RawEvidence or decoded_preview.
+	if len(obfRes.Raw) != 1 || len(obfRes.Raw[0].Raw) > 2100 {
+		t.Errorf("raw evidence not tightly bounded for huge batch payload: len=%d", len(obfRes.Raw[0].Raw))
+	}
+	if len(ev.Extra["decoded_preview"]) > maxPreviewBytes+16 {
+		t.Errorf("decoded_preview too large: len=%d", len(ev.Extra["decoded_preview"]))
+	}
+
+	// 2. Variable-slicing obfuscation (%var:~0,1%) in .cmd.
+	sliceBat := "@echo off\r\n" +
+		"set \"abc=abcdefghijklmnopqrstuvwxyz0123456789\"\r\n" +
+		"%abc:~15,1%%abc:~14,1%%abc:~22,1%%abc:~4,1%%abc:~17,1%\r\n"
+	sliceRes := AnalyzeContent("Users/alice/Temp/loader.cmd", []byte(sliceBat))
+	if !sliceRes.Suspicious || !strings.Contains(strings.Join(sliceRes.Indicators, ","), "obfuscated_batch") {
+		t.Errorf("variable-slicing .cmd not flagged as obfuscated_batch: %+v", sliceRes)
+	}
+
+	// 3. Startup folder .bat (short non-obfuscated script) must still emit EventScriptTriage with in_startup_folder=true.
+	startupRel := `Users/alice/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/updater.bat`
+	startupFull := writeTempScript(t, dir, startupRel, []byte("@echo off\r\nstart /b helper.exe\r\n"))
+	startupRes, err := p.ParseWithContext(startupFull, parsers.ParseContext{EvidencePath: startupRel})
+	if err != nil {
+		t.Fatalf("ParseWithContext(startup bat) error: %v", err)
+	}
+	if len(startupRes.Events) != 1 {
+		t.Fatalf("startup bat: got %d events, want 1", len(startupRes.Events))
+	}
+	sev := startupRes.Events[0]
+	if sev.EventType != model.EventScriptTriage || sev.Extra["in_startup_folder"] != "true" {
+		t.Errorf("startup bat unexpected event/extra: type=%q extra=%+v", sev.EventType, sev.Extra)
+	}
+	if !strings.Contains(sev.Extra["indicators"], "startup_folder_script") {
+		t.Errorf("startup bat indicators = %q, want startup_folder_script", sev.Extra["indicators"])
+	}
+	if sev.FilePath != startupRel || sev.Extra["rel_path"] != startupRel {
+		t.Errorf("startup bat path = %q / rel_path = %q, want %q", sev.FilePath, sev.Extra["rel_path"], startupRel)
+	}
+
+	// 4. Startup folder with Windows backslashes and obfuscated batch content.
+	bsStartupPath := `C:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\stealth.bat`
+	bsRes := AnalyzeContent(bsStartupPath, []byte(obfBuf.String()))
+	if !bsRes.Suspicious || !bsRes.InStartupFolder || bsRes.EventType != model.EventScriptTriage {
+		t.Errorf("backslash startup obfuscated bat unexpected: %+v", bsRes)
+	}
+	bsInds := strings.Join(bsRes.Indicators, ",")
+	for _, want := range []string{"embedded_b64_payload", "obfuscated_batch", "startup_folder_script"} {
+		if !strings.Contains(bsInds, want) {
+			t.Errorf("backslash startup bat indicators = %q, missing %q", bsInds, want)
+		}
+	}
+
+	// 5. Benign normal .bat using standard env vars, DATE slice, and decorative comment dividers must return 0 events.
+	var benignBuf strings.Builder
+	benignBuf.WriteString("@echo off\r\n")
+	benignBuf.WriteString(":: " + strings.Repeat("=", 320) + "\r\n")
+	benignBuf.WriteString("echo Building release on %DATE:~0,4%-%DATE:~5,2%\r\n")
+	for i := 0; i < 25; i++ {
+		benignBuf.WriteString("if exist \"%TEMP%\\stage_" + strconv.Itoa(i) + ".tmp\" del \"%TEMP%\\stage_" + strconv.Itoa(i) + ".tmp\"\r\n")
+	}
+	benignBuf.WriteString("echo Done for %USERNAME% in %USERPROFILE%\r\n")
+	benignRel := "Users/alice/Documents/normal_build.bat"
+	benignFull := writeTempScript(t, dir, benignRel, []byte(benignBuf.String()))
+	benignRes, err := p.ParseWithContext(benignFull, parsers.ParseContext{EvidencePath: benignRel})
+	if err != nil {
+		t.Fatalf("ParseWithContext(benign bat) error: %v", err)
+	}
+	if len(benignRes.Events) != 0 {
+		t.Errorf("benign normal .bat emitted %d events (%+v), want 0", len(benignRes.Events), benignRes.Events)
+	}
+}

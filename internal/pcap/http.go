@@ -14,6 +14,7 @@ import (
 	"mime/multipart"
 	"net/url"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +37,7 @@ const (
 	maxReqBodyInspect       = 32 << 10
 	largePOSTBodyThreshold  = 64 << 10
 	maxRespBodyPreview      = 512
+	maxRespTextPreview      = 2048
 	maxRespScriptInspect    = 32768
 	maxObjInspectBytes      = 8192
 	maxFlaskDecompressed      = 16 << 10
@@ -88,6 +90,8 @@ type msg struct {
 	contentLen           int64
 	captureRespScript    bool
 	respBodyBuf          []byte
+	captureRespText      bool
+	respTextBuf          []byte
 	captureObjInspect    bool
 	objInspectBuf        []byte
 	hasher               hash.Hash
@@ -118,6 +122,15 @@ func (m *msg) bodyWrite(p []byte) {
 	}
 	if m.captureRespScript && len(m.respBodyBuf) < maxRespScriptInspect {
 		m.respBodyBuf = append(m.respBodyBuf, p[:min(len(p), maxRespScriptInspect-len(m.respBodyBuf))]...)
+	}
+	if m.captureRespText && len(m.respTextBuf) < maxRespTextPreview {
+		take := p[:min(len(p), maxRespTextPreview-len(m.respTextBuf))]
+		if bytes.IndexByte(take, 0) >= 0 {
+			m.captureRespText = false
+			m.respTextBuf = nil
+		} else {
+			m.respTextBuf = append(m.respTextBuf, take...)
+		}
 	}
 	if m.captureObjInspect && len(m.objInspectBuf) < maxObjInspectBytes {
 		m.objInspectBuf = append(m.objInspectBuf, p[:min(len(p), maxObjInspectBytes-len(m.objInspectBuf))]...)
@@ -501,6 +514,7 @@ func (a *analyzer) httpHeaders(f *flow, dir *httpDir, head []byte) bool {
 	m.noBody = m.status == 204 || m.status == 304 || (m.req != nil && m.req.method == "HEAD")
 	if !m.noBody {
 		m.captureRespScript = shouldCaptureResponseScriptPreview(m)
+		m.captureRespText = shouldCaptureResponseTextPreview(m)
 		m.captureObjInspect = shouldCaptureObjectInspect(m)
 	}
 	switch {
@@ -673,6 +687,9 @@ func (a *analyzer) emitResponse(f *flow, m *msg, t time.Time) {
 	}
 	if m.captureRespScript && len(m.respBodyBuf) > 0 && m.cenc == "" && (sig == "" || isTextScriptSignature(sig)) && isPrintableText(m.sniff) {
 		applyHTTPResponseScriptInspection(&tx, m.respBodyBuf)
+	}
+	if m.captureRespText && len(m.respTextBuf) > 0 {
+		tx.RespBodyPreview = extractHTTPRespTextPreview(m.ctype, m.cenc, sig, m.respTextBuf)
 	}
 	a.an.HTTP = append(a.an.HTTP, tx)
 	objSample := m.objInspectBuf
@@ -1271,6 +1288,144 @@ func applyHTTPResponseScriptInspection(tx *HTTPTransaction, respBody []byte) {
 	if len(indicators) > 0 {
 		tx.ScriptIndicators = indicators
 	}
+}
+
+func shouldCaptureResponseTextPreview(m *msg) bool {
+	if m == nil || m.noBody {
+		return false
+	}
+	cenc := strings.ToLower(strings.TrimSpace(m.cenc))
+	if cenc != "" && cenc != "identity" {
+		return false
+	}
+	return true
+}
+
+func isTextResponseContentType(ct string) bool {
+	mt := normalizedMediaType(ct)
+	if mt == "" {
+		return false
+	}
+	if strings.HasPrefix(mt, "text/") {
+		return true
+	}
+	switch mt {
+	case "application/json",
+		"application/xml",
+		"application/xhtml+xml",
+		"application/javascript",
+		"application/x-javascript",
+		"application/ecmascript",
+		"application/x-www-form-urlencoded",
+		"application/graphql":
+		return true
+	}
+	return strings.HasSuffix(mt, "+json") || strings.HasSuffix(mt, "+xml")
+}
+
+var (
+	reRespAuthSecret   = regexp.MustCompile(`(?i)(\bauthorization\s*[:=]\s*["']?(?:bearer|basic)\s+)([^\s"',;}\]]+)`)
+	reRespCookieHeader = regexp.MustCompile(`(?im)(^\s*(?:set-cookie|cookie)\s*:\s*)([^\r\n]+)`)
+	reRespBearerToken  = regexp.MustCompile(`(?i)(\bbearer\s+)([A-Za-z0-9._~+/=-]{16,})`)
+)
+
+func redactHTTPRespPreviewSecrets(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = reRespAuthSecret.ReplaceAllString(s, "${1}[REDACTED]")
+	s = reRespCookieHeader.ReplaceAllString(s, "${1}[REDACTED]")
+	s = reRespBearerToken.ReplaceAllString(s, "${1}[REDACTED]")
+	return s
+}
+
+// extractHTTPRespTextPreview returns a bounded (<= maxRespTextPreview bytes),
+// sanitized, printable UTF-8 preview for plaintext/JSON/XML/API HTTP responses.
+// Binary, compressed, NUL-containing, or low-printability payloads always
+// return "".
+func extractHTTPRespTextPreview(contentType, contentEncoding, sig string, body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	cenc := strings.ToLower(strings.TrimSpace(contentEncoding))
+	if cenc != "" && cenc != "identity" {
+		return ""
+	}
+	if sig == "" {
+		sig = payload.SniffType(body)
+	}
+	if sig != "" && !isTextScriptSignature(sig) {
+		return ""
+	}
+	if len(body) > maxRespTextPreview {
+		body = body[:maxRespTextPreview]
+	}
+	if bytes.Contains(body, []byte{0}) {
+		return ""
+	}
+	// Strip optional UTF-8 BOM.
+	b := bytes.TrimPrefix(body, []byte{0xef, 0xbb, 0xbf})
+	if len(b) == 0 {
+		return ""
+	}
+
+	isTextCT := isTextResponseContentType(contentType)
+	var out bytes.Buffer
+	out.Grow(len(b))
+
+	totalRunes := 0
+	printableRunes := 0
+	invalidBytes := 0
+	hasVisible := false
+
+	for len(b) > 0 {
+		r, size := utf8.DecodeRune(b)
+		if r == utf8.RuneError && size == 1 {
+			// Ignore a multi-byte UTF-8 rune truncated at the 2048-byte cap.
+			if len(b) < utf8.UTFMax && !utf8.FullRune(b) {
+				break
+			}
+			invalidBytes++
+			totalRunes++
+			b = b[1:]
+			continue
+		}
+		totalRunes++
+		if r == '\t' || r == '\r' || r == '\n' {
+			printableRunes++
+			out.WriteRune(r)
+		} else if r >= 0x20 && r != 0x7f && unicode.IsPrint(r) {
+			printableRunes++
+			if !unicode.IsSpace(r) {
+				hasVisible = true
+			}
+			out.WriteRune(r)
+		}
+		// Other control characters are silently stripped from the preview.
+		b = b[size:]
+	}
+
+	if !hasVisible || totalRunes == 0 {
+		return ""
+	}
+	// Strictly require >= 85% printable ratio and valid UTF-8 for sniffed non-text
+	// content types (and reject binary/corrupt streams even with a text Content-Type).
+	if printableRunes*100 < totalRunes*85 {
+		return ""
+	}
+	if !isTextCT && invalidBytes > 0 {
+		return ""
+	}
+	if isTextCT && invalidBytes*100 > totalRunes*10 {
+		return ""
+	}
+
+	clean := strings.TrimSpace(out.String())
+	if clean == "" {
+		return ""
+	}
+	clean = redactHTTPRespPreviewSecrets(clean)
+	return clipBounded(clean, maxRespTextPreview)
 }
 
 type scriptIndicatorSpec struct {

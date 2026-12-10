@@ -137,6 +137,7 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 		truncated                           bool
 		warnings                            []string
 	)
+	reservoir := newOverflowReservoir(maxOverflow)
 
 	serr := ntfs.Scan(absPath, ntfs.ScanOptions{Limits: p.limits, Cancelled: p.cancelled}, func(r ntfs.Record) error {
 		records++
@@ -172,7 +173,7 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 		}
 		if regularEmitted >= maxEvents {
 			truncated = true
-			if r.IsDirectory || overflowEmitted >= maxOverflow {
+			if r.IsDirectory {
 				return nil
 			}
 			timestomped := isTimestompedMFTRecord(r, name)
@@ -184,24 +185,23 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 				return nil
 			}
 			fullPath, complete := index.Path(name.ParentRef, name.Name)
-			if timestomped {
-				if strings.Contains(strings.ToLower(strings.ReplaceAll(fullPath, "/", `\`)), `\windows\winsxs\`) {
-					return nil
-				}
-			} else if !hasMotWURL && !isPriorityMFTFile(fullPath, name.Name) {
+			tier := classifyMFTOverflowTier(fullPath, name.Name, timestomped, hasMotWURL)
+			if tier == mftOverflowTierNone {
 				return nil
 			}
-			events, raw := p.eventsFor(r, name, fullPath, complete, source)
-			if remaining := maxOverflow - overflowEmitted; len(events) > remaining {
-				events = events[:remaining]
-				raw = raw[:remaining]
+			evCount := countSIEvents(r)
+			if evCount == 0 {
+				return nil
 			}
-			for i := range events {
-				events[i].Extra["mft_overflow_priority"] = "true"
-			}
-			out.Events = append(out.Events, events...)
-			out.Raw = append(out.Raw, raw...)
-			overflowEmitted += len(events)
+			reservoir.Offer(overflowItem{
+				rec:        r,
+				name:       name,
+				fullPath:   fullPath,
+				complete:   complete,
+				tier:       tier,
+				recency:    mftRecordRecency(r, name),
+				eventCount: evCount,
+			})
 			return nil
 		}
 
@@ -214,6 +214,22 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 	})
 	if serr != nil {
 		return parsers.ParseResult{}, fmt.Errorf("ntfs: %w", serr)
+	}
+
+	if survivors, _ := reservoir.Drain(); len(survivors) > 0 {
+		for _, item := range survivors {
+			events, raw := p.eventsFor(item.rec, item.name, item.fullPath, item.complete, source)
+			if item.keepEvents < len(events) {
+				events = events[:item.keepEvents]
+				raw = raw[:item.keepEvents]
+			}
+			for i := range events {
+				events[i].Extra["mft_overflow_priority"] = "true"
+			}
+			out.Events = append(out.Events, events...)
+			out.Raw = append(out.Raw, raw...)
+			overflowEmitted += len(events)
+		}
 	}
 
 	if truncated {
@@ -634,6 +650,10 @@ var (
 		`\$recycle.bin\`,
 		`\windows\system32\tasks\`,
 		`\windows\tasks\`,
+		`\startup\`,
+		`\downloads\`,
+		`\desktop\`,
+		`\tasks\`,
 	}
 )
 

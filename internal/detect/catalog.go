@@ -2351,6 +2351,42 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Isolated single-user mistyped logins (< 5 failures) are excluded; sustained FTP 530 failure bursts followed by 230 acceptance provide direct wire-level proof of FTP brute-force compromise.",
 		Techniques: []string{"T1110.001", "T1040"},
 	},
+	"network-dns-low-volume-chunked-exfil": {
+		Title:        "Low-volume chunked or encoded NXDOMAIN DNS exfiltration",
+		Detects:      "Two or more distinct high-entropy Base32, hex, or Base36/Base64url encoded subdomains (>=20 chars) from the same source under one non-CDN base domain exhibiting >=80% NXDOMAIN responses, sequential chunk index labels (e.g., c0/c1, 0/1, p0/p1), or printable ASCII decoding.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Chunk-indexed subdomains decoding cleanly from Base32/hex to printable ASCII or 100% NXDOMAIN across the encoded queries (severity and confidence to high)"},
+		Basis:      "Excludes reverse DNS (.arpa), local/internal domains, AD/DKIM/DMARC/SPF service records, major CDN/cloud providers, UUIDs, hyphenated host slugs, and single isolated typos so low-volume secret or token exfiltration (2-5 chunked queries) is caught without high-volume tunneling thresholds.",
+		Techniques: []string{"T1048.003", "T1071.004"},
+	},
+	"windows-sam-active-empty-password-account": {
+		Title:        "Active non-built-in local SAM account has no password set",
+		Detects:      "Windows SAM local account records (RID >= 1000) that are active (not disabled) with ntlm_hash_status=not_stored or the empty NT hash (31d6cfe0d16ae931b73c59d7e0c089c0) paired with password_last_set=never or PASSWD_NOTREQD (password_not_required).",
+		BaseSeverity: "medium", BaseConfidence: "high", MaxSeverity: "medium", MaxConfidence: "high",
+		Basis:      "Built-in accounts (RID < 1000 such as Guest and DefaultAccount) and disabled accounts are excluded; an active user-created local account with no stored password enables unauthenticated local persistence or abuse.",
+		Techniques: []string{"T1078.003"},
+	},
+	"windows-powershell-amsi-etw-patch": {
+		Title:        "In-memory AMSI or ETW patching in PowerShell telemetry",
+		Detects:      "PowerShell Script Block (4104) or process-creation events combining in-memory patching APIs (VirtualProtect, Marshal.Copy, or DefineDynamicAssembly+GetProcAddress) with AMSI/ETW targets (AmsiScanBuffer, AmsiInitialize, amsi.dll, EtwEventWrite, NtTraceEvent), hex-encoded amsi.dll byte arrays (0x61,0x6d,0x73,0x69), or x64 return-stub patch bytes (0xb8,...,0xc3) paired with VirtualProtect.",
+		BaseSeverity: "critical", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Basis:      "Requiring both a memory-patching API and an explicit AMSI/ETW target or x64 return-stub patch eliminates routine administrative PowerShell noise while catching in-memory defense evasion.",
+		Techniques: []string{"T1562.001"},
+	},
+	"windows-startup-folder-script-persistence": {
+		Title:        "Windows Startup folder script or executable persistence",
+		Detects:      "Script triage or file-creation events placing executable or script payloads (.bat, .cmd, .vbs, .vbe, .js, .jse, .ps1, .hta, .exe, .scr, .pif, .wsf) inside Start Menu\\Programs\\Startup.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Benign desktop.ini files and standard .lnk application shortcuts are excluded; raw scripts and executables dropped in the Startup folder are high-confidence logon persistence artifacts.",
+		Techniques: []string{"T1547.001"},
+	},
+	"linux-live-shell-external-socket": {
+		Title:        "Linux shell interpreter holding established external public socket",
+		Detects:      "Linux live-response socket snapshots (ss, netstat, lsof, or linux_bpf_firewall) showing a shell or network utility (sh, bash, dash, zsh, ash, ksh, nc, ncat, socat) in ESTABLISHED/ESTAB state connected to a public external IP address.",
+		BaseSeverity: "critical", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Basis:      "RFC1918 private, loopback, link-local, CGNAT, and non-established sockets are excluded; an interactive shell process directly owning a live TCP socket to a public IP is direct evidence of an active reverse shell or C2 session.",
+		Techniques: []string{"T1059.004", "T1071"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule
