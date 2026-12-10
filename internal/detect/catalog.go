@@ -2387,6 +2387,13 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "RFC1918 private, loopback, link-local, CGNAT, and non-established sockets are excluded; an interactive shell process directly owning a live TCP socket to a public IP is direct evidence of an active reverse shell or C2 session.",
 		Techniques: []string{"T1059.004", "T1071"},
 	},
+	"windows-screensaver-persistence": {
+		Title:        "Windows screensaver persistence via SCRNSAVE.EXE",
+		Detects:      "Registry persistence or value-observation events targeting Control Panel\\Desktop\\SCRNSAVE.EXE whose value data points outside standard Windows\\System32 or Windows\\SysWOW64 .scr binaries, invokes a non-.scr executable/script (.exe, .bat, .cmd, .ps1, .vbs, .hta, .com, .pif, .dll), or resides in a user-writable/staging path.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Standard Windows screensaver .scr binaries under Windows\\System32 and Windows\\SysWOW64 are excluded; pointing SCRNSAVE.EXE at non-standard binaries, scripts, or user-writable paths is high-confidence event-triggered persistence.",
+		Techniques: []string{"T1546.002"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

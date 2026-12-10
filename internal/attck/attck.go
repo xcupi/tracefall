@@ -682,6 +682,11 @@ var registry = map[string]Technique{
 		Tactic: "Privilege Escalation, Persistence",
 		URL:    "https://attack.mitre.org/techniques/T1546/",
 	},
+	"T1546.002": {
+		ID: "T1546.002", Name: "Event Triggered Execution: Screensaver",
+		Tactic: "Privilege Escalation, Persistence",
+		URL:    "https://attack.mitre.org/techniques/T1546/002/",
+	},
 	"T1546.003": {
 		ID: "T1546.003", Name: "Event Triggered Execution: Windows Management Instrumentation Event Subscription",
 		Tactic: "Privilege Escalation, Persistence",

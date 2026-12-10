@@ -41,10 +41,11 @@ type poolTagHit struct {
 //   - Proc / Pro\xE3 (Windows EPROCESS pool allocations with ImageFileName +
 //     CreateTime FILETIME)
 //
-// Every candidate must satisfy strict structural invariants (valid non-zero
-// POOL_HEADER BlockSize, coherent Windows FILETIME in 2005..2099, valid
-// AF_INET/IPv4/port or ASCII executable ImageFileName) to prevent false
-// positives on arbitrary memory buffers.
+// Every candidate must satisfy strict structural invariants (16-byte aligned
+// x64 POOL_HEADER with valid non-zero BlockSize, coherent Windows FILETIME in
+// 1995..2030, valid AF_INET/IPv4/port or NUL-bounded ASCII executable
+// ImageFileName within ImageFileName[15]) to prevent false positives on
+// arbitrary memory buffers.
 func (st *scanState) scanPoolTags(b []byte, lo, hi int, base int64) {
 	if st.poolCapped || hi <= lo || len(b) < 256 {
 		return
@@ -67,6 +68,10 @@ func (st *scanState) scanPoolTags(b []byte, lo, hi int, base int64) {
 			if hdrOff < 0 || hdrOff+256 > len(b) {
 				continue
 			}
+			absOff := base + int64(hdrOff)
+			if absOff%poolTagScanStride != 0 {
+				continue
+			}
 			// Validate PoolHeader.BlockSize (uint8 at +2) >= 8 (128 bytes) and PoolType (at +3) != 0.
 			blockSize := b[hdrOff+2]
 			poolType := b[hdrOff+3]
@@ -74,7 +79,6 @@ func (st *scanState) scanPoolTags(b []byte, lo, hi int, base int64) {
 				continue
 			}
 
-			absOff := base + int64(hdrOff)
 			switch {
 			case bytes.Equal(tg, tagTcpE):
 				if hit, ok := parseTcpEPool(b[hdrOff:], absOff); ok {
@@ -214,6 +218,11 @@ func parseProcPool(blk []byte, absOff int64, tg []byte) (poolTagHit, bool) {
 func findEprocessImageName(b []byte) string {
 	// Match ASCII ".exe\x00" case-insensitively directly on raw bytes without
 	// bytes.ToLower (which expands invalid UTF-8 binary bytes into U+FFFD).
+	// A real _EPROCESS.ImageFileName[15] is null-terminated within 15 bytes
+	// (so <= 14 name characters + 1 NUL byte) and starts at a clean NUL-padded
+	// or header/control boundary (never immediately following an ASCII
+	// letter/digit/path delimiter, which eliminates truncated substrings like
+	// "krnl.exe" from "ntoskrnl.exe" or "host.exe" from "svchost.exe").
 	for i := 1; i+5 <= len(b); i++ {
 		if b[i] != '.' || b[i+4] != 0 {
 			continue
@@ -225,17 +234,46 @@ func findEprocessImageName(b []byte) string {
 		}
 		end := i + 4
 		start := i
-		for start > 0 && end-start < 15 && isImageNameChar(b[start-1]) {
+		for start > 0 && isImageNameChar(b[start-1]) {
 			start--
 		}
-		if start < i && (start == 0 || b[start-1] == 0) {
-			name := string(b[start:end])
-			if len(name) >= 5 && len(name) <= 15 && isAlphaNum(name[0]) {
-				return name
-			}
+		if start == 0 || start == i {
+			continue
 		}
+		if !isCleanImageNameBoundary(b[start-1]) {
+			continue
+		}
+		nameLen := end - start
+		// Null-terminated within the 15-byte ImageFileName[15] buffer:
+		// 1..10 char stem + ".exe" (4 chars) + '\x00' (1 byte) <= 15 bytes.
+		if nameLen < 5 || nameLen > 14 {
+			continue
+		}
+		if !isAlphaNum(b[start]) || b[i-1] == '.' || !hasASCIIAlpha(b[start:i]) {
+			continue
+		}
+		return string(b[start:end])
 	}
 	return ""
+}
+
+func isCleanImageNameBoundary(c byte) bool {
+	if c == 0x00 || c == 0xff {
+		return true
+	}
+	// Accept non-whitespace control bytes (kernel struct/header boundaries),
+	// rejecting printable ASCII (0x20..0x7e) and whitespace so paths, prose,
+	// and mid-word substrings never match.
+	return c < 0x20 && c != '\t' && c != '\n' && c != '\r'
+}
+
+func hasASCIIAlpha(b []byte) bool {
+	for _, c := range b {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			return true
+		}
+	}
+	return false
 }
 
 func isImageNameChar(c byte) bool {
@@ -256,10 +294,11 @@ func isPlausibleSocketIP(ip netip.Addr) bool {
 
 func findValidFiletime(b []byte) time.Time {
 	const (
-		// 2005-01-01T00:00:00Z .. 2099-12-31T23:59:59Z in Windows FILETIME
-		minFT uint64 = 127490112000000000
-		maxFT uint64 = 157469183990000000
-		diff  uint64 = 116444736000000000
+		// Realistic forensic range: 1995-01-01T00:00:00Z .. 2030-01-01T00:00:00Z
+		// in Windows FILETIME (100-ns intervals since 1601-01-01T00:00:00Z).
+		minFT uint64 = 124333920000000000 // 1995-01-01T00:00:00Z
+		maxFT uint64 = 135379296000000000 // 2030-01-01T00:00:00Z
+		diff  uint64 = 116444736000000000 // 1970-01-01T00:00:00Z
 	)
 	for off := 0; off+8 <= len(b); off += 8 {
 		ft := binary.LittleEndian.Uint64(b[off : off+8])

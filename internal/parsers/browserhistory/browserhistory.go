@@ -43,6 +43,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -77,8 +78,10 @@ const (
 type Flavor string
 
 const (
-	FlavorChromium Flavor = "chromium"
-	FlavorFirefox  Flavor = "firefox"
+	FlavorChromium            Flavor = "chromium"
+	FlavorFirefox             Flavor = "firefox"
+	FlavorFirefoxCookies      Flavor = "firefox_cookies"
+	FlavorThunderbirdCalendar Flavor = "thunderbird_calendar"
 )
 
 // Parser implements parsers.ArtifactParser and parsers.ContentDetector.
@@ -102,11 +105,17 @@ func (Parser) EventArtifactTypes() []string {
 	return []string{model.ArtifactBrowserDownload}
 }
 
-// Detect matches the filenames the supported browsers use.
+// Detect matches the filenames the supported browsers use, plus portable Tor
+// Browser cookies.sqlite and Thunderbird calendar-data/local.sqlite databases.
 func (Parser) Detect(relPath string) bool {
-	switch strings.ToLower(filepath.Base(relPath)) {
+	norm := strings.ToLower(strings.ReplaceAll(relPath, `\`, "/"))
+	switch path.Base(norm) {
 	case "history", "places.sqlite":
 		return true
+	case "cookies.sqlite":
+		return isTorBrowserPath(norm)
+	case "local.sqlite":
+		return isThunderbirdCalendarPath(norm)
 	}
 	return false
 }
@@ -198,11 +207,6 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		return parsers.ParseResult{}, err
 	}
 
-	visits, err := readVisits(db, flavor)
-	if err != nil {
-		return parsers.ParseResult{}, fmt.Errorf("browserhistory: reading visits: %w", err)
-	}
-
 	sourceName := filepath.Base(absPath)
 	profile := profileFromPath(ctx.EvidencePath)
 	user := normalize.UserFromEvidencePath(ctx.EvidencePath)
@@ -211,6 +215,19 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		pathForPlatform = absPath
 	}
 	procName := browserProcessForPath(flavor, pathForPlatform)
+	isTor := isTorBrowserPath(pathForPlatform)
+
+	if flavor == FlavorFirefoxCookies {
+		return parseFirefoxCookies(db, sourceName, profile, user, procName, isTor)
+	}
+	if flavor == FlavorThunderbirdCalendar {
+		return parseThunderbirdCalendar(db, sourceName, profile, user)
+	}
+
+	visits, err := readVisits(db, flavor)
+	if err != nil {
+		return parsers.ParseResult{}, fmt.Errorf("browserhistory: reading visits: %w", err)
+	}
 
 	var out parsers.ParseResult
 	for i, v := range visits {
@@ -233,6 +250,9 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		}
 		if profile != "" {
 			extra["browser_profile"] = profile
+		}
+		if isTor && flavor == FlavorFirefox {
+			extra["browser_variant"] = "tor_browser"
 		}
 
 		ev := model.Event{
@@ -349,6 +369,10 @@ func detectFlavor(db *sql.DB) (Flavor, error) {
 		return FlavorChromium, nil
 	case names["moz_places"] && names["moz_historyvisits"]:
 		return FlavorFirefox, nil
+	case names["moz_cookies"]:
+		return FlavorFirefoxCookies, nil
+	case names["cal_events"]:
+		return FlavorThunderbirdCalendar, nil
 	default:
 		return "", fmt.Errorf("%w (tables found: %s)", ErrUnknownSchema, sortedNames(names))
 	}
@@ -496,13 +520,15 @@ func hostFromURL(u string) string {
 
 // profileFromPath recovers the browser profile directory name from the
 // evidence path when it contains one, e.g. ".../User Data/Default/History".
-func profileFromPath(path string) string {
-	parts := strings.Split(strings.ReplaceAll(path, `\`, "/"), "/")
+func profileFromPath(p string) string {
+	parts := strings.Split(strings.ReplaceAll(p, `\`, "/"), "/")
 	for i := len(parts) - 2; i >= 0; i-- {
-		p := parts[i]
-		if strings.EqualFold(p, "Default") || strings.HasPrefix(strings.ToLower(p), "profile ") ||
-			strings.HasSuffix(strings.ToLower(p), ".default-release") || strings.HasSuffix(strings.ToLower(p), ".default") {
-			return p
+		seg := parts[i]
+		low := strings.ToLower(seg)
+		if strings.EqualFold(seg, "Default") || strings.HasPrefix(low, "profile ") ||
+			strings.HasPrefix(low, "profile.") || strings.HasSuffix(low, ".default-release") ||
+			strings.HasSuffix(low, ".default-esr") || strings.HasSuffix(low, ".default") {
+			return seg
 		}
 	}
 	return ""

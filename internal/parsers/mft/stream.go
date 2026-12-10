@@ -155,6 +155,7 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 		return cov, err
 	}
 	defer d.f.Close()
+	rr := wrapResidentReader(d.f, d.stride, d.size)
 	var batch parsers.ParseResult
 	sinkFailed := false
 	flush := func() error {
@@ -251,7 +252,8 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 		if err != nil {
 			return err
 		}
-		events, raw := p.eventsFor(r, n, full, complete, filepath.Base(path))
+		preview := rr.extractPreview(r, n.Name)
+		events, raw := p.eventsFor(r, n, full, complete, filepath.Base(path), preview)
 		for i := range events {
 			events[i].Extra["mft_record_offset"] = strconv.FormatUint(r.RecordNumber*uint64(d.stride), 10)
 			events[i].Extra["mft_record_size"] = strconv.Itoa(d.stride)
@@ -289,7 +291,8 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 			cov.Ntfs.UnmappedUnsupported += dropped
 		}
 		for idx, item := range survivors {
-			events, raw := p.eventsFor(item.rec, item.name, item.fullPath, item.complete, source)
+			preview := rr.extractPreview(item.rec, item.name.Name)
+			events, raw := p.eventsFor(item.rec, item.name, item.fullPath, item.complete, source, preview)
 			if item.keepEvents < len(events) {
 				events = events[:item.keepEvents]
 				raw = raw[:item.keepEvents]

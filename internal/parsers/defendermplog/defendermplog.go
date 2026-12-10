@@ -44,6 +44,11 @@ import (
 
 const parserName = "defendermplog@1"
 
+// EventAntimalwareHashTelemetry records Defender file-hash and remediation
+// telemetry (such as SDN reputation queries and file-action SHA1 blocks)
+// recovered from MPLog support logs.
+const EventAntimalwareHashTelemetry = "antimalware_hash_telemetry"
+
 const (
 	defaultMaxScanBytes = 1 << 30 // bytes of one file that are scanned
 	defaultMaxEvents    = 100000
@@ -51,25 +56,32 @@ const (
 	maxResourceBytes    = 2048
 	maxRawBytes         = 4 << 10
 	maxNotes            = 6
+	maxActionPairWindow = 10
 )
 
 var nameRe = regexp.MustCompile(`(?i)^mp(?:log|detection)-[0-9][0-9a-z-]*\.log$`)
 
 var (
-	prefixRe       = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?)\s+(.*)$`)
-	blockedRe      = regexp.MustCompile(`^(?:\[[A-Za-z]+\]\s+)?Process creation blocked:\s*ProcessName:\s*(.*?),\s*ProcessId:\s*(\d+),\s*ProcessCreationTime:\s*(\d+),\s*Parent Pid:\s*(\d+),\s*ParentProcessCreationTime:\s*(\d+),\s*Reason:\s*(\d+)\s*$`)
-	detectRe       = regexp.MustCompile(`^DETECTIONEVENT\s+(\S+)\s+(\S+)\s+(.+)$`)
-	lowfiExtRe     = regexp.MustCompile(`(?i)^Engine:command line reported as lowfi:\s*(.+?\.(?:exe|dll|bat|cmd|com|ps1|scr|msi|vbs|js|wsf|hta))\((.*)\)\s*$`)
-	lowfiGenRe     = regexp.MustCompile(`^Engine:command line reported as lowfi:\s*([^(]+?)\((.*)\)\s*$`)
-	luaTouchParen  = regexp.MustCompile(`^Lua SetAttribute:Filter caching disabled for\s+(.+)\s+\([^()]*\)\s*$`)
-	luaTouchBare   = regexp.MustCompile(`^Lua SetAttribute:Filter caching disabled for\s+(.+?)\s*$`)
-	unsuccScanRe   = regexp.MustCompile(`^\[RTP\]\s+\[Mini-filter\]\s+Unsuccessful scan status\s*\(([^)]*)\):\s*(.+?)\.\s+Process:\s*(.+?)\s*$`)
-	mpPerfRe       = regexp.MustCompile(`ProcessImageName:\s*([^,]+?),\s*Pid:\s*(\d+),.*?MaxTimeFile:\s*([^,\r\n]+)`)
-	sdnQueryRe     = regexp.MustCompile(`(?i)SDN:\s*Issuing SDN query for\s+(.+?)\s*\(([^)]+)\)`)
-	sdnSHA1Re      = regexp.MustCompile(`(?i)\bsha1=([0-9a-f]{40})\b`)
-	sdnSHA256Re    = regexp.MustCompile(`(?i)\bsha2(?:56)?=([0-9a-f]{64})\b`)
-	infectedFileRe = regexp.MustCompile(`(?i)Infected file found(?:\s+in\s+[^:]+)?[:\s]*(.*)$`)
-	deviceVolumeRe = regexp.MustCompile(`(?i)^\\Device\\HarddiskVolume\d+\\`)
+	prefixRe          = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z?)\s+(.*)$`)
+	blockedRe         = regexp.MustCompile(`^(?:\[[A-Za-z]+\]\s+)?Process creation blocked:\s*ProcessName:\s*(.*?),\s*ProcessId:\s*(\d+),\s*ProcessCreationTime:\s*(\d+),\s*Parent Pid:\s*(\d+),\s*ParentProcessCreationTime:\s*(\d+),\s*Reason:\s*(\d+)\s*$`)
+	detectRe          = regexp.MustCompile(`^DETECTIONEVENT\s+(\S+)\s+(\S+)\s+(.+)$`)
+	cleanEventRe      = regexp.MustCompile(`^DETECTION_CLEANEVENT\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.+)$`)
+	lowfiExtRe        = regexp.MustCompile(`(?i)^Engine:command line reported as lowfi:\s*(.+?\.(?:exe|dll|bat|cmd|com|ps1|scr|msi|vbs|js|wsf|hta))\((.*)\)\s*$`)
+	lowfiGenRe        = regexp.MustCompile(`^Engine:command line reported as lowfi:\s*([^(]+?)\((.*)\)\s*$`)
+	luaTouchParen     = regexp.MustCompile(`^Lua SetAttribute:Filter caching disabled for\s+(.+)\s+\([^()]*\)\s*$`)
+	luaTouchBare      = regexp.MustCompile(`^Lua SetAttribute:Filter caching disabled for\s+(.+?)\s*$`)
+	unsuccScanRe      = regexp.MustCompile(`^\[RTP\]\s+\[Mini-filter\]\s+Unsuccessful scan status\s*\(([^)]*)\):\s*(.+?)\.\s+Process:\s*(.+?)\s*$`)
+	mpPerfRe          = regexp.MustCompile(`ProcessImageName:\s*([^,]+?),\s*Pid:\s*(\d+),.*?MaxTimeFile:\s*([^,\r\n]+)`)
+	sdnQueryPrefixRe  = regexp.MustCompile(`(?i)SDN:\s*Issuing SDN query for\s+(.+)$`)
+	sdnHashGroupRe    = regexp.MustCompile(`(?i)\s*\([^()]*\bsha(?:1|2|256)=[0-9a-f]{40,64}[^()]*\)\s*$`)
+	sdnTrailingMetaRe = regexp.MustCompile(`\s+\([^()]*\)\s*$`)
+	sdnSHA1Re         = regexp.MustCompile(`(?i)\bsha1=([0-9a-f]{40})\b`)
+	sdnSHA256Re       = regexp.MustCompile(`(?i)\bsha2(?:56)?=([0-9a-f]{64})\b`)
+	fileActSHA1Re     = regexp.MustCompile(`(?i)^File to act on SHA1:\s*([0-9a-f]{40})\b`)
+	fileNameRe        = regexp.MustCompile(`(?i)^File Name:\s*(.+)$`)
+	actionOnFileRe    = regexp.MustCompile(`(?i)^Action\s+(\S+)\s+(successful|failed|succeeded|error|skipped|pending|denied|blocked)\s+on\s+file:\s*(.+)$`)
+	infectedFileRe    = regexp.MustCompile(`(?i)Infected file found(?:\s+in\s+[^:]+)?[:\s]*(.*)$`)
+	deviceVolumeRe    = regexp.MustCompile(`(?i)^\\Device\\HarddiskVolume\d+\\`)
 )
 
 // Parser reads Defender support logs. The zero value uses the default caps.
@@ -90,19 +102,34 @@ func (Parser) Detect(relPath string) bool {
 // DetectContent never claims a file by content: the name decides.
 func (Parser) DetectContent([]byte) bool { return false }
 
-// ConfirmContent requires the first non-empty line of the header to start with
-// the engine's timestamp prefix, so a renamed unrelated file is not claimed.
+// ConfirmContent requires the header to contain either the engine's timestamp
+// prefix or the standard Microsoft/Windows Defender Service Log banner within
+// the first 20 non-empty lines, so a renamed unrelated file is not claimed.
 func (Parser) ConfirmContent(header []byte) bool {
 	s := newScanner(strings.NewReader(string(header)), int64(len(header)))
-	for {
+	checked := 0
+	for checked < 20 {
 		ln, ok := s.next()
 		if !ok {
 			return false
 		}
-		if t := strings.TrimSpace(ln.text); t != "" {
-			return prefixRe.MatchString(t)
+		t := strings.TrimSpace(ln.text)
+		if t == "" {
+			continue
+		}
+		checked++
+		if prefixRe.MatchString(t) {
+			return true
+		}
+		lower := strings.ToLower(t)
+		if strings.Contains(lower, "service log") &&
+			(strings.Contains(lower, "microsoft defender") ||
+				strings.Contains(lower, "windows defender") ||
+				strings.Contains(lower, "microsoft antimalware")) {
+			return true
 		}
 	}
+	return false
 }
 
 func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
@@ -141,6 +168,34 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 	skippedByCap := 0
 	seenLuaMinute := make(map[string]struct{})
 	seenPerfAccess := make(map[string]struct{})
+	seenSDN := make(map[string]struct{})
+
+	emitEvent := func(ev model.Event, raw string) {
+		if len(out.Events) >= maxEvents {
+			cov.Unmapped++
+			cov.LimitReached = true
+			skippedByCap++
+			return
+		}
+		out.Events = append(out.Events, ev)
+		out.Raw = append(out.Raw, model.RawEvidence{SourceReference: ev.SourceReference, Raw: boundText(raw)})
+		cov.Mapped++
+		if ev.Timestamp.IsZero() {
+			cov.Undated++
+		}
+	}
+
+	var pending pendingFileAction
+	flushPending := func() {
+		if !pending.active {
+			return
+		}
+		if pending.filePath != "" {
+			ev, raw := pending.toEvent()
+			emitEvent(ev, raw)
+		}
+		pending = pendingFileAction{}
+	}
 
 	lineNo := 0
 	for {
@@ -159,12 +214,22 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 		text := strings.TrimSpace(ln.text)
 		m := prefixRe.FindStringSubmatch(text)
 		if m == nil {
+			if pending.active {
+				pending.linesSince++
+				if pending.linesSince >= maxActionPairWindow {
+					flushPending()
+				}
+			}
 			prev.no, prev.text = lineNo, boundText(text)
 			continue
 		}
 		stamp, rest := m[1], m[2]
+		if pending.active {
+			pending.linesSince++
+		}
 		var ev model.Event
 		var emit bool
+		matchedPending := false
 		switch {
 		case strings.Contains(rest, "Process creation blocked"):
 			b := blockedRe.FindStringSubmatch(rest)
@@ -181,6 +246,14 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 				note(fmt.Sprintf("line %d is a detection event record that did not match the expected fields; not emitted", lineNo))
 			} else {
 				ev, emit = detectionEvent(d, stamp, lineNo, ln.offset), true
+			}
+		case strings.HasPrefix(rest, "DETECTION_CLEANEVENT"):
+			d := cleanEventRe.FindStringSubmatch(rest)
+			if d == nil {
+				cov.RecordsFailed++
+				note(fmt.Sprintf("line %d is a detection clean event record that did not match the expected fields; not emitted", lineNo))
+			} else {
+				ev, emit = cleanEvent(d, stamp, lineNo, ln.offset), true
 			}
 		case strings.HasPrefix(rest, "Engine:command line reported as lowfi:"):
 			if lm := lowfiExtRe.FindStringSubmatch(rest); lm != nil {
@@ -219,8 +292,76 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 				}
 			}
 		case strings.Contains(rest, "Issuing SDN query"):
-			if sm := sdnQueryRe.FindStringSubmatch(rest); sm != nil {
-				ev, emit = sdnQueryEvent(sm[1], sm[2], stamp, lineNo, ln.offset), true
+			if rawPath, sha1, sha256, ok := parseSDNQuery(rest); ok {
+				normPath := cleanWinPath(rawPath)
+				dedupKey := sdnDedupKey(normPath, sha1, sha256)
+				if _, dup := seenSDN[dedupKey]; !dup {
+					seenSDN[dedupKey] = struct{}{}
+					ev, emit = sdnQueryEvent(rawPath, normPath, sha1, sha256, stamp, lineNo, ln.offset), true
+				}
+			}
+		case fileActSHA1Re.MatchString(rest):
+			if fm := fileActSHA1Re.FindStringSubmatch(rest); fm != nil {
+				flushPending()
+				pending = pendingFileAction{
+					active:   true,
+					sha1:     strings.ToLower(fm[1]),
+					stamp:    stamp,
+					lineNo:   lineNo,
+					offset:   ln.offset,
+					rawLines: []string{boundText(text)},
+				}
+				matchedPending = true
+			}
+		case pending.active && fileNameRe.MatchString(rest):
+			if fnm := fileNameRe.FindStringSubmatch(rest); fnm != nil {
+				rawPath := strings.TrimSpace(fnm[1])
+				cleanPath := cleanWinPath(rawPath)
+				if cleanPath != "" {
+					pending.rawFilePath = rawPath
+					pending.filePath = cleanPath
+					pending.rawLines = append(pending.rawLines, boundText(text))
+					pending.linesSince = 0
+					matchedPending = true
+				}
+			}
+		case actionOnFileRe.MatchString(rest):
+			if am := actionOnFileRe.FindStringSubmatch(rest); am != nil {
+				actVerb := strings.ToLower(strings.TrimSpace(am[1]))
+				actOutcome := strings.ToLower(strings.TrimSpace(am[2]))
+				rawPath := strings.TrimSpace(am[3])
+				cleanPath := cleanWinPath(rawPath)
+				if cleanPath != "" {
+					if pending.active && (pending.filePath == "" || strings.EqualFold(pending.filePath, cleanPath)) {
+						if pending.filePath == "" {
+							pending.filePath = cleanPath
+							pending.rawFilePath = rawPath
+						}
+						pending.actionName = actVerb
+						pending.actionOutcome = actOutcome
+						pending.rawLines = append(pending.rawLines, boundText(text))
+						ev, raw := pending.toEvent()
+						pending = pendingFileAction{}
+						emitEvent(ev, raw)
+						matchedPending = true
+					} else {
+						flushPending()
+						p := pendingFileAction{
+							active:        true,
+							filePath:      cleanPath,
+							rawFilePath:   rawPath,
+							actionName:    actVerb,
+							actionOutcome: actOutcome,
+							stamp:         stamp,
+							lineNo:        lineNo,
+							offset:        ln.offset,
+							rawLines:      []string{boundText(text)},
+						}
+						ev, raw := p.toEvent()
+						emitEvent(ev, raw)
+						matchedPending = true
+					}
+				}
 			}
 		case strings.Contains(rest, "BM_IsPotentialSideLoad"):
 			ev, emit = potentialSideLoadEvent(rest, stamp, lineNo, ln.offset), true
@@ -228,25 +369,18 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 			ev, emit = infectedFileEvent(rest, stamp, lineNo, ln.offset), true
 		}
 		if emit {
-			if len(out.Events) >= maxEvents {
-				cov.Unmapped++
-				cov.LimitReached = true
-				skippedByCap++
-			} else {
-				raw := boundText(text)
-				if prev.no == lineNo-1 && strings.Contains(prev.text, "reported as threat") {
-					raw = prev.text + "\n" + raw
-				}
-				out.Events = append(out.Events, ev)
-				out.Raw = append(out.Raw, model.RawEvidence{SourceReference: ev.SourceReference, Raw: raw})
-				cov.Mapped++
-				if ev.Timestamp.IsZero() {
-					cov.Undated++
-				}
+			raw := boundText(text)
+			if prev.no == lineNo-1 && strings.Contains(prev.text, "reported as threat") {
+				raw = prev.text + "\n" + raw
 			}
+			emitEvent(ev, raw)
+		}
+		if pending.active && !matchedPending && pending.linesSince >= maxActionPairWindow {
+			flushPending()
 		}
 		prev.no, prev.text = lineNo, boundText(text)
 	}
+	flushPending()
 
 	if sc.capped {
 		cov.LimitReached = true
@@ -333,7 +467,7 @@ func filetimeInstant(tok string) (time.Time, bool) {
 // agreesWithPrefix reports whether t lies within 14 hours (the widest real UTC
 // offset) of the zone-less prefix read as if it were UTC.
 func agreesWithPrefix(t time.Time, stamp string) bool {
-	p, err := time.Parse("2006-01-02T15:04:05.999999999", stamp)
+	p, err := time.Parse("2006-01-02T15:04:05.999999999", strings.TrimSuffix(stamp, "Z"))
 	if err != nil {
 		return false
 	}
@@ -384,11 +518,38 @@ func detectionEvent(d []string, stamp string, lineNo int, offset int64) model.Ev
 }
 
 func parseMPLogPrefixUTC(stamp string) (time.Time, bool) {
-	t, err := time.Parse("2006-01-02T15:04:05.999999999", stamp)
+	t, err := time.Parse("2006-01-02T15:04:05.999999999", strings.TrimSuffix(stamp, "Z"))
 	if err != nil {
 		return time.Time{}, false
 	}
 	return t.UTC(), true
+}
+
+// parseExplicitUTCPrefix parses a line prefix ONLY when it carries an explicit
+// UTC zone suffix ('Z'). Zone-less prefixes stay undated so UTC is never
+// fabricated from local-time logs.
+func parseExplicitUTCPrefix(stamp string) (time.Time, bool) {
+	if !strings.HasSuffix(stamp, "Z") {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
+}
+
+func cleanWinPath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if len(p) >= 2 && p[0] == '"' && p[len(p)-1] == '"' {
+		p = strings.TrimSpace(p[1 : len(p)-1])
+	}
+	if len(p) >= 8 && strings.EqualFold(p[:8], `\\?\UNC\`) {
+		p = `\\` + p[8:]
+	} else if strings.HasPrefix(p, `\\?\`) {
+		p = p[4:]
+	}
+	return normalizeDevicePath(p)
 }
 
 func normalizeDevicePath(raw string) string {
@@ -671,31 +832,202 @@ func finish16(units []uint16, start int64, trunc bool) line {
 	return line{text: t, offset: start, truncated: trunc}
 }
 
-func sdnQueryEvent(rawPath, params, stamp string, lineNo int, offset int64) model.Event {
-	cleanPath := strings.TrimPrefix(strings.TrimSpace(rawPath), `\\?\`)
-	normPath := normalizeDevicePath(cleanPath)
+// parseSDNQuery extracts the target path and SHA1/SHA256 hashes from a
+// Defender SDN query line such as:
+//
+//	SDN:Issuing SDN query for \\?\C:\path\file.exe (0x1) (sha1=<40>, sha2=<64>)
+//
+// It handles parenthesized path components like "Program Files (x86)" as well
+// as one or two trailing metadata/hash parenthesized groups.
+func parseSDNQuery(rest string) (rawPath, sha1, sha256 string, ok bool) {
+	m := sdnQueryPrefixRe.FindStringSubmatch(rest)
+	if m == nil {
+		return "", "", "", false
+	}
+	after := strings.TrimSpace(m[1])
+	if after == "" {
+		return "", "", "", false
+	}
+	if sm := sdnSHA1Re.FindStringSubmatch(after); sm != nil {
+		sha1 = strings.ToLower(sm[1])
+	}
+	if sm := sdnSHA256Re.FindStringSubmatch(after); sm != nil {
+		sha256 = strings.ToLower(sm[1])
+	}
+	// Strip trailing hash group "(sha1=..., sha2=...)" first, then a trailing
+	// metadata group "(...)" if present.
+	pathPart := after
+	if loc := sdnHashGroupRe.FindStringIndex(pathPart); loc != nil {
+		pathPart = strings.TrimSpace(pathPart[:loc[0]])
+	}
+	if loc := sdnTrailingMetaRe.FindStringIndex(pathPart); loc != nil {
+		pathPart = strings.TrimSpace(pathPart[:loc[0]])
+	}
+	if pathPart == "" {
+		return "", "", "", false
+	}
+	return pathPart, sha1, sha256, true
+}
+
+func sdnDedupKey(normPath, sha1, sha256 string) string {
+	lowerPath := strings.ToLower(normPath)
+	if sha1 != "" {
+		return lowerPath + "\x00" + sha1
+	}
+	if sha256 != "" {
+		return lowerPath + "\x00\x00" + sha256
+	}
+	return lowerPath + "\x00\x00\x00"
+}
+
+func sdnQueryEvent(rawPath, normPath, sha1, sha256, stamp string, lineNo int, offset int64) model.Event {
 	x := commonExtra(stamp, lineNo, offset)
+	x["source_kind"] = "sdn_query"
 	x["category"] = "sdn_query"
 	x["file_path"] = normPath
-	if m := sdnSHA1Re.FindStringSubmatch(params); m != nil {
-		x["sha1"] = strings.ToLower(m[1])
+	if rawPath != "" && rawPath != normPath {
+		x["raw_file_path"] = rawPath
 	}
-	if m := sdnSHA256Re.FindStringSubmatch(params); m != nil {
-		x["sha256"] = strings.ToLower(m[1])
+	if sha1 != "" {
+		x["sha1"] = sha1
 	}
-	ts, _ := parseMPLogPrefixUTC(stamp)
+	if sha256 != "" {
+		x["sha256"] = sha256
+	}
+	var ts time.Time
+	if parsed, ok := parseExplicitUTCPrefix(stamp); ok {
+		ts = parsed
+		x["timestamp_basis"] = "mplog_explicit_utc_prefix"
+	}
 	return model.Event{
 		Timestamp:       ts,
-		EventType:       "defender_sdn_query",
+		EventType:       EventAntimalwareHashTelemetry,
 		Provider:        "Windows-Defender-MPLog",
 		FilePath:        normPath,
-		ProcessName:     basenameWin(normPath),
 		ArtifactType:    model.ArtifactDefenderMPLog,
 		SourceReference: fmt.Sprintf("line:%d", lineNo),
 		Parser:          parserName,
 		Confidence:      0.95,
 		Extra:           x,
 	}
+}
+
+type pendingFileAction struct {
+	active        bool
+	sha1          string
+	filePath      string
+	rawFilePath   string
+	actionName    string
+	actionOutcome string
+	stamp         string
+	lineNo        int
+	offset        int64
+	rawLines      []string
+	linesSince    int
+}
+
+func (p pendingFileAction) toEvent() (model.Event, string) {
+	x := commonExtra(p.stamp, p.lineNo, p.offset)
+	x["source_kind"] = "file_remediation"
+	x["file_path"] = p.filePath
+	if p.rawFilePath != "" && p.rawFilePath != p.filePath {
+		x["raw_file_path"] = p.rawFilePath
+	}
+	if p.sha1 != "" {
+		x["sha1"] = p.sha1
+	}
+	if p.actionName != "" {
+		x["action_name"] = p.actionName
+	}
+	if p.actionOutcome != "" {
+		x["action_outcome"] = p.actionOutcome
+	}
+	var ts time.Time
+	if parsed, ok := parseExplicitUTCPrefix(p.stamp); ok {
+		ts = parsed
+		x["timestamp_basis"] = "mplog_explicit_utc_prefix"
+	}
+	ev := model.Event{
+		Timestamp:       ts,
+		EventType:       EventAntimalwareHashTelemetry,
+		Provider:        "Windows-Defender-MPLog",
+		FilePath:        p.filePath,
+		ArtifactType:    model.ArtifactDefenderMPLog,
+		SourceReference: fmt.Sprintf("line:%d", p.lineNo),
+		Parser:          parserName,
+		Confidence:      0.95,
+		Extra:           x,
+	}
+	return ev, strings.Join(p.rawLines, "\n")
+}
+
+func cleanEvent(d []string, stamp string, lineNo int, offset int64) model.Event {
+	x := commonExtra(stamp, lineNo, offset)
+	x["detection_source"] = d[1]
+	x["action_name"] = d[2]
+	x["hresult"] = d[3]
+	if isZeroHResult(d[3]) {
+		x["action_outcome"] = "action_succeeded"
+	} else {
+		x["action_outcome"] = "action_failed"
+		x["error_code"] = d[3]
+	}
+	x["threat_name"] = d[4]
+	res := d[5]
+	if i := strings.Index(res, ";internalCmdLine:"); i >= 0 {
+		res = res[:i]
+		x["internal_blob_omitted"] = "true"
+	}
+	res = cmdsem.Redact(strings.TrimSpace(res))
+	if len(res) > maxResourceBytes {
+		res = res[:maxResourceBytes]
+		x["resource_truncated"] = "true"
+	}
+	x["resource"] = res
+	kind, scheme := winevent.AntimalwareResourceKind(res)
+	x["resource_kind"] = kind
+	if scheme != "" {
+		x["resource_scheme"] = scheme
+	}
+	var ts time.Time
+	if parsed, ok := parseExplicitUTCPrefix(stamp); ok {
+		ts = parsed
+		x["timestamp_basis"] = "mplog_explicit_utc_prefix"
+	}
+	ev := model.Event{
+		Timestamp:       ts,
+		EventType:       model.EventAntimalwareAction,
+		Provider:        "Windows-Defender-MPLog",
+		ArtifactType:    model.ArtifactDefenderMPLog,
+		SourceReference: "line:" + strconv.Itoa(lineNo),
+		Parser:          parserName,
+		Confidence:      0.9,
+		Extra:           x,
+	}
+	lowerRes := strings.ToLower(res)
+	if strings.HasPrefix(lowerRes, "cmdline:") {
+		ev.CommandLine = strings.TrimSpace(res[len("CmdLine:"):])
+	} else if strings.HasPrefix(lowerRes, "file:") {
+		cleaned := cleanWinPath(res[len("file:"):])
+		if cleaned != "" {
+			ev.FilePath = cleaned
+			x["file_path"] = cleaned
+		}
+	}
+	return ev
+}
+
+func isZeroHResult(hr string) bool {
+	s := strings.ToLower(strings.TrimSpace(hr))
+	if s == "" || s == "0" {
+		return true
+	}
+	if strings.HasPrefix(s, "0x") {
+		v, err := strconv.ParseUint(s[2:], 16, 64)
+		return err == nil && v == 0
+	}
+	v, err := strconv.ParseUint(s, 10, 64)
+	return err == nil && v == 0
 }
 
 func potentialSideLoadEvent(rest, stamp string, lineNo int, offset int64) model.Event {

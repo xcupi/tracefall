@@ -399,3 +399,205 @@ func TestParse_AndroidPlatformAttribution(t *testing.T) {
 		}
 	}
 }
+
+func firefoxCookiesDB(t *testing.T, dir string) string {
+	t.Helper()
+	dbPath := filepath.Join(dir, "cookies.sqlite")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE moz_cookies(id INTEGER PRIMARY KEY, name TEXT, value TEXT, host TEXT, path TEXT, expiry INTEGER, lastAccessed INTEGER, creationTime INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO moz_cookies VALUES(1,'session_id','opaque','.portal.example.com','/',1800000000,?,?)`,
+		firefoxMicros, firefoxMicros-3600_000_000); err != nil {
+		t.Fatal(err)
+	}
+	// Row with zero lastAccessed falls back to creationTime.
+	if _, err := db.Exec(`INSERT INTO moz_cookies VALUES(2,'pref','1','docs.example.com','/app',1800000000,0,?)`,
+		firefoxMicros+120_000_000); err != nil {
+		t.Fatal(err)
+	}
+	return dbPath
+}
+
+func thunderbirdCalendarDB(t *testing.T, dir string) string {
+	t.Helper()
+	dbPath := filepath.Join(dir, "local.sqlite")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE cal_events(cal_id INTEGER, id TEXT, time_created INTEGER, last_modified INTEGER, title TEXT, event_start INTEGER, event_end INTEGER, event_start_tz TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	startAt := time.Date(2026, 4, 15, 14, 30, 0, 0, time.UTC)
+	endAt := startAt.Add(time.Hour)
+	if _, err := db.Exec(`INSERT INTO cal_events VALUES(1,'evt-001',?,?, 'Quarterly Review', ?, ?, 'America/New_York')`,
+		startAt.Add(-24*time.Hour).Unix()*1_000_000,
+		startAt.Add(-12*time.Hour).Unix()*1_000_000,
+		startAt.Unix()*1_000_000,
+		endAt.Unix()*1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	return dbPath
+}
+
+func TestTorBrowserPortableProfile_DetectAndParse(t *testing.T) {
+	p := browserhistory.New()
+
+	for _, rel := range []string{
+		`Users/alice/Desktop/Tor Browser/Browser/TorBrowser/Data/Browser/profile.default/places.sqlite`,
+		`Users/alice/Desktop/Tor Browser/Browser/TorBrowser/Data/Browser/profile.default/cookies.sqlite`,
+		`TorBrowser/Data/Browser/profile.default/places.sqlite`,
+		`TorBrowser/Data/Browser/profile.default/cookies.sqlite`,
+		`Users\alice\Downloads\TorBrowser\Data\Browser\profile.default\cookies.sqlite`,
+	} {
+		if !p.Detect(rel) {
+			t.Errorf("Detect missed portable Tor Browser artifact %q", rel)
+		}
+	}
+
+	// Non-Tor Firefox cookies.sqlite must still not be claimed as browser_history.
+	if p.Detect(`Users/alice/AppData/Roaming/Mozilla/Firefox/Profiles/abc.default-release/cookies.sqlite`) {
+		t.Error("Detect must not claim standard Firefox cookies.sqlite as browser_history")
+	}
+
+	// Parse portable Tor Browser places.sqlite.
+	dir := t.TempDir()
+	placesPath := firefoxDB(t, dir)
+	resPlaces, err := p.ParseWithContext(placesPath, parsers.ParseContext{
+		EvidencePath: `Users/alice/Desktop/Tor Browser/Browser/TorBrowser/Data/Browser/profile.default/places.sqlite`,
+	})
+	if err != nil {
+		t.Fatalf("ParseWithContext Tor places.sqlite: %v", err)
+	}
+	if len(resPlaces.Events) != 1 {
+		t.Fatalf("got %d visit events, want 1", len(resPlaces.Events))
+	}
+	ev := resPlaces.Events[0]
+	if ev.Extra["browser"] != "firefox" || ev.Extra["browser_variant"] != "tor_browser" {
+		t.Errorf("browser/variant = %q/%q, want firefox/tor_browser", ev.Extra["browser"], ev.Extra["browser_variant"])
+	}
+	if ev.Extra["browser_profile"] != "profile.default" {
+		t.Errorf("browser_profile = %q, want profile.default", ev.Extra["browser_profile"])
+	}
+	if !ev.Timestamp.Equal(visitAt) {
+		t.Errorf("visit timestamp = %v, want %v", ev.Timestamp, visitAt)
+	}
+
+	// Parse portable Tor Browser cookies.sqlite with lastAccessed timestamps.
+	cookiesPath := firefoxCookiesDB(t, dir)
+	resCookies, err := p.ParseWithContext(cookiesPath, parsers.ParseContext{
+		EvidencePath: `Users/alice/Desktop/TorBrowser/Data/Browser/profile.default/cookies.sqlite`,
+	})
+	if err != nil {
+		t.Fatalf("ParseWithContext Tor cookies.sqlite: %v", err)
+	}
+	if len(resCookies.Events) != 2 {
+		t.Fatalf("got %d cookie events, want 2", len(resCookies.Events))
+	}
+	if len(resCookies.Raw) != len(resCookies.Events) {
+		t.Fatal("cookie raw records must pair 1:1 with events")
+	}
+
+	// Rows ordered by lastAccessed ASC: row 2 (lastAccessed=0, creationTime fallback) or row 1.
+	byName := map[string]model.Event{}
+	for _, ce := range resCookies.Events {
+		byName[ce.Extra["cookie_name"]] = ce
+	}
+	sess, ok := byName["session_id"]
+	if !ok {
+		t.Fatalf("missing session_id cookie event: %+v", resCookies.Events)
+	}
+	if sess.EventType != "browser_cookie" {
+		t.Errorf("EventType = %q, want browser_cookie", sess.EventType)
+	}
+	if !sess.Timestamp.Equal(visitAt) {
+		t.Errorf("session_id Timestamp = %v, want %v", sess.Timestamp, visitAt)
+	}
+	if sess.NetworkDest != "portal.example.com" {
+		t.Errorf("NetworkDest = %q, want portal.example.com", sess.NetworkDest)
+	}
+	if sess.Extra["last_accessed"] != visitAt.UTC().Format(time.RFC3339Nano) {
+		t.Errorf("last_accessed = %q, want %q", sess.Extra["last_accessed"], visitAt.UTC().Format(time.RFC3339Nano))
+	}
+	if sess.Extra["browser_variant"] != "tor_browser" || sess.Extra["browser_profile"] != "profile.default" {
+		t.Errorf("variant/profile = %q/%q", sess.Extra["browser_variant"], sess.Extra["browser_profile"])
+	}
+	pref, ok := byName["pref"]
+	if !ok {
+		t.Fatalf("missing pref cookie event: %+v", resCookies.Events)
+	}
+	if !pref.Timestamp.Equal(visitAt.Add(2 * time.Minute)) {
+		t.Errorf("pref fallback Timestamp = %v, want %v", pref.Timestamp, visitAt.Add(2*time.Minute))
+	}
+}
+
+func TestThunderbirdCalendar_DetectAndParse(t *testing.T) {
+	p := browserhistory.New()
+
+	for _, rel := range []string{
+		`Users/alice/AppData/Roaming/Thunderbird/Profiles/xyz123.default-release/calendar-data/local.sqlite`,
+		`Users\alice\AppData\Roaming\Thunderbird\Profiles\xyz123.default-release\calendar-data\local.sqlite`,
+		`home/alice/.thunderbird/xyz123.default-release/calendar-data/local.sqlite`,
+	} {
+		if !p.Detect(rel) {
+			t.Errorf("Detect missed Thunderbird calendar %q", rel)
+		}
+	}
+	// Non-Thunderbird local.sqlite must NOT be claimed.
+	for _, rel := range []string{
+		`Users/alice/Documents/calendar-data/local.sqlite`,
+		`Users/alice/AppData/Roaming/SomeApp/local.sqlite`,
+	} {
+		if p.Detect(rel) {
+			t.Errorf("Detect claimed unrelated %q", rel)
+		}
+	}
+
+	dir := t.TempDir()
+	calPath := thunderbirdCalendarDB(t, dir)
+	evPath := `Users/alice/AppData/Roaming/Thunderbird/Profiles/xyz123.default-release/calendar-data/local.sqlite`
+	res, err := browserhistory.ParseThunderbirdCalendar(calPath, parsers.ParseContext{EvidencePath: evPath})
+	if err != nil {
+		t.Fatalf("ParseThunderbirdCalendar: %v", err)
+	}
+	if len(res.Events) != 1 {
+		t.Fatalf("got %d calendar events, want 1", len(res.Events))
+	}
+	if len(res.Raw) != 1 {
+		t.Fatalf("got %d raw records, want 1", len(res.Raw))
+	}
+
+	ev := res.Events[0]
+	wantStart := time.Date(2026, 4, 15, 14, 30, 0, 0, time.UTC)
+	wantEnd := wantStart.Add(time.Hour)
+	if ev.EventType != "calendar_event" {
+		t.Errorf("EventType = %q, want calendar_event", ev.EventType)
+	}
+	if !ev.Timestamp.Equal(wantStart) {
+		t.Errorf("Timestamp = %v, want %v", ev.Timestamp, wantStart)
+	}
+	if ev.Extra["title"] != "Quarterly Review" {
+		t.Errorf("title = %q, want Quarterly Review", ev.Extra["title"])
+	}
+	if ev.Extra["event_start"] != wantStart.Format(time.RFC3339Nano) {
+		t.Errorf("event_start = %q, want %q", ev.Extra["event_start"], wantStart.Format(time.RFC3339Nano))
+	}
+	if ev.Extra["event_end"] != wantEnd.Format(time.RFC3339Nano) {
+		t.Errorf("event_end = %q, want %q", ev.Extra["event_end"], wantEnd.Format(time.RFC3339Nano))
+	}
+	if ev.Extra["event_start_tz"] != "America/New_York" {
+		t.Errorf("event_start_tz = %q, want America/New_York", ev.Extra["event_start_tz"])
+	}
+	if ev.Extra["browser_profile"] != "xyz123.default-release" {
+		t.Errorf("browser_profile = %q, want xyz123.default-release", ev.Extra["browser_profile"])
+	}
+	if ev.User != "alice" {
+		t.Errorf("User = %q, want alice", ev.User)
+	}
+}

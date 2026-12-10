@@ -3,7 +3,9 @@ package detect
 import (
 	"fmt"
 	"net"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -628,14 +630,199 @@ func (androidAPKMaliciousIndicatorsRule) Inputs() model.EventFilter {
 	return model.EventFilter{Types: []string{evAndroidAPKTriage}}
 }
 
+var knownAndroidSystemPackages = map[string]bool{
+	"android":                                   true,
+	"com.google.android.apps.messaging":         true,
+	"com.google.android.gms":                    true,
+	"com.google.android.gsf":                    true,
+	"com.google.android.gsf.login":              true,
+	"com.android.vending":                       true,
+	"com.android.phone":                         true,
+	"com.android.systemui":                      true,
+	"com.android.settings":                      true,
+	"com.android.mms":                           true,
+	"com.android.mms.service":                   true,
+	"com.android.dialer":                        true,
+	"com.android.contacts":                      true,
+	"com.android.chrome":                        true,
+	"com.android.packageinstaller":              true,
+	"com.android.permissioncontroller":          true,
+	"com.android.shell":                         true,
+	"com.android.bluetooth":                     true,
+	"com.android.nfc":                           true,
+	"com.android.telecom":                       true,
+	"com.android.server.telecom":                true,
+	"com.android.cellbroadcastreceiver":         true,
+	"com.android.emergency":                     true,
+	"com.android.stk":                           true,
+	"com.android.inputmethod.latin":             true,
+	"com.android.launcher3":                     true,
+	"com.google.android.dialer":                 true,
+	"com.google.android.contacts":               true,
+	"com.google.android.packageinstaller":       true,
+	"com.google.android.permissioncontroller":   true,
+	"com.google.android.setupwizard":            true,
+	"com.google.android.apps.nexuslauncher":     true,
+	"com.google.android.apps.wellbeing":         true,
+	"com.google.android.apps.safetyhub":         true,
+	"com.google.android.apps.carrier.carrierwifi": true,
+	"com.google.android.apps.turbo":             true,
+	"com.google.android.apps.photos":            true,
+	"com.google.android.apps.maps":              true,
+	"com.google.android.apps.docs":              true,
+	"com.google.android.gm":                     true,
+	"com.google.android.googlequicksearchbox":   true,
+	"com.google.android.inputmethod.latin":      true,
+	"com.google.android.webview":                true,
+	"com.google.android.carrierservices":        true,
+	"com.google.android.ims":                    true,
+	"com.google.android.tts":                    true,
+	"com.google.android.configupdater":          true,
+	"com.google.android.networkstack":           true,
+	"com.google.android.ext.services":           true,
+	"com.google.android.ext.shared":             true,
+	"com.google.android.marvin.talkback":        true,
+}
+
+var knownAndroidSystemPackagePrefixes = []string{
+	"com.android.providers.",
+	"com.google.android.providers.",
+	"com.android.internal.",
+	"com.google.android.modulemetadata",
+	"com.google.android.cellbroadcast",
+}
+
+var trustedAndroidSystemAPKPathSegments = []string{
+	"/system/",
+	"/product/",
+	"/system_ext/",
+	"/vendor/",
+	"/apex/",
+	"/odm/",
+	"/data/app/",
+}
+
+var highSignalAPKIndicatorTokens = []string{
+	"dex_raw_ip",
+	"typosquatted_system_package",
+	"discord_webhook",
+	"telegram_bot",
+	"dynamic_dex",
+	"reflection_abuse",
+	"c2_url",
+	"c2_endpoint",
+	"c2_string",
+	"suspicious_c2",
+}
+
+var highSignalAPKPayloadMarkers = []string{
+	"discord.com/api/webhooks",
+	"discordapp.com/api/webhooks",
+	"api.telegram.org/bot",
+	"telegram.org/bot",
+	"dexclassloader",
+	"inmemorydexclassloader",
+	"dynamic_dex",
+	"reflection_abuse",
+	"ngrok-free.app",
+	".ngrok.io",
+	".trycloudflare.com",
+	"pastebin.com/raw/",
+	"c2_server",
+	"c2_url",
+}
+
+var apkRawIPURLRe = regexp.MustCompile(`(?i)https?://((?:[0-9]{1,3}\.){3}[0-9]{1,3})(?:[:/?#"'\s]|$)`)
+
+func isKnownAndroidSystemPackage(pkg string) bool {
+	low := strings.ToLower(strings.TrimSpace(pkg))
+	if low == "" {
+		return false
+	}
+	if knownAndroidSystemPackages[low] {
+		return true
+	}
+	for _, pref := range knownAndroidSystemPackagePrefixes {
+		if strings.HasPrefix(low, pref) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTrustedAndroidSystemAPKPath(rawPath string) bool {
+	p := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(rawPath, `\`, "/")))
+	if p == "" {
+		return false
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	for _, seg := range trustedAndroidSystemAPKPathSegments {
+		if strings.Contains(p, seg) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasHighSignalAPKMalwareIndicator(e model.Event) bool {
+	if strings.EqualFold(e.Extra["typosquatted_system_package"], "true") {
+		return true
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(e.Extra["dex_raw_ips_count"])); err == nil && n > 0 {
+		return true
+	}
+	indLow := strings.ToLower(e.Extra["suspicious_indicators"])
+	for _, tok := range highSignalAPKIndicatorTokens {
+		if strings.Contains(indLow, tok) {
+			return true
+		}
+	}
+	blob := strings.ToLower(strings.Join([]string{
+		e.Extra["extra_json"],
+		e.Extra["dex_urls"],
+		e.Extra["dex_base64_urls"],
+		e.Extra["dex_raw_ip_endpoints"],
+		e.Extra["suspicious_indicators"],
+		e.CommandLine,
+	}, " "))
+	for _, marker := range highSignalAPKPayloadMarkers {
+		if strings.Contains(blob, marker) {
+			return true
+		}
+	}
+	for _, m := range apkRawIPURLRe.FindAllStringSubmatch(blob, 32) {
+		if len(m) >= 2 && isExternalIP(m[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBenignAndroidSystemAPK(e model.Event, pkg string, highSignal bool) bool {
+	if highSignal {
+		return false
+	}
+	return isKnownAndroidSystemPackage(pkg) && isTrustedAndroidSystemAPKPath(e.FilePath)
+}
+
 func (r androidAPKMaliciousIndicatorsRule) Evaluate(events []model.Event) []model.Finding {
 	var out []model.Finding
 	seen := make(map[string]bool)
 	for _, e := range byType(events, evAndroidAPKTriage) {
-		if !strings.EqualFold(e.Extra["suspicious"], "true") {
+		highSignal := hasHighSignalAPKMalwareIndicator(e)
+		if !strings.EqualFold(e.Extra["suspicious"], "true") && !highSignal {
 			continue
 		}
-		pkg := orDash(e.Extra["package_name"])
+		rawPkg := strings.TrimSpace(e.Extra["package_name"])
+		if rawPkg == "" {
+			rawPkg = strings.TrimSpace(e.ProcessName)
+		}
+		if isBenignAndroidSystemAPK(e, rawPkg, highSignal) {
+			continue
+		}
+		pkg := orDash(rawPkg)
 		key := e.Host + "|" + strings.ToLower(pkg) + "|" + strings.ToLower(e.FilePath)
 		if seen[key] {
 			continue

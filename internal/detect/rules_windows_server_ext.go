@@ -295,7 +295,6 @@ const (
 )
 
 var routineTimestompPathFragments = []string{
-	`\windows\winsxs\`,
 	`\windows\servicing\`,
 	`\windows\softwaredistribution\`,
 	`\windows\installer\`,
@@ -307,6 +306,30 @@ var routineTimestompPathFragments = []string{
 	`\appdata\local\packages\`,
 	`\programdata\microsoft\windows defender\`,
 	`\$recycle.bin\`,
+}
+
+// isInstallerManagedDir reports whether path is rooted under \Program Files\,
+// \Program Files (x86)\, or \Windows\WinSxS\. MSI/software installers and
+// Windows component servicing legitimately preserve historical build timestamps
+// in $STANDARD_INFORMATION earlier than $FILE_NAME creation time when laying
+// down binaries in these directories. Anchoring to the volume root prevents
+// attacker-controlled folders such as \Users\...\Program Files\ from matching.
+func isInstallerManagedDir(path string) bool {
+	p := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(path), "/", `\`))
+	switch {
+	case strings.HasPrefix(p, `\\?\`):
+		p = p[4:]
+	case strings.HasPrefix(p, `\??\`):
+		p = p[4:]
+	}
+	if len(p) >= 2 && p[0] >= 'a' && p[0] <= 'z' && p[1] == ':' {
+		p = p[2:]
+	}
+	p = strings.TrimPrefix(p, `.\`)
+	p = strings.TrimLeft(p, `\`)
+	return strings.HasPrefix(p, `program files\`) ||
+		strings.HasPrefix(p, `program files (x86)\`) ||
+		strings.HasPrefix(p, `windows\winsxs\`)
 }
 
 // osBinaryDirFragments are Windows OS system binary locations where Windows
@@ -387,14 +410,38 @@ func (r ntfsTimestompingIndicatorRule) Evaluate(events []model.Event) []model.Fi
 			continue
 		}
 
-		// Require backdating ($SI.Created earlier than $FN.Created by > 24h).
-		diff := fnCreated.Sub(e.Timestamp)
-		if diff <= timestompThreshold {
-			continue
+		backdateDiff := fnCreated.Sub(e.Timestamp)
+		forwardDiff := e.Timestamp.Sub(fnCreated)
+		installerDir := isInstallerManagedDir(e.FilePath)
+		zeroedSubsec := e.Timestamp.Nanosecond() == 0 && fnCreated.Nanosecond() != 0
+
+		subsecNote := ""
+		if zeroedSubsec {
+			subsecNote = " ($SI sub-second component is zeroed while $FN retains sub-second precision)"
 		}
 
-		zeroedSubsec := e.Timestamp.Nanosecond() == 0 && fnCreated.Nanosecond() != 0
-		if isOSBinaryDir(e.FilePath) && !zeroedSubsec {
+		var directionDesc string
+		switch {
+		case backdateDiff > timestompThreshold:
+			// MSI/software installers and WinSxS servicing legitimately preserve
+			// older build timestamps in $SI relative to $FN inside \Program Files\,
+			// \Program Files (x86)\, and \Windows\WinSxS\.
+			if installerDir {
+				continue
+			}
+			if isOSBinaryDir(e.FilePath) && !zeroedSubsec {
+				continue
+			}
+			directionDesc = fmt.Sprintf("$STANDARD_INFORMATION created time (%s) is %s EARLIER than $FILE_NAME created time (%s)%s",
+				fmtTime(e.Timestamp), formatHourDelta(backdateDiff), fmtTime(fnCreated), subsecNote)
+
+		case installerDir && forwardDiff > timestompThreshold:
+			// Future-dated $SI relative to $FN in installer-managed directories is
+			// NOT routine archive/MSI build-timestamp preservation.
+			directionDesc = fmt.Sprintf("$STANDARD_INFORMATION created time (%s) is %s LATER (future-dated) than $FILE_NAME created time (%s)%s",
+				fmtTime(e.Timestamp), formatHourDelta(forwardDiff), fmtTime(fnCreated), subsecNote)
+
+		default:
 			continue
 		}
 
@@ -402,13 +449,6 @@ func (r ntfsTimestompingIndicatorRule) Evaluate(events []model.Event) []model.Fi
 		if procclass.HasSuspiciousPath(e.FilePath) || zeroedSubsec {
 			severity, confidence = model.SeverityMedium, model.ConfidenceMedium
 		}
-
-		subsecNote := ""
-		if zeroedSubsec {
-			subsecNote = " ($SI sub-second component is zeroed while $FN retains sub-second precision)"
-		}
-		directionDesc := fmt.Sprintf("$STANDARD_INFORMATION created time (%s) is %s EARLIER than $FILE_NAME created time (%s)%s",
-			fmtTime(e.Timestamp), formatHourDelta(diff), fmtTime(fnCreated), subsecNote)
 
 		title := fmt.Sprintf("NTFS $SI/$FN creation timestamp discrepancy: %s", orDash(e.FilePath))
 		desc := fmt.Sprintf(

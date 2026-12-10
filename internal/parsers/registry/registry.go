@@ -239,7 +239,8 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 				}
 			case regpersist.KindLSAPackage, regpersist.KindWDigest,
 				regpersist.KindActiveSetup, regpersist.KindNetshHelper,
-				regpersist.KindAppCertDLLs, regpersist.KindPrintMonitor:
+				regpersist.KindAppCertDLLs, regpersist.KindPrintMonitor,
+				regpersist.KindScreensaver:
 				if ev.Extra == nil {
 					ev.Extra = map[string]string{}
 				}

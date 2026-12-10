@@ -4,6 +4,8 @@
 //   - calllog.db / contacts2.db: call logs (number, duration, direction, UTC)
 //   - downloads.db: Android DownloadManager history (URI, local path, MIME, APK)
 //   - WifiConfigStore.xml / wpa_supplicant.conf: saved Wi-Fi SSIDs with PSK redaction
+//   - runtime-permissions.xml: per-package granted dangerous runtime permissions
+//   - appops.xml: dated security-relevant Android AppOps permission access records
 //
 // All SQLite files are copied to a private scratch directory and opened
 // read-only (?mode=ro&immutable=1); evidence files are never modified.
@@ -53,7 +55,7 @@ func (p *Parser) Detect(relPath string) bool {
 	}
 	base := strings.ToLower(path.Base(strings.ReplaceAll(relPath, "\\", "/")))
 	switch base {
-	case "mmssms.db", "calllog.db", "contacts2.db", "downloads.db", "wificonfigstore.xml", "wpa_supplicant.conf":
+	case "mmssms.db", "calllog.db", "contacts2.db", "downloads.db", "wificonfigstore.xml", "wpa_supplicant.conf", "runtime-permissions.xml", "appops.xml":
 		return true
 	}
 	return false
@@ -67,7 +69,12 @@ func (p *Parser) ConfirmContent(header []byte) bool {
 		return true
 	}
 	s := strings.ToLower(string(header))
-	return strings.Contains(s, "<wificonfigstoredata") || strings.Contains(s, "network={") || strings.Contains(s, "ctrl_interface=") || strings.Contains(s, "<map")
+	return strings.Contains(s, "<wificonfigstoredata") ||
+		strings.Contains(s, "network={") ||
+		strings.Contains(s, "ctrl_interface=") ||
+		strings.Contains(s, "<map") ||
+		strings.Contains(s, "<runtime-permissions") ||
+		strings.Contains(s, "<app-ops")
 }
 
 func (p *Parser) Parse(absPath string) (parsers.ParseResult, error) {
@@ -106,6 +113,10 @@ func (p *Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (par
 		return p.parseWifiConfigXML(absPath, evPath)
 	case "wpa_supplicant.conf":
 		return p.parseWPASupplicant(absPath, evPath)
+	case "runtime-permissions.xml":
+		return p.parseRuntimePermissionsXML(absPath, evPath)
+	case "appops.xml":
+		return p.parseAppOpsXML(absPath, evPath)
 	case "mmssms.db":
 		return p.parseMMSSMS(absPath, evPath)
 	case "calllog.db", "contacts2.db":

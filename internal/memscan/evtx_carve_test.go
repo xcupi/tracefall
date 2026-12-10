@@ -6,8 +6,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"tracefall/internal/evtx"
+	"tracefall/internal/evtx/evtxgen"
 	"tracefall/internal/model"
 )
 
@@ -279,3 +281,223 @@ func TestCarveRealEVTXFromDisk(t *testing.T) {
 }
 
 func strconvUint(v uint64) string { return strconv.FormatUint(v, 10) }
+
+// TestCarveEVTXHighValueEventDataStrings verifies that high-value carved EVTX
+// records (Security 4720, System 7045, PowerShell 4104, Sysmon 1) surface
+// bounded, non-boilerplate EventData strings in extra["carved_event_strings"],
+// while noisy/low-value records (e.g., Security 5156) do not.
+func TestCarveEVTXHighValueEventDataStrings(t *testing.T) {
+	baseTS := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	evtxFile := evtxgen.Build([]evtxgen.Event{
+		{
+			RecordID:  101,
+			Timestamp: baseTS,
+			Provider:  "Microsoft-Windows-Security-Auditing",
+			Channel:   "Security",
+			Computer:  "WKSTN-042.example.test",
+			EventID:   4720,
+			Level:     0,
+			Keywords:  "0x8020000000000000",
+			Data: map[string]string{
+				"TargetUserName":   "svc_audit_01",
+				"TargetDomainName": "CORP",
+				"SubjectUserName":  "ops_admin",
+				"DisplayName":      "%%1793",
+				"PrivilegeList":    "-",
+			},
+		},
+		{
+			RecordID:  102,
+			Timestamp: baseTS.Add(10 * time.Second),
+			Provider:  "Service Control Manager",
+			Channel:   "System",
+			Computer:  "WKSTN-042.example.test",
+			EventID:   7045,
+			Level:     4,
+			Data: map[string]string{
+				"ServiceName": "TelemetrySyncSvc",
+				"ImagePath":   `C:\ProgramData\TelemetrySync\syncsvc.exe`,
+				"ServiceType": "user mode service",
+				"StartType":   "auto start",
+			},
+		},
+		{
+			RecordID:  103,
+			Timestamp: baseTS.Add(20 * time.Second),
+			Provider:  "Microsoft-Windows-PowerShell",
+			Channel:   "Microsoft-Windows-PowerShell/Operational",
+			Computer:  "WKSTN-042.example.test",
+			EventID:   4104,
+			Level:     3,
+			Data: map[string]string{
+				"ScriptBlockText": "Get-Service | Where-Object { $_.Status -eq 'Running' }",
+				"Path":            `C:\Scripts\healthcheck.ps1`,
+			},
+		},
+		{
+			RecordID:  104,
+			Timestamp: baseTS.Add(30 * time.Second),
+			Provider:  "Microsoft-Windows-Sysmon",
+			Channel:   "Microsoft-Windows-Sysmon/Operational",
+			Computer:  "WKSTN-042.example.test",
+			EventID:   1,
+			Level:     4,
+			Data: map[string]string{
+				"Image":       `C:\Windows\System32\whoami.exe`,
+				"CommandLine": "whoami.exe /all",
+			},
+		},
+		{
+			RecordID:  105,
+			Timestamp: baseTS.Add(40 * time.Second),
+			Provider:  "Microsoft-Windows-Security-Auditing",
+			Channel:   "Security",
+			Computer:  "WKSTN-042.example.test",
+			EventID:   5156,
+			Level:     0,
+			Data: map[string]string{
+				"Application": `\device\harddiskvolume2\windows\system32\svchost.exe`,
+			},
+		},
+	})
+	if len(evtxFile) < 4096+65536 {
+		t.Fatalf("synthetic EVTX build too small: %d bytes", len(evtxFile))
+	}
+	chunk := evtxFile[4096 : 4096+65536]
+
+	const size = 2 << 20
+	img := imageBuffer(size, 0)
+	putAt(t, img, 1<<20, chunk)
+
+	_, evs := scanFixture(t, img, []Span{{Off: 0, Len: size}}, Options{Snapshot: snapshotTime})
+	got := eventsOfType(evs, EventEVTXRecord)
+	if len(got) != 5 {
+		t.Fatalf("carved %d records, want 5", len(got))
+	}
+
+	byRecID := map[string]model.Event{}
+	for _, e := range got {
+		byRecID[e.Extra["evtx_record_id"]] = e
+	}
+
+	schemaNoise := []string{
+		"Event", "xmlns", "System", "Provider", "EventID", "EventData",
+		"TimeCreated", "Execution", "Computer", "Channel", "Security",
+	}
+	assertNoSchemaNoise := func(t *testing.T, label, s string) {
+		t.Helper()
+		if len(s) > maxCarvedEventStringsLen {
+			t.Errorf("%s: carved_event_strings len=%d exceeds %d", label, len(s), maxCarvedEventStringsLen)
+		}
+		parts := strings.Split(s, " | ")
+		for _, p := range parts {
+			for _, bad := range schemaNoise {
+				if strings.EqualFold(strings.TrimSpace(p), bad) {
+					t.Errorf("%s: carved_event_strings leaked schema token %q in %q", label, p, s)
+				}
+			}
+		}
+	}
+
+	// 4720: created user + creator, no placeholders or schema noise
+	e4720 := byRecID["101"]
+	s4720 := e4720.Extra["carved_event_strings"]
+	if !strings.Contains(s4720, "svc_audit_01") || !strings.Contains(s4720, "ops_admin") {
+		t.Errorf("4720 carved_event_strings = %q, want svc_audit_01 and ops_admin", s4720)
+	}
+	if strings.Contains(s4720, "%%1793") {
+		t.Errorf("4720 carved_event_strings = %q, should omit placeholder %%1793", s4720)
+	}
+	assertNoSchemaNoise(t, "4720", s4720)
+
+	// 7045: installed service name + image path
+	e7045 := byRecID["102"]
+	s7045 := e7045.Extra["carved_event_strings"]
+	if !strings.Contains(s7045, "TelemetrySyncSvc") || !strings.Contains(s7045, `C:\ProgramData\TelemetrySync\syncsvc.exe`) {
+		t.Errorf("7045 carved_event_strings = %q, want service name and image path", s7045)
+	}
+	assertNoSchemaNoise(t, "7045", s7045)
+
+	// 4104: PowerShell script block text + path
+	e4104 := byRecID["103"]
+	s4104 := e4104.Extra["carved_event_strings"]
+	if !strings.Contains(s4104, "Get-Service") || !strings.Contains(s4104, `C:\Scripts\healthcheck.ps1`) {
+		t.Errorf("4104 carved_event_strings = %q, want script block text and path", s4104)
+	}
+	assertNoSchemaNoise(t, "4104", s4104)
+
+	// Sysmon 1: process image + command line
+	eSys1 := byRecID["104"]
+	sSys1 := eSys1.Extra["carved_event_strings"]
+	if !strings.Contains(sSys1, "whoami.exe /all") {
+		t.Errorf("Sysmon 1 carved_event_strings = %q, want command line", sSys1)
+	}
+	assertNoSchemaNoise(t, "Sysmon1", sSys1)
+
+	// Low-value 5156: must not populate carved_event_strings
+	e5156 := byRecID["105"]
+	if s5156 := e5156.Extra["carved_event_strings"]; s5156 != "" {
+		t.Errorf("5156 carved_event_strings = %q, want empty for non-high-value event", s5156)
+	}
+}
+
+// TestExtractUTF16LECarvedStrings_RawBinXMLFallbackAndCap verifies the raw
+// UTF-16LE fallback path: odd-aligned strings, schema boilerplate stripping,
+// deduplication, 16 KiB input scan bound, and 512-char output bound.
+func TestExtractUTF16LECarvedStrings_RawBinXMLFallbackAndCap(t *testing.T) {
+	var raw []byte
+	addW := func(s string) {
+		raw = append(raw, 0x00, 0x00)
+		raw = append(raw, utf16le(s)...)
+		raw = append(raw, 0x00, 0x00)
+	}
+	// Schema boilerplate that must be filtered out
+	for _, noise := range []string{
+		"Event", "xmlns", "http://schemas.microsoft.com/win/2004/08/events/event",
+		"System", "Provider", "EventID", "EventData", "TimeCreated",
+		"Execution", "Computer", "Channel", "Security",
+	} {
+		addW(noise)
+	}
+	// Odd-aligned payload string + duplicate + second payload string
+	raw = append(raw, 0x04) // shift alignment to odd byte offset
+	raw = append(raw, utf16le("svc_backup_acct")...)
+	raw = append(raw, 0x00, 0x00)
+	addW("svc_backup_acct") // duplicate
+	addW(`C:\Tools\diag_helper.exe`)
+
+	// Record with empty r.Data triggers raw UTF-16LE BinXML fallback.
+	rec := evtx.Record{
+		System: evtx.System{
+			EventID:  4720,
+			Channel:  "Security",
+			Provider: "Microsoft-Windows-Security-Auditing",
+			Computer: "WKSTN-042",
+		},
+	}
+	got := extractCarvedEVTXEventStrings(rec, raw)
+	want := `svc_backup_acct | C:\Tools\diag_helper.exe`
+	if got != want {
+		t.Fatalf("raw UTF-16LE fallback = %q, want %q", got, want)
+	}
+
+	// Verify 512-char cap and 16 KiB scan cap.
+	var huge []byte
+	for i := 0; i < 40; i++ {
+		huge = append(huge, 0x00, 0x00)
+		huge = append(huge, utf16le("payload_token_"+strconv.Itoa(i)+"_"+strings.Repeat("x", 24))...)
+		huge = append(huge, 0x00, 0x00)
+	}
+	// Put a marker beyond 16 KiB to ensure the scan stops at 16 KiB.
+	if len(huge) < maxCarvedEVTXRecordScan+128 {
+		huge = append(huge, make([]byte, maxCarvedEVTXRecordScan+128-len(huge))...)
+	}
+	huge = append(huge, utf16le("BEYOND_16KB_MARKER")...)
+	capped := extractCarvedEVTXEventStrings(rec, huge)
+	if len(capped) == 0 || len(capped) > maxCarvedEventStringsLen {
+		t.Fatalf("capped carved_event_strings length = %d, want 1..%d", len(capped), maxCarvedEventStringsLen)
+	}
+	if strings.Contains(capped, "BEYOND_16KB_MARKER") {
+		t.Fatalf("raw scan read past 16 KiB record bound")
+	}
+}

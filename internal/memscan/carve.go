@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"hash/crc32"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"tracefall/internal/evtx"
 	"tracefall/internal/model"
@@ -126,7 +128,7 @@ func (st *scanState) emitEVTXChunk(chunk []byte, chunkOff int64) {
 			unusable++
 			continue
 		}
-		if err := st.emitEVTXRecord(r, chunkOff); err != nil {
+		if err := st.emitEVTXRecord(r, chunk, chunkOff); err != nil {
 			st.note(fmt.Sprintf("emitting carved records from offset %d stopped: %v", chunkOff, err))
 			return
 		}
@@ -232,7 +234,7 @@ func removeFile(path string) { _ = os.Remove(path) }
 
 // emitEVTXRecord turns one parsed record into an event that keeps the
 // record's own time and identity.
-func (st *scanState) emitEVTXRecord(r evtx.Record, chunkOff int64) error {
+func (st *scanState) emitEVTXRecord(r evtx.Record, chunk []byte, chunkOff int64) error {
 	if st.rep.Counts[EventEVTXRecord] >= st.opts.MaxEVTXRecords {
 		st.rep.Capped[EventEVTXRecord] = true
 		return nil
@@ -270,6 +272,12 @@ func (st *scanState) emitEVTXRecord(r evtx.Record, chunkOff int64) error {
 	if r.System.Task != 0 {
 		extra["evtx_task"] = strconv.Itoa(r.System.Task)
 	}
+	if isHighValueCarvedEVTX(r.System.Channel, r.System.EventID) {
+		recBody := carvedEVTXRecordPayload(chunk, r.Offset)
+		if s := extractCarvedEVTXEventStrings(r, recBody); s != "" {
+			extra["carved_event_strings"] = s
+		}
+	}
 
 	e := model.Event{
 		EventType:       EventEVTXRecord,
@@ -291,6 +299,351 @@ func (st *scanState) emitEVTXRecord(r evtx.Record, chunkOff int64) error {
 		extra["timestamp_note"] = "the carved record carries no usable timestamp; it is retained undated rather than given the snapshot time"
 	}
 	return st.emitOne(e)
+}
+
+const (
+	maxCarvedEVTXRecordScan  = 16 * 1024 // bound raw BinXML scan to <= 16 KiB per record
+	maxCarvedEventStringsLen = 512       // bound extra["carved_event_strings"]
+)
+
+// highSignalEVTXDataKeys orders analyst-critical EventData fields ahead of
+// secondary metadata so they always survive the 512-char cap.
+var highSignalEVTXDataKeys = []string{
+	"TargetUserName",
+	"TargetDomainName",
+	"SubjectUserName",
+	"MemberName",
+	"ServiceName",
+	"ImagePath",
+	"ScriptBlockText",
+	"Path",
+	"NewProcessName",
+	"CommandLine",
+	"ParentProcessName",
+	"Image",
+	"ParentImage",
+	"TargetFilename",
+	"TargetObject",
+	"Details",
+	"QueryName",
+	"QueryResults",
+	"DestinationIp",
+	"DestinationHostname",
+	"SourceIp",
+	"IpAddress",
+	"WorkstationName",
+	"TaskName",
+	"ThreatName",
+	"ActionName",
+	"AccountName",
+	"ProcessName",
+	"ServiceType",
+	"StartType",
+	"LogonType",
+}
+
+// evtxBoilerplateTokens are standard Windows EVTX XML schema/envelope tokens
+// that carry no EventData payload value and must be omitted from
+// carved_event_strings.
+var evtxBoilerplateTokens = map[string]struct{}{
+	"event":             {},
+	"xmlns":             {},
+	"system":            {},
+	"provider":          {},
+	"name":              {},
+	"guid":              {},
+	"qualifiers":        {},
+	"eventid":           {},
+	"version":           {},
+	"level":             {},
+	"task":              {},
+	"opcode":            {},
+	"keywords":          {},
+	"timecreated":       {},
+	"systemtime":        {},
+	"eventrecordid":     {},
+	"correlation":       {},
+	"activityid":        {},
+	"relatedactivityid": {},
+	"execution":         {},
+	"processid":         {},
+	"threadid":          {},
+	"channel":           {},
+	"computer":          {},
+	"security":          {},
+	"userid":            {},
+	"eventdata":         {},
+	"userdata":          {},
+	"data":              {},
+	"binary":            {},
+	"renderinginfo":     {},
+	"message":           {},
+	"culture":           {},
+	"en-us":             {},
+}
+
+// isHighValueCarvedEVTX selects carved Windows Event Log records whose
+// EventData payload is high-signal for triage (account creation/logon, service
+// installation, PowerShell script blocks, Defender detections, Sysmon, and
+// TaskScheduler).
+func isHighValueCarvedEVTX(channel string, eventID int) bool {
+	switch eventID {
+	// Security
+	case 4624, 4625, 4648, 4688, 4697, 4720, 4722, 4728, 4732, 4768, 4769, 4776:
+		return true
+	// System
+	case 7045, 7040:
+		return true
+	// PowerShell Operational
+	case 4103, 4104:
+		return true
+	// Windows Defender
+	case 1116, 1117, 5001:
+		return true
+	}
+	ch := strings.ToLower(channel)
+	switch eventID {
+	// Windows PowerShell classic
+	case 400, 800:
+		return strings.Contains(ch, "powershell")
+	// Sysmon
+	case 1, 3, 7, 8, 10, 11, 13, 22:
+		return strings.Contains(ch, "sysmon")
+	// TaskScheduler
+	case 106, 200:
+		return strings.Contains(ch, "taskscheduler")
+	}
+	return false
+}
+
+// carvedEVTXRecordPayload returns the BinXML body slice of a single EVTX
+// record inside chunk, bounded to maxCarvedEVTXRecordScan bytes (16 KiB).
+func carvedEVTXRecordPayload(chunk []byte, fileOff int64) []byte {
+	recOff := int(fileOff - evtxFileHdr)
+	if recOff < 512 || recOff+28 > len(chunk) {
+		return nil
+	}
+	if chunk[recOff] != 0x2a || chunk[recOff+1] != 0x2a || chunk[recOff+2] != 0x00 || chunk[recOff+3] != 0x00 {
+		return nil
+	}
+	size := int(binary.LittleEndian.Uint32(chunk[recOff+4 : recOff+8]))
+	if size < 28 || recOff+size > len(chunk) {
+		return nil
+	}
+	body := chunk[recOff+24 : recOff+size-4]
+	if len(body) > maxCarvedEVTXRecordScan {
+		body = body[:maxCarvedEVTXRecordScan]
+	}
+	return body
+}
+
+// extractCarvedEVTXEventStrings surfaces bounded, deduplicated, non-boilerplate
+// EventData payload strings from a carved EVTX record. It reads parsed
+// EventData values first (preserving exact BinXML field boundaries) and falls
+// back to bounded UTF-16LE scanning of the raw BinXML record bytes when parsed
+// EventData is absent.
+func extractCarvedEVTXEventStrings(r evtx.Record, recBody []byte) string {
+	skip := map[string]struct{}{}
+	for _, meta := range []string{
+		r.System.Provider,
+		r.System.Channel,
+		r.System.Computer,
+		r.System.Keywords,
+		r.System.ProviderGUID,
+	} {
+		if m := strings.ToLower(strings.TrimSpace(meta)); m != "" {
+			skip[m] = struct{}{}
+		}
+	}
+
+	seen := map[string]struct{}{}
+	var out []string
+	addValue := func(raw string) {
+		v := sanitizeCarvedEventString(raw)
+		if v == "" || isCarvedEVTXNoise(v, skip) {
+			return
+		}
+		if _, dup := seen[v]; dup {
+			return
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+
+	if len(r.Data) > 0 {
+		usedKeys := make(map[string]struct{}, len(r.Data))
+		for _, k := range highSignalEVTXDataKeys {
+			if v, ok := r.Data[k]; ok {
+				usedKeys[k] = struct{}{}
+				addValue(v)
+			}
+		}
+		if len(usedKeys) < len(r.Data) {
+			rem := make([]string, 0, len(r.Data)-len(usedKeys))
+			for k := range r.Data {
+				if _, done := usedKeys[k]; !done {
+					rem = append(rem, k)
+				}
+			}
+			sort.Strings(rem)
+			for _, k := range rem {
+				addValue(r.Data[k])
+			}
+		}
+	}
+
+	if len(out) == 0 && len(recBody) > 0 {
+		for _, s := range extractUTF16LECarvedStrings(recBody, skip) {
+			addValue(s)
+		}
+	}
+
+	return joinBoundedStrings(out, " | ", maxCarvedEventStringsLen)
+}
+
+// extractUTF16LECarvedStrings scans bounded raw BinXML record bytes (<= 16 KiB)
+// for printable UTF-16LE strings at either even or odd offsets, skipping
+// schema/boilerplate tokens and record System metadata.
+func extractUTF16LECarvedStrings(recBody []byte, skip map[string]struct{}) []string {
+	if len(recBody) > maxCarvedEVTXRecordScan {
+		recBody = recBody[:maxCarvedEVTXRecordScan]
+	}
+	var out []string
+	seen := map[string]struct{}{}
+	var buf []byte
+	for i := 0; i+1 < len(recBody); {
+		lo, hi := recBody[i], recBody[i+1]
+		if hi != 0x00 || !isCarvedUTF16LEByte(lo) {
+			i++
+			continue
+		}
+		buf = buf[:0]
+		j := i
+		for j+1 < len(recBody) && len(buf) < maxCarvedEventStringsLen {
+			c, z := recBody[j], recBody[j+1]
+			if z != 0x00 || !isCarvedUTF16LEByte(c) {
+				break
+			}
+			buf = append(buf, c)
+			j += 2
+		}
+		if len(buf) >= 3 {
+			v := sanitizeCarvedEventString(string(buf))
+			if v != "" && len(v) >= 3 && !isCarvedEVTXNoise(v, skip) {
+				if _, dup := seen[v]; !dup {
+					seen[v] = struct{}{}
+					out = append(out, v)
+				}
+			}
+			i = j
+		} else {
+			i++
+		}
+	}
+	return out
+}
+
+func isCarvedUTF16LEByte(c byte) bool {
+	return (c >= 0x20 && c <= 0x7e) || c == '\t' || c == '\r' || c == '\n'
+}
+
+func sanitizeCarvedEventString(raw string) string {
+	var sb strings.Builder
+	sb.Grow(min(len(raw), maxCarvedEventStringsLen))
+	prevSpace := true
+	for _, r := range raw {
+		if r == '\r' || r == '\n' || r == '\t' || r == ' ' {
+			if !prevSpace {
+				sb.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		sb.WriteRune(r)
+		prevSpace = false
+		if sb.Len() >= maxCarvedEventStringsLen {
+			break
+		}
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+func isCarvedEVTXNoise(s string, skip map[string]struct{}) bool {
+	if len(s) < 2 {
+		return true
+	}
+	if s == "-" || s == "--" || s == "0x0" || s == "0x00" || strings.HasPrefix(s, "%%") {
+		return true
+	}
+	hasAlnum := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			hasAlnum = true
+			break
+		}
+	}
+	if !hasAlnum {
+		return true
+	}
+	low := strings.ToLower(s)
+	if _, ok := evtxBoilerplateTokens[low]; ok {
+		return true
+	}
+	if strings.HasPrefix(low, "http://schemas.microsoft.com/") || strings.HasPrefix(low, "https://schemas.microsoft.com/") {
+		return true
+	}
+	if skip != nil {
+		if _, ok := skip[low]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func joinBoundedStrings(items []string, sep string, maxLen int) string {
+	var sb strings.Builder
+	for _, item := range items {
+		if item == "" {
+			continue
+		}
+		if sb.Len() == 0 {
+			if len(item) > maxLen {
+				sb.WriteString(strings.TrimSpace(truncateUTF8(item, maxLen)))
+				break
+			}
+			sb.WriteString(item)
+			continue
+		}
+		if sb.Len()+len(sep)+len(item) <= maxLen {
+			sb.WriteString(sep)
+			sb.WriteString(item)
+			continue
+		}
+		rem := maxLen - sb.Len() - len(sep)
+		if rem >= 16 {
+			if part := strings.TrimSpace(truncateUTF8(item, rem)); part != "" {
+				sb.WriteString(sep)
+				sb.WriteString(part)
+			}
+		}
+		break
+	}
+	return sb.String()
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // ---------------------------------------------------------------------------

@@ -135,7 +135,8 @@ func Recognize(relPath string, isSQLite bool) Kind {
 var browserProfileMarkers = []string{
 	"/google/chrome/", "/chromium/", "/microsoft/edge/", "/bravesoftware/",
 	"/opera software/", "/vivaldi/", "/yandex/", "/mozilla/firefox/",
-	"/mozilla/thunderbird/", "/waterfox/", "/librewolf/", "/tor browser/",
+	"/mozilla/thunderbird/", "/thunderbird/", "/.thunderbird/",
+	"/waterfox/", "/librewolf/", "/tor browser/", "/torbrowser/", "/tor-browser/",
 }
 
 // InBrowserProfile reports whether relPath is inside a browser's data

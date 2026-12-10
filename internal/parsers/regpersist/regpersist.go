@@ -37,6 +37,7 @@ const (
 	KindNetshHelper      Kind = "netsh_helper"
 	KindAppCertDLLs      Kind = "appcert_dlls"
 	KindPrintMonitor     Kind = "print_monitor"
+	KindScreensaver      Kind = "screensaver"
 )
 
 // Classify inspects a registry key path (and, for the service ImagePath
@@ -110,6 +111,9 @@ func Classify(keyPath, valueName string) Kind {
 
 	case isPrintMonitorLocation(lower, valueName):
 		return KindPrintMonitor
+
+	case isScreensaverLocation(lower, valueName):
+		return KindScreensaver
 
 	default:
 		return KindNone
@@ -253,6 +257,26 @@ func isPrintMonitorLocation(lowerKey, valueName string) bool {
 	return sub != "" && !strings.Contains(sub, `\`)
 }
 
+// isScreensaverLocation reports whether keyPath/valueName targets the per-user
+// Control Panel\Desktop\SCRNSAVE.EXE screensaver persistence location
+// (MITRE ATT&CK T1546.002). Wallpaper and sibling screensaver settings
+// (ScreenSaveActive, ScreenSaveTimeOut) are deliberately excluded here.
+func isScreensaverLocation(lowerKey, valueName string) bool {
+	if !strings.EqualFold(strings.TrimSpace(valueName), "SCRNSAVE.EXE") {
+		return false
+	}
+	norm := normalizeKey(lowerKey)
+	if norm == "" {
+		return false
+	}
+	if strings.HasPrefix(norm, `hklm\`) ||
+		strings.HasPrefix(norm, `hkey_local_machine\`) ||
+		strings.HasPrefix(norm, `\registry\machine\`) {
+		return false
+	}
+	return norm == `control panel\desktop` || strings.HasSuffix(norm, `\control panel\desktop`)
+}
+
 // Stock Windows LSA SSP/authentication/notification package names.
 var stockLSAPackages = map[string]bool{
 	"kerberos":  true,
@@ -314,6 +338,17 @@ var stockPrintMonitorDLLs = map[string]bool{
 	"fxst30.dll":   true,
 	"pjlmon.dll":   true,
 	"win32spl.dll": true,
+}
+
+// Stock Windows built-in screensaver binaries under System32/SysWOW64.
+var stockScreensaverBins = map[string]bool{
+	"scrnsave.scr":         true,
+	"bubbles.scr":          true,
+	"mystify.scr":          true,
+	"ribbons.scr":          true,
+	"sstext3d.scr":         true,
+	"photoscreensaver.scr": true,
+	"logon.scr":            true,
 }
 
 // IsBaselinePersistenceValue reports whether valueData represents a stock/default
@@ -396,8 +431,42 @@ func IsBaselinePersistenceValue(kind Kind, valueName, valueData string) bool {
 			}
 		}
 		return true
+
+	case KindScreensaver:
+		if trimmed == "" {
+			return true
+		}
+		return isStockScreensaverPath(trimmed)
 	}
 
+	return false
+}
+
+func isStockScreensaverPath(val string) bool {
+	s := strings.TrimSpace(strings.Trim(val, `"`))
+	if s == "" || strings.ContainsAny(s, " \t") {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(s, "/", `\`))
+	if !strings.HasSuffix(norm, ".scr") {
+		return false
+	}
+	for _, prefix := range []string{
+		`c:\windows\system32\`,
+		`c:\windows\syswow64\`,
+		`%systemroot%\system32\`,
+		`%systemroot%\syswow64\`,
+		`%windir%\system32\`,
+		`%windir%\syswow64\`,
+	} {
+		if strings.HasPrefix(norm, prefix) {
+			base := norm[len(prefix):]
+			return !strings.Contains(base, `\`) && stockScreensaverBins[base]
+		}
+	}
+	if !strings.Contains(norm, `\`) {
+		return stockScreensaverBins[norm]
+	}
 	return false
 }
 

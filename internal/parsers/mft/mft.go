@@ -130,6 +130,8 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 	}
 
 	source := filepath.Base(absPath)
+	rr := openResidentReader(absPath, p.limits)
+	defer rr.close()
 	var out parsers.ParseResult
 	var (
 		records, skippedSlack, withWarnings int
@@ -206,7 +208,8 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 		}
 
 		fullPath, complete := index.Path(name.ParentRef, name.Name)
-		events, raw := p.eventsFor(r, name, fullPath, complete, source)
+		preview := rr.extractPreview(r, name.Name)
+		events, raw := p.eventsFor(r, name, fullPath, complete, source, preview)
 		out.Events = append(out.Events, events...)
 		out.Raw = append(out.Raw, raw...)
 		regularEmitted += len(events)
@@ -218,7 +221,8 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 
 	if survivors, _ := reservoir.Drain(); len(survivors) > 0 {
 		for _, item := range survivors {
-			events, raw := p.eventsFor(item.rec, item.name, item.fullPath, item.complete, source)
+			preview := rr.extractPreview(item.rec, item.name.Name)
+			events, raw := p.eventsFor(item.rec, item.name, item.fullPath, item.complete, source, preview)
 			if item.keepEvents < len(events) {
 				events = events[:item.keepEvents]
 				raw = raw[:item.keepEvents]
@@ -269,7 +273,7 @@ type timestampKind struct {
 }
 
 // eventsFor turns one record into up to four events.
-func (p Parser) eventsFor(r ntfs.Record, name ntfs.FileName, fullPath string, pathComplete bool, source string) ([]model.Event, []model.RawEvidence) {
+func (p Parser) eventsFor(r ntfs.Record, name ntfs.FileName, fullPath string, pathComplete bool, source, residentPreview string) ([]model.Event, []model.RawEvidence) {
 	kinds := []timestampKind{
 		{r.SI.Created, model.EventFilesystemCreated, "created"},
 		{r.SI.Modified, model.EventFilesystemModified, "modified"},
@@ -391,11 +395,14 @@ func (p Parser) eventsFor(r ntfs.Record, name ntfs.FileName, fullPath string, pa
 		if k.at.IsZero() {
 			continue
 		}
-		extra := make(map[string]string, len(base)+1)
+		extra := make(map[string]string, len(base)+2)
 		for key, v := range base {
 			extra[key] = v
 		}
 		extra["timestamp_meaning"] = timestampMeaning(k.label)
+		if residentPreview != "" && (k.eventType == model.EventFilesystemCreated || k.eventType == model.EventFilesystemModified) {
+			extra["resident_data_preview"] = residentPreview
+		}
 
 		ref := fmt.Sprintf("mft:%d-%d:%s", r.RecordNumber, r.SequenceNumber, k.label)
 		// ONE raw record per event, keyed by the SAME source reference.
