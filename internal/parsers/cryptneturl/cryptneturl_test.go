@@ -231,3 +231,18 @@ func TestParse_RecoversFullURLWhenHeaderLengthShort(t *testing.T) {
 		t.Errorf("expected discrepancy metadata, got %+v", ex)
 	}
 }
+
+func TestParse_ContentDualHashMD5AndSHA256(t *testing.T) {
+	payload := []byte("@echo off\r\necho enterprise backup script\r\n")
+	raw := metaFile("https://cdn.example.com/scripts/backup.bat", `"v1"`, uint32(len(payload)),
+		time.Date(2024, 6, 15, 10, 0, 0, 0, time.UTC), time.Time{})
+	path := tree(t, "ABCDEF0123456789ABCDEF0123456789", raw, payload)
+	res, err := New().Parse(path)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	ex := res.Events[0].Extra
+	if len(ex["content_sha256"]) != 64 || len(ex["content_md5"]) != 32 {
+		t.Fatalf("expected 64-char sha256 and 32-char md5, got sha256=%q md5=%q", ex["content_sha256"], ex["content_md5"])
+	}
+}

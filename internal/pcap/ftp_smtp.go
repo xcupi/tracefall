@@ -30,6 +30,10 @@ type FTPRecord struct {
 	User         string
 	Command      string // USER, RETR, STOR, APPE, DELE, CWD, MKD, PASS (redacted), AUTH_OK, AUTH_FAIL
 	Arg          string
+	RemoteDir    string // active working directory when observed via PWD/257/CWD
+	DataPort     uint16 // correlated PASV/EPSV data-channel server port (when observed)
+	DataBytes    uint64 // bytes observed on the correlated FTP data channel
+	DataMagic    string // classified leading magic of the correlated FTP data payload (e.g. zip_encrypted, kdbx, pe)
 	ResponseCode int    // 3-digit FTP server reply code (e.g. 230, 530, 226, 550) when observed
 	ResponseMsg  string // bounded FTP server reply message (passwords are never stored)
 }
@@ -159,8 +163,11 @@ func (a *analyzer) inspectFTP(f *flow, toServer bool, t time.Time, p []byte) {
 		if cmd == "PASS" {
 			arg = ""
 		}
+		if cmd == "CWD" && arg != "" {
+			f.ftpCWD = joinFTPDir(f.ftpCWD, arg)
+		}
 
-		if idx := a.appendFTPRecord(FTPRecord{
+		rec := FTPRecord{
 			Time:       t,
 			Client:     f.client.ip,
 			Server:     f.server.ip,
@@ -169,8 +176,25 @@ func (a *analyzer) inspectFTP(f *flow, toServer bool, t time.Time, p []byte) {
 			User:       f.ftpUser,
 			Command:    cmd,
 			Arg:        arg,
-		}); idx >= 0 {
+		}
+		isTransfer := cmd == "STOR" || cmd == "RETR" || cmd == "APPE"
+		if isTransfer {
+			rec.RemoteDir = f.ftpCWD
+			if f.ftpPasvPort > 0 {
+				rec.DataPort = f.ftpPasvPort
+			}
+		}
+		if idx := a.appendFTPRecord(rec); idx >= 0 {
 			f.ftpLastRecPlus1 = idx + 1
+			if isTransfer && f.ftpPasvPort > 0 {
+				dataIP := f.ftpPasvIP
+				if !dataIP.IsValid() {
+					dataIP = f.server.ip
+				}
+				a.watchFTPData(f.client.ip, dataIP, f.ftpPasvPort, idx)
+				f.ftpPasvPort = 0
+				f.ftpPasvIP = netip.Addr{}
+			}
 		}
 	}
 }
@@ -239,6 +263,20 @@ func (a *analyzer) inspectFTPServerResponse(f *flow, t time.Time, p []byte) {
 		}
 
 		switch {
+		case code == 227:
+			if ip, port, ok := parseFTPPasv227(msg); ok {
+				f.ftpPasvIP = ip
+				f.ftpPasvPort = port
+			}
+		case code == 229:
+			if port, ok := parseFTPEpsv229(msg); ok {
+				f.ftpPasvIP = f.server.ip
+				f.ftpPasvPort = port
+			}
+		case code == 257:
+			if dir := parseFTPPwd257(msg); dir != "" {
+				f.ftpCWD = dir
+			}
 		case code == 230 || code == 530:
 			f.isFTP = true
 			if f.conv != nil && f.conv.Application == "" {
@@ -296,6 +334,189 @@ func (a *analyzer) appendFTPRecord(rec FTPRecord) int {
 	}
 	a.note("FTP record limit reached: further FTP commands are not recorded")
 	return -1
+}
+
+const maxFTPDataWatch = 4096
+
+func (a *analyzer) watchFTPData(clientIP, serverIP netip.Addr, port uint16, recIdx int) {
+	if port == 0 {
+		return
+	}
+	if a.ftpDataWatch == nil {
+		a.ftpDataWatch = make(map[ftpDataKey]int, 32)
+	}
+	if len(a.ftpDataWatch) >= maxFTPDataWatch {
+		return
+	}
+	k := ftpDataKey{client: clientIP, server: serverIP, port: port}
+	a.ftpDataWatch[k] = recIdx
+	// Also bind any already-opened data flow on this tuple (clients sometimes
+	// initiate TCP SYN to the PASV port right before sending STOR/RETR).
+	for _, fl := range a.flows {
+		if fl.ftpDataRecPlus1 == 0 && fl.client.ip == clientIP && fl.server.ip == serverIP && fl.server.port == port {
+			a.bindFTPDataFlow(fl, recIdx)
+			delete(a.ftpDataWatch, k)
+			break
+		}
+	}
+}
+
+func (a *analyzer) attachFTPDataFlow(f *flow) {
+	if len(a.ftpDataWatch) == 0 {
+		return
+	}
+	k := ftpDataKey{client: f.client.ip, server: f.server.ip, port: f.server.port}
+	if idx, ok := a.ftpDataWatch[k]; ok {
+		a.bindFTPDataFlow(f, idx)
+		delete(a.ftpDataWatch, k)
+	}
+}
+
+func (a *analyzer) bindFTPDataFlow(f *flow, recIdx int) {
+	if recIdx < 0 || recIdx >= len(a.an.FTP) {
+		return
+	}
+	f.ftpDataRecPlus1 = recIdx + 1
+	cmd := a.an.FTP[recIdx].Command
+	f.ftpDataUpload = cmd == "STOR" || cmd == "APPE"
+	if f.conv != nil && f.conv.Application == "" {
+		f.conv.Application = "ftp-data"
+	}
+}
+
+func (a *analyzer) feedFTPDataFlow(f *flow, toServer bool, p []byte) {
+	if f.ftpDataUpload != toServer {
+		return
+	}
+	f.ftpDataBytes += uint64(len(p))
+	if f.ftpDataHeadLen < len(f.ftpDataHead) {
+		n := copy(f.ftpDataHead[f.ftpDataHeadLen:], p)
+		f.ftpDataHeadLen += n
+	}
+}
+
+func (a *analyzer) flushFTPDataFlow(f *flow) {
+	idx := f.ftpDataRecPlus1 - 1
+	if idx < 0 || idx >= len(a.an.FTP) {
+		return
+	}
+	rec := &a.an.FTP[idx]
+	if f.ftpDataBytes > rec.DataBytes {
+		rec.DataBytes = f.ftpDataBytes
+	}
+	if f.ftpDataHeadLen > 0 && rec.DataMagic == "" {
+		rec.DataMagic = classifyFTPDataMagic(f.ftpDataHead[:f.ftpDataHeadLen])
+	}
+}
+
+func parseFTPPasv227(msg string) (netip.Addr, uint16, bool) {
+	lo := strings.IndexByte(msg, '(')
+	hi := strings.IndexByte(msg, ')')
+	if lo < 0 || hi <= lo+1 {
+		return netip.Addr{}, 0, false
+	}
+	parts := strings.Split(msg[lo+1:hi], ",")
+	if len(parts) != 6 {
+		return netip.Addr{}, 0, false
+	}
+	var vals [6]int
+	for i, p := range parts {
+		n, err := strconv.Atoi(strings.TrimSpace(p))
+		if err != nil || n < 0 || n > 255 {
+			return netip.Addr{}, 0, false
+		}
+		vals[i] = n
+	}
+	ip := netip.AddrFrom4([4]byte{byte(vals[0]), byte(vals[1]), byte(vals[2]), byte(vals[3])})
+	port := uint16(vals[4]*256 + vals[5])
+	if port == 0 {
+		return netip.Addr{}, 0, false
+	}
+	return ip, port, true
+}
+
+func parseFTPEpsv229(msg string) (uint16, bool) {
+	lo := strings.Index(msg, "(|||")
+	if lo < 0 {
+		return 0, false
+	}
+	rest := msg[lo+4:]
+	hi := strings.Index(rest, "|)")
+	if hi <= 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(rest[:hi])
+	if err != nil || n <= 0 || n > 65535 {
+		return 0, false
+	}
+	return uint16(n), true
+}
+
+func parseFTPPwd257(msg string) string {
+	lo := strings.IndexByte(msg, '"')
+	if lo < 0 {
+		return ""
+	}
+	rest := msg[lo+1:]
+	hi := strings.IndexByte(rest, '"')
+	if hi <= 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:hi])
+}
+
+func joinFTPDir(cur, arg string) string {
+	arg = strings.TrimSpace(arg)
+	if arg == "" {
+		return cur
+	}
+	if strings.HasPrefix(arg, "/") {
+		return arg
+	}
+	if cur == "" {
+		return arg
+	}
+	return strings.TrimRight(cur, "/") + "/" + strings.TrimLeft(arg, "/")
+}
+
+func classifyFTPDataMagic(h []byte) string {
+	has := func(p string) bool { return len(h) >= len(p) && string(h[:len(p)]) == p }
+	switch {
+	case has("PK\x03\x04"):
+		// Local File Header general purpose bit flag bit 0 indicates encryption.
+		if len(h) >= 8 && (h[6]&0x01) != 0 {
+			return "zip_encrypted"
+		}
+		return "zip"
+	case has("\x03\xd9\xa2\x9a\x67\xfb\x4b\xb5"), has("\x03\xd9\xa2\x9a\x65\xfb\x4b\xb5"):
+		return "kdbx"
+	case has("7z\xbc\xaf\x27\x1c"):
+		return "7z"
+	case has("Rar!"):
+		return "rar"
+	case has("\x1f\x8b"):
+		return "gzip"
+	case has("MZ"):
+		return "pe"
+	case has("\x7fELF"):
+		return "elf"
+	case has("%PDF"):
+		return "pdf"
+	case has("MDMP"):
+		return "mdmp"
+	case has("SQLite format 3\x00"):
+		return "sqlite"
+	}
+	printable := 0
+	for _, c := range h {
+		if c == '\r' || c == '\n' || c == '\t' || (c >= 0x20 && c <= 0x7e) {
+			printable++
+		}
+	}
+	if len(h) > 0 && printable*10 >= len(h)*9 {
+		return "text"
+	}
+	return "binary"
 }
 
 func (a *analyzer) inspectSMTP(f *flow, toServer bool, t time.Time, p []byte) {

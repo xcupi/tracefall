@@ -33,6 +33,7 @@ func (a *analyzer) tcp(t time.Time, d Decoded) {
 		if conv != nil {
 			conv.Connections++
 		}
+		a.attachFTPDataFlow(f)
 	}
 	if syn && !ack && src == f.client && !f.hasSyn {
 		f.hasSyn, f.synSeq = true, d.Seq
@@ -55,6 +56,12 @@ func (a *analyzer) tcp(t time.Time, d Decoded) {
 		}
 	}
 
+	if f.ftpDataRecPlus1 > 0 {
+		if len(d.Payload) > 0 {
+			a.feedFTPDataFlow(f, toServer, d.Payload)
+		}
+		return
+	}
 	if !f.checked && len(d.Payload) > 0 {
 		a.classify(f, toServer, t, d.Payload)
 	}

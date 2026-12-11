@@ -18,6 +18,7 @@
 package cryptneturl
 
 import (
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -209,10 +210,12 @@ func content(metaPath, name string, recorded uint32, extra map[string]string) {
 	n, _ := io.ReadFull(f, head)
 	extra["content_magic"] = magic(head[:n])
 	if st.Size() <= maxHashContent {
-		h := sha256.New()
+		h256 := sha256.New()
+		hmd5 := md5.New()
 		if _, err := f.Seek(0, io.SeekStart); err == nil {
-			if _, err := io.Copy(h, f); err == nil {
-				extra["content_sha256"] = hex.EncodeToString(h.Sum(nil))
+			if _, err := io.Copy(io.MultiWriter(h256, hmd5), f); err == nil {
+				extra["content_sha256"] = hex.EncodeToString(h256.Sum(nil))
+				extra["content_md5"] = hex.EncodeToString(hmd5.Sum(nil))
 			}
 		}
 	}

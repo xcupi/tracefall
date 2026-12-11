@@ -601,6 +601,18 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 				ex["filename"] = ft.Arg
 			}
 		}
+		if ft.RemoteDir != "" {
+			ex["ftp_remote_dir"] = ft.RemoteDir
+		}
+		if ft.DataPort > 0 {
+			ex["ftp_data_port"] = strconv.Itoa(int(ft.DataPort))
+		}
+		if ft.DataBytes > 0 {
+			ex["ftp_data_bytes"] = strconv.FormatUint(ft.DataBytes, 10)
+		}
+		if ft.DataMagic != "" {
+			ex["ftp_data_magic"] = ft.DataMagic
+		}
 		if ft.ResponseCode > 0 {
 			ex["ftp_response_code"] = strconv.Itoa(ft.ResponseCode)
 		}

@@ -143,6 +143,9 @@ func (a *analyzer) recordSession(f *flow) {
 	if f.sip != nil {
 		a.flushSIP(f)
 	}
+	if f.ftpDataRecPlus1 > 0 {
+		a.flushFTPDataFlow(f)
+	}
 	if f.tlsRec != nil {
 		if isKnownDoHHost(f.tlsRec.ServerName) {
 			a.recordTunnel(TunnelRecord{
@@ -367,7 +370,15 @@ type flow struct {
 	isFTP              bool
 	ftpSaw220          bool
 	ftpUser            string
+	ftpCWD             string
+	ftpPasvIP          netip.Addr
+	ftpPasvPort        uint16
 	ftpLastRecPlus1    int // 1-based index into a.an.FTP for the last client command on this flow
+	ftpDataRecPlus1    int // 1-based index into a.an.FTP when this flow is a correlated FTP PASV data channel
+	ftpDataUpload      bool
+	ftpDataBytes       uint64
+	ftpDataHead        [32]byte
+	ftpDataHeadLen     int
 	isSMTP             bool
 	smtpHelo           string
 	smtpInData         bool
@@ -421,9 +432,16 @@ type analyzer struct {
 	icmpPairs  map[icmpKey]*ICMPRecord
 	wifi       *wifiState
 	keyLog     *KeyLog
-	tunnelSeen map[string]bool
-	wgInitSeen map[convKey]uint32
-	notes      map[string]bool
+	tunnelSeen   map[string]bool
+	wgInitSeen   map[convKey]uint32
+	ftpDataWatch map[ftpDataKey]int
+	notes        map[string]bool
+}
+
+type ftpDataKey struct {
+	client netip.Addr
+	server netip.Addr
+	port   uint16
 }
 
 // Analyze reads the whole capture. A read error after some packets does not
