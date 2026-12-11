@@ -109,6 +109,7 @@ func ExtractFile(zipPath, destDir string, limits Limits) (Result, error) {
 // themselves; this package does not delete anything, so it stays
 // side-effect-predictable and easy to test.
 func Extract(zr *zip.Reader, destDir string, limits Limits) (Result, error) {
+	zr.RegisterDecompressor(MethodDeflate64, newDeflate64Reader)
 	if len(zr.File) > limits.MaxFiles {
 		return Result{}, fmt.Errorf("%w: archive contains %d entries, limit is %d", ErrLimitExceeded, len(zr.File), limits.MaxFiles)
 	}

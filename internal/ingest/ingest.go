@@ -34,6 +34,7 @@ import (
 	"tracefall/internal/parsers/androidapk"
 	"tracefall/internal/parsers/androidbackup"
 	"tracefall/internal/parsers/androiddb"
+	"tracefall/internal/parsers/apimonitor"
 	"tracefall/internal/parsers/appcompatsdb"
 	"tracefall/internal/parsers/appledmg"
 	"tracefall/internal/parsers/applesysdiagnose"
@@ -133,6 +134,7 @@ import (
 	"tracefall/internal/parsers/phperror"
 	"tracefall/internal/parsers/postgreslog"
 	"tracefall/internal/parsers/prefetchraw"
+	"tracefall/internal/parsers/procmon"
 	"tracefall/internal/parsers/pshistory"
 	"tracefall/internal/parsers/pstranscript"
 	"tracefall/internal/parsers/rdpcache"
@@ -364,6 +366,8 @@ func Registry() []parsers.ArtifactParser {
 		outlookpff.New(),
 		gitrepo.New(),
 		k8smanifest.New(),
+		procmon.New(),
+		apimonitor.New(),
 		// Enterprise/Cloud JSON-array and NDJSON telemetry exports (Okta System
 		// Log, JSON Windows Security/Sysmon, Defender Alerts, SharePoint Audit,
 		// DNS Resolver JSON, NetFlow JSON). Registered after dedicated JSON

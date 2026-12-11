@@ -99,6 +99,39 @@ func TestFTPAndSMTPAndDNSTCP(t *testing.T) {
 	}
 }
 
+func TestFTPNonStandardPortAndNoSMTPFalsePositive(t *testing.T) {
+	a := &analyzer{
+		lim: DefaultLimits(),
+		an:  &Analysis{Stats: Stats{LinkTypes: map[int]uint64{}}},
+	}
+	now := time.Date(2026, 4, 15, 10, 5, 0, 0, time.UTC)
+
+	// Non-standard port FTP with vsFTPd 220 banner -> USER/PASS/230/RETR parsed.
+	fHigh := &flow{conv: &Conversation{}, client: endpoint{netip.MustParseAddr("192.0.2.10"), 51234}, server: endpoint{netip.MustParseAddr("198.51.100.77"), 24456}}
+	a.inspectFTP(fHigh, false, now, []byte("220 (vsFTPd 3.0.5)\r\n"))
+	a.inspectFTP(fHigh, true, now.Add(time.Second), []byte("USER svc_transfer\r\nPASS SecretPass123\r\nRETR archive.zip\r\n"))
+	a.inspectFTP(fHigh, false, now.Add(2*time.Second), []byte("230 Login successful.\r\n"))
+	if !fHigh.isFTP || fHigh.conv.Application != "ftp" {
+		t.Fatalf("expected non-standard port flow promoted to FTP, got isFTP=%v app=%q", fHigh.isFTP, fHigh.conv.Application)
+	}
+	if len(a.an.FTP) != 4 {
+		t.Fatalf("got %d FTP records on non-standard port, want 4: %+v", len(a.an.FTP), a.an.FTP)
+	}
+	if a.an.FTP[1].Command != "PASS" || a.an.FTP[1].Arg != "" {
+		t.Fatalf("PASS must be redacted: %+v", a.an.FTP[1])
+	}
+	if a.an.FTP[2].Command != "RETR" || a.an.FTP[2].Arg != "archive.zip" {
+		t.Fatalf("unexpected RETR record: %+v", a.an.FTP[2])
+	}
+
+	// SMTP 220 banner on an alternate port (2525) must NOT be misclassified as FTP.
+	fMail := &flow{conv: &Conversation{}, client: endpoint{netip.MustParseAddr("192.0.2.10"), 51235}, server: endpoint{netip.MustParseAddr("198.51.100.78"), 2525}}
+	a.inspectFTP(fMail, false, now, []byte("220 mail.example.org ESMTP Postfix\r\n"))
+	if fMail.isFTP || fMail.ftpSaw220 {
+		t.Fatalf("SMTP banner must not set FTP state: isFTP=%v saw220=%v", fMail.isFTP, fMail.ftpSaw220)
+	}
+}
+
 func asn1Wrap(tag byte, content []byte) []byte {
 	out := []byte{tag}
 	if len(content) < 128 {

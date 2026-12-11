@@ -306,3 +306,39 @@ func TestDetectAndConfirm(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTwoFieldDetectionAndUntimestampedSDNAndAction(t *testing.T) {
+	lines := []string{
+		"2024-06-15T09:12:34.123Z DETECTIONEVENT Trojan:Win32/SampleTool file:C:\\Users\\analyst\\Downloads\\tool.exe",
+		"SDN:Issuing SDN query for \\\\?\\C:\\Users\\analyst\\Downloads\\tool.exe (sha1=0123456789abcdef0123456789abcdef01234567, sha2=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)",
+		"File to act on SHA1: 0123456789abcdef0123456789abcdef01234567",
+		"Action remove successful on file: \\\\?\\C:\\Users\\analyst\\Downloads\\tool.exe",
+	}
+	res, err := New().Parse(write(t, "MPLog-20240615-091234.log", enc16(lines, "\r\n", true)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Coverage.RecordsFailed != 0 {
+		t.Fatalf("expected 0 failed records, got %d (notes=%v)", res.Coverage.RecordsFailed, res.Coverage.Notes)
+	}
+	if len(res.Events) != 3 {
+		t.Fatalf("expected 3 events (DETECTIONEVENT + SDN + merged FileAction), got %d", len(res.Events))
+	}
+	if res.Events[0].Extra["threat_name"] != "Trojan:Win32/SampleTool" {
+		t.Errorf("threat_name = %q", res.Events[0].Extra["threat_name"])
+	}
+	if res.Events[0].Timestamp.IsZero() {
+		t.Errorf("expected dated DETECTIONEVENT")
+	}
+	if !res.Events[1].Timestamp.IsZero() {
+		t.Errorf("untimestamped SDN query must stay undated, got %v", res.Events[1].Timestamp)
+	}
+	if res.Events[1].Extra["sha1"] != "0123456789abcdef0123456789abcdef01234567" ||
+		res.Events[1].Extra["sha256"] != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
+		t.Errorf("SDN hashes missing: %+v", res.Events[1].Extra)
+	}
+	if res.Events[2].Extra["action_name"] != "remove" || res.Events[2].Extra["action_outcome"] != "successful" ||
+		res.Events[2].Extra["sha1"] != "0123456789abcdef0123456789abcdef01234567" {
+		t.Errorf("remediation extra unexpected: %+v", res.Events[2].Extra)
+	}
+}

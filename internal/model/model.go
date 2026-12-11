@@ -1078,6 +1078,12 @@ const (
 	// (Pods, Deployments, DaemonSets, Jobs, CronJobs, Roles, ClusterRoles,
 	// RoleBindings, ClusterRoleBindings, ConfigMaps, and Secret key metadata).
 	ArtifactK8sManifest = "k8s_manifest"
+
+	// ArtifactProcmon is a Sysinternals Process Monitor (.PML) binary trace log.
+	ArtifactProcmon = "procmon_pml"
+
+	// ArtifactAPIMonitor is a Rohitab API Monitor (.apmx64 / .apmx86) capture archive.
+	ArtifactAPIMonitor = "api_monitor"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -2143,6 +2149,18 @@ const (
 	// EventNetworkSIP records a Session Initiation Protocol (SIP / VoIP)
 	// signaling request or response observed in a packet capture.
 	EventNetworkSIP = "network_sip"
+
+	// EventSMBShareConfig records an SMB network share definition parsed from
+	// a Windows SYSTEM registry hive (Services\LanmanServer\Shares).
+	EventSMBShareConfig = "smb_share_config"
+
+	// EventProcmonActivity records a process, file, registry, or network trace
+	// operation parsed from a Sysinternals Process Monitor (.PML) log.
+	EventProcmonActivity = "procmon_activity"
+
+	// EventAPIMonitorCall records a monitored process summary or extracted API
+	// call indicator parsed from a Rohitab API Monitor (.apmx64/.apmx86) capture.
+	EventAPIMonitorCall = "api_monitor_call"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

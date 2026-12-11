@@ -385,6 +385,36 @@ func (standaloneMaliciousScriptOrPlasmoidRule) Inputs() model.EventFilter {
 	return model.EventFilter{Types: []string{model.EventScriptTriage}}
 }
 
+func isBrowserCacheOrPackagedFrontendPath(filePath string) bool {
+	p := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(filePath), `\`, "/"))
+	if p == "" {
+		return false
+	}
+	// Browser HTTP/JS/Edge cache directories contain arbitrary cached third-party
+	// web assets, not server-side webroots or standalone attacker scripts.
+	cacheMarkers := []string{
+		"/microsoftedge/cache/",
+		"/inetcache/",
+		"/cache_data/",
+		"/code cache/",
+		"/ac/#!001/microsoftedge/cache/",
+		"/temporary internet files/",
+	}
+	for _, m := range cacheMarkers {
+		if strings.Contains(p, m) {
+			return true
+		}
+	}
+	// Packaged Linux web-application frontend bundles (e.g. webpack/Monaco editor
+	// chunks shipped under /usr/share/<app>/public/build/ or /public/lib/).
+	if (strings.HasPrefix(p, "/usr/share/") || strings.HasPrefix(p, "usr/share/") || strings.Contains(p, "/usr/share/")) &&
+		(strings.Contains(p, "/public/build/") || strings.Contains(p, "/public/lib/") || strings.Contains(p, "/node_modules/")) &&
+		strings.HasSuffix(p, ".js") {
+		return true
+	}
+	return false
+}
+
 func isBenignBundledDiagnosticOrVendorScript(filePath, indicators string) bool {
 	p := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(filePath), `\`, "/"))
 	if p == "" {
@@ -394,6 +424,9 @@ func isBenignBundledDiagnosticOrVendorScript(filePath, indicators string) bool {
 	// Never suppress scripts flagged as server-side webshells or reverse shells.
 	if strings.Contains(indLow, "php_backtick_webshell") || strings.Contains(indLow, "php_reverse_shell") {
 		return false
+	}
+	if isBrowserCacheOrPackagedFrontendPath(p) {
+		return true
 	}
 	base := path.Base(p)
 	// Microsoft OneDrive built-in per-user diagnostic scripts under AppData\Local\Microsoft\OneDrive\<ver>\.
@@ -460,6 +493,9 @@ func (r webrootWebshellOrHTMLSmugglingRule) Evaluate(events []model.Event) []mod
 	var out []model.Finding
 	seen := make(map[string]bool)
 	for _, e := range byType(events, model.EventWebShellFile) {
+		if isBrowserCacheOrPackagedFrontendPath(e.FilePath) {
+			continue
+		}
 		key := e.Host + "|" + strings.ToLower(e.FilePath)
 		if seen[key] {
 			continue

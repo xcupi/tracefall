@@ -15,6 +15,7 @@ import (
 
 const (
 	maxFirewallRules = 2000
+	maxSMBShares     = 500
 	defaultRDPPort   = 3389
 )
 
@@ -45,6 +46,7 @@ func (p Parser) securityConfigEvents(h *regf.Hive, hiveType HiveType, host strin
 	case HiveSystem:
 		collect(p.firewallRuleEvents(h, hiveType, host))
 		collect(p.rdpPortConfigEvents(h, hiveType, host))
+		collect(p.smbShareConfigEvents(h, hiveType, host))
 	case HiveSoftware:
 		collect(p.remoteUtilitiesConfigEvents(h, hiveType, host))
 	}
@@ -426,4 +428,110 @@ func extractXMLTag(re *regexp.Regexp, xmlText string) string {
 		return strings.TrimSpace(m[1])
 	}
 	return ""
+}
+
+// ---------------- SMB Shares (LanmanServer\Shares) ----------------
+
+func (p Parser) smbShareConfigEvents(h *regf.Hive, hiveType HiveType, host string) ([]model.Event, []model.RawEvidence) {
+	var events []model.Event
+	var raws []model.RawEvidence
+
+	for _, cs := range controlSetsForSecurityConfig(h) {
+		relKey := cs + `\Services\LanmanServer\Shares`
+		k, err := h.OpenKey(relKey)
+		if err != nil {
+			continue
+		}
+		keyPath := rootedPath(hiveType, k.Path)
+		vals := append([]regf.Value(nil), k.Values...)
+		sort.Slice(vals, func(i, j int) bool { return vals[i].Name < vals[j].Name })
+
+		for _, v := range vals {
+			if len(events) >= maxSMBShares {
+				break
+			}
+			shareName := strings.TrimSpace(v.Name)
+			if shareName == "" {
+				continue
+			}
+			lines := v.Strings()
+			if len(lines) == 0 {
+				if single := strings.TrimSpace(v.String()); single != "" {
+					lines = []string{single}
+				}
+			}
+			if len(lines) == 0 {
+				continue
+			}
+			fields := make(map[string]string, len(lines))
+			for _, ln := range lines {
+				ln = strings.TrimSpace(ln)
+				if ln == "" {
+					continue
+				}
+				fk, fv, ok := strings.Cut(ln, "=")
+				if !ok {
+					continue
+				}
+				fk = strings.ToLower(strings.TrimSpace(fk))
+				fv = strings.TrimSpace(fv)
+				if fk != "" {
+					fields[fk] = fv
+				}
+			}
+			sharePath := fields["path"]
+			if sharePath == "" && fields["type"] == "" && fields["remark"] == "" {
+				continue
+			}
+
+			extra := map[string]string{
+				"registry_hive":    string(hiveType),
+				"registry_key":     keyPath,
+				"category":         "smb_share_config",
+				"share_name":       shareName,
+				"evidence_meaning": "Configured Windows SMB share definition recorded in SYSTEM\\Services\\LanmanServer\\Shares.",
+			}
+			if sharePath != "" {
+				extra["share_path"] = sharePath
+			}
+			if remark := fields["remark"]; remark != "" {
+				extra["share_remark"] = remark
+			}
+			if stype := fields["type"]; stype != "" {
+				extra["share_type"] = stype
+			}
+			if perms := fields["permissions"]; perms != "" {
+				extra["share_permissions"] = perms
+			}
+			if maxUses := fields["maxuses"]; maxUses != "" {
+				extra["max_uses"] = maxUses
+			}
+			if !k.LastWrite.IsZero() {
+				extra["registry_last_write"] = k.LastWrite.UTC().Format("2006-01-02T15:04:05Z")
+			}
+
+			ref := "smbshare:" + keyPath + `\` + shareName
+			ev := model.Event{
+				Timestamp:       k.LastWrite.UTC(),
+				Host:            host,
+				EventType:       model.EventSMBShareConfig,
+				Provider:        "Windows-LanmanServer-Registry",
+				RegistryPath:    keyPath + `\` + shareName,
+				FilePath:        sharePath,
+				ArtifactType:    model.ArtifactRegistryHive,
+				SourceReference: ref,
+				Parser:          parserName,
+				Confidence:      1.0,
+				Extra:           extra,
+			}
+			rawJSON, _ := json.Marshal(map[string]any{
+				"key":        keyPath,
+				"share_name": shareName,
+				"fields":     fields,
+			})
+			events = append(events, ev)
+			raws = append(raws, model.RawEvidence{SourceReference: ref, Raw: string(rawJSON)})
+		}
+	}
+	return events, raws
 }

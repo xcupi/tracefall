@@ -297,6 +297,23 @@ func Normalize(ev *model.Event, in Input) bool {
 		setExtra(ev, "source_port", payload["IpPort"])
 		return true
 
+	// 4616: the system time was changed.
+	case channel == "security" && eventID == "4616":
+		ev.EventType = model.EventSystemTimeChanged
+		ev.User = firstNonEmpty(payload["SubjectUserName"], ev.User)
+		ev.ProcessPath = payload["ProcessName"]
+		ev.ProcessName = normalize.ProcessName(payload["ProcessName"])
+		ev.PID = normalize.Int64(hexOrDec(payload["ProcessId"]))
+		setExtra(ev, "subject_domain", payload["SubjectDomainName"])
+		setExtra(ev, "subject_sid", payload["SubjectUserSid"])
+		setExtra(ev, "logon_id", payload["SubjectLogonId"])
+		setExtra(ev, "previous_time", payload["PreviousTime"])
+		setExtra(ev, "new_time", payload["NewTime"])
+		setExtra(ev, "process_id", payload["ProcessId"])
+		ev.Extra["evidence_meaning"] = "Security auditing recorded a system clock change request by the named process and subject account."
+		ev.Extra["limitations"] = "System clock changes can be triggered by routine NTP synchronization, hypervisor host sync, or user/script manipulation."
+		return true
+
 	// 4776: the domain controller validated credentials for an NTLM
 	// logon.
 	case channel == "security" && eventID == "4776":
@@ -367,6 +384,17 @@ func Normalize(ev *model.Event, in Input) bool {
 		ev.FilePath = imagePath
 		ev.ProcessName = normalize.ExecutableFromCommandLine(imagePath)
 		ev.ProcessPath = imagePath
+		return true
+
+	// System 1 (Microsoft-Windows-Kernel-General): kernel recorded that the
+	// system time changed from OldTime to NewTime.
+	case channel == "system" && strings.Contains(strings.ToLower(in.Provider), "kernel-general") && eventID == "1":
+		ev.EventType = model.EventSystemTimeChanged
+		setExtra(ev, "previous_time", payload["OldTime"])
+		setExtra(ev, "new_time", payload["NewTime"])
+		setExtra(ev, "change_reason", payload["Reason"])
+		ev.Extra["evidence_meaning"] = "Kernel-General recorded a system clock transition from OldTime to NewTime."
+		ev.Extra["limitations"] = "Kernel-General Event 1 records clock updates from NTP/hypervisor sync as well as manual or programmatic clock changes, and does not identify the calling process."
 		return true
 
 	// Sysmon Event ID 1 (ProcessCreate): a second, independent source of

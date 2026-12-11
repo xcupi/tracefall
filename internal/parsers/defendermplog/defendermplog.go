@@ -65,6 +65,7 @@ var (
 	prefixRe          = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z?)\s+(.*)$`)
 	blockedRe         = regexp.MustCompile(`^(?:\[[A-Za-z]+\]\s+)?Process creation blocked:\s*ProcessName:\s*(.*?),\s*ProcessId:\s*(\d+),\s*ProcessCreationTime:\s*(\d+),\s*Parent Pid:\s*(\d+),\s*ParentProcessCreationTime:\s*(\d+),\s*Reason:\s*(\d+)\s*$`)
 	detectRe          = regexp.MustCompile(`^DETECTIONEVENT\s+(\S+)\s+(\S+)\s+(.+)$`)
+	detectTwoFieldRe  = regexp.MustCompile(`^DETECTIONEVENT\s+(\S+)\s+((?:file|process|cmdline|regkey|regvalue|containerfile|service|driver|folder|webfile|amsi|behavior|startup|taskscheduler|wmi):.+)$`)
 	cleanEventRe      = regexp.MustCompile(`^DETECTION_CLEANEVENT\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.+)$`)
 	lowfiExtRe        = regexp.MustCompile(`(?i)^Engine:command line reported as lowfi:\s*(.+?\.(?:exe|dll|bat|cmd|com|ps1|scr|msi|vbs|js|wsf|hta))\((.*)\)\s*$`)
 	lowfiGenRe        = regexp.MustCompile(`^Engine:command line reported as lowfi:\s*([^(]+?)\((.*)\)\s*$`)
@@ -212,18 +213,28 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 			}
 		}
 		text := strings.TrimSpace(ln.text)
-		m := prefixRe.FindStringSubmatch(text)
-		if m == nil {
-			if pending.active {
-				pending.linesSince++
-				if pending.linesSince >= maxActionPairWindow {
-					flushPending()
+		stamp, rest := "", text
+		if m := prefixRe.FindStringSubmatch(text); m != nil {
+			stamp, rest = m[1], m[2]
+		} else {
+			// Real Defender support logs also emit untimestamped telemetry lines
+			// (such as SDN reputation hash queries and file-action blocks). Only
+			// allow those explicit telemetry lines without a timestamp prefix;
+			// everything else is skipped without fabricating a timestamp.
+			if !strings.Contains(text, "Issuing SDN query") &&
+				!fileActSHA1Re.MatchString(text) &&
+				!(pending.active && fileNameRe.MatchString(text)) &&
+				!actionOnFileRe.MatchString(text) {
+				if pending.active {
+					pending.linesSince++
+					if pending.linesSince >= maxActionPairWindow {
+						flushPending()
+					}
 				}
+				prev.no, prev.text = lineNo, boundText(text)
+				continue
 			}
-			prev.no, prev.text = lineNo, boundText(text)
-			continue
 		}
-		stamp, rest := m[1], m[2]
 		if pending.active {
 			pending.linesSince++
 		}
@@ -240,12 +251,13 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 				ev, emit = blockedEvent(b, stamp, lineNo, ln.offset, prev.no, prev.text), true
 			}
 		case strings.HasPrefix(rest, "DETECTIONEVENT"):
-			d := detectRe.FindStringSubmatch(rest)
-			if d == nil {
+			if d := detectTwoFieldRe.FindStringSubmatch(rest); d != nil {
+				ev, emit = detectionEvent([]string{d[0], "engine", d[1], d[2]}, stamp, lineNo, ln.offset), true
+			} else if d := detectRe.FindStringSubmatch(rest); d != nil {
+				ev, emit = detectionEvent(d, stamp, lineNo, ln.offset), true
+			} else {
 				cov.RecordsFailed++
 				note(fmt.Sprintf("line %d is a detection event record that did not match the expected fields; not emitted", lineNo))
-			} else {
-				ev, emit = detectionEvent(d, stamp, lineNo, ln.offset), true
 			}
 		case strings.HasPrefix(rest, "DETECTION_CLEANEVENT"):
 			d := cleanEventRe.FindStringSubmatch(rest)

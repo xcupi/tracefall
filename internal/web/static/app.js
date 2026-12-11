@@ -1033,6 +1033,8 @@ const ARTIFACT_TYPE_LABELS = {
   android_apk: "Android APK Static Triage (Manifest AXML & DEX URL/C2 Scan)",
   pdf_document: "PDF Document Static Triage (JS, Actions & Embedded Files)",
   k8s_manifest: "Kubernetes Cluster YAML Manifest Snapshot",
+  procmon_pml: "Sysinternals Process Monitor Log (.PML)",
+  api_monitor: "Rohitab API Monitor Capture (.apmx64/.apmx86)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1495,6 +1497,10 @@ const EVENT_CATEGORIES = {
   k8s_manifest: "system",
   network_pjl: "network",
   network_sip: "network",
+  system_time_changed: "system",
+  smb_share_config: "system",
+  procmon_activity: "execution",
+  api_monitor_call: "execution",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",

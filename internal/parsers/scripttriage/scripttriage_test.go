@@ -1071,3 +1071,41 @@ func TestBatchObfuscationEmbeddedPayloadAndStartupFolder(t *testing.T) {
 		t.Errorf("benign normal .bat emitted %d events (%+v), want 0", len(benignRes.Events), benignRes.Events)
 	}
 }
+
+func TestPolyglotJSBatchAndEmbeddedBase64PE(t *testing.T) {
+	// Polyglot JS/Batch dropper: batch character-lookup table inside /* ... */
+	// comment + embedded Base64-encoded PE header (TVqQ...).
+	peBlob := append([]byte("MZ\x90\x00\x03\x00\x00\x00"), bytes.Repeat([]byte{0x41}, 256)...)
+	b64PE := base64.StdEncoding.EncodeToString(peBlob)
+	polyglot := `/*
+@echo off
+set a0=p
+set a1=o
+set a2=w
+set a3=e
+set a4=r
+set a5=s
+set a6=h
+set a7=e
+set a8=l
+set a9=l
+*/
+var stage = "` + b64PE + `";
+`
+	res := AnalyzeContent("Users/analyst/Downloads/loader.js", []byte(polyglot))
+	if !res.Suspicious {
+		t.Fatal("expected polyglot JS/Batch with embedded Base64 PE to be flagged")
+	}
+	joined := strings.Join(res.Indicators, ",")
+	if !strings.Contains(joined, "polyglot_js_batch_obfuscation") {
+		t.Errorf("missing polyglot_js_batch_obfuscation in %q", joined)
+	}
+	if !strings.Contains(joined, "embedded_base64_pe_payload") {
+		t.Errorf("missing embedded_base64_pe_payload in %q", joined)
+	}
+	// Benign JS with normal comments must remain clean.
+	benignJS := "/* Utility helper */\nfunction greet(name) { return 'hello ' + name; }\n"
+	if r := AnalyzeContent("Users/analyst/app.js", []byte(benignJS)); r.Suspicious {
+		t.Errorf("benign JS must not trigger polyglot detection: %+v", r.Indicators)
+	}
+}

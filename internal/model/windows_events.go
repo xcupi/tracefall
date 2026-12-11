@@ -57,6 +57,8 @@ const (
 	EventCertificateService = "certificate_service"
 	// Windows DNS Server Audit (515/541/561/562): record, setting, and zone changes.
 	EventDNSServerAudit = "dns_server_audit"
+	// Windows system clock change audit records (Security 4616, Kernel-General 1).
+	EventSystemTimeChanged = "system_time_changed"
 )
 
 // windowsIdentityExtras returns the Extra keys that distinguish two records of
@@ -115,6 +117,8 @@ func windowsIdentityExtras(e Event) []string {
 		return []string{"action", "request_id", "requester", "subject_name", "template", "attributes", "disposition"}
 	case EventDNSServerAudit:
 		return []string{"action", "zone_name", "record_name", "record_type", "record_data", "setting_name", "new_value"}
+	case EventSystemTimeChanged:
+		return []string{"previous_time", "new_time", "change_reason", "process_id"}
 	case EventNTLMAuth:
 		// NTLM Operational 8001-8004 only; historical Security 4776 keeps its identity.
 		if e.EventID >= 8001 && e.EventID <= 8004 {

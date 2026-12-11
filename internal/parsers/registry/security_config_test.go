@@ -204,3 +204,58 @@ func TestTaskCache_ActionsV1DirectMagicHeader(t *testing.T) {
 		t.Fatalf("v1 3-BSTR task failed: path=%q cmd=%q workdir=%q warnings=%q", e3.FilePath, e3.CommandLine, e3.Extra["action_working_dir"], e3.Extra["warnings"])
 	}
 }
+
+func TestSecurityConfig_SMBShares(t *testing.T) {
+	ts := time.Date(2026, 7, 1, 8, 30, 0, 0, time.UTC)
+	root := regfgen.NewKey("SYSTEM",
+		regfgen.NewKey("Select").WithValues(regfgen.DWordValue("Current", 1)),
+		regfgen.NewKey("ControlSet001",
+			regfgen.NewKey("Control",
+				regfgen.NewKey("ComputerName",
+					regfgen.NewKey("ComputerName").WithValues(
+						regfgen.StringValue("ComputerName", "FS-01"),
+					),
+				),
+			),
+			regfgen.NewKey("Services",
+				regfgen.NewKey("LanmanServer",
+					regfgen.NewKey("Shares").WithLastWrite(ts).WithValues(
+						regfgen.MultiStringValue("Finance", []string{
+							"CSCFlags=0",
+							"MaxUses=4294967295",
+							`Path=D:\Shares\Finance`,
+							"Permissions=0",
+							"Remark=Finance department files",
+							"Type=0",
+						}),
+						regfgen.MultiStringValue("Staging", []string{
+							`Path=C:\Staging`,
+							"Type=0",
+						}),
+					),
+				),
+			),
+		),
+	)
+
+	hive := regfgen.Build(`\??\C:\Windows\System32\config\SYSTEM`, root)
+	events := parseHive(t, writeHive(t, "SYSTEM", hive))
+
+	byShare := map[string]model.Event{}
+	for _, ev := range events {
+		if ev.EventType == model.EventSMBShareConfig {
+			byShare[ev.Extra["share_name"]] = ev
+		}
+	}
+	if len(byShare) != 2 {
+		t.Fatalf("got %d smb_share_config events, want 2", len(byShare))
+	}
+	fin := byShare["Finance"]
+	if fin.FilePath != `D:\Shares\Finance` || fin.Extra["share_remark"] != "Finance department files" || fin.Extra["share_type"] != "0" {
+		t.Fatalf("unexpected Finance share event: %+v", fin)
+	}
+	stg := byShare["Staging"]
+	if stg.FilePath != `C:\Staging` {
+		t.Fatalf("unexpected Staging share event: %+v", stg)
+	}
+}

@@ -32,6 +32,7 @@ type poolTagHit struct {
 	remotePort uint16
 	imageName  string
 	pid        uint32
+	ppid       uint32
 	summary    string
 }
 
@@ -197,13 +198,18 @@ func parseProcPool(blk []byte, absOff int64, tg []byte) (poolTagHit, bool) {
 	}
 
 	// Find a plausible 15-byte ImageFileName (null-terminated ASCII ending in .exe).
-	imgName := findEprocessImageName(window)
+	imgName, imgRelOff := findEprocessImageNameWithOffset(window)
 	if imgName == "" {
 		return poolTagHit{}, false
 	}
+	pid, ppid := extractEprocessPIDPPID(window, imgRelOff)
 	tagStr := "Proc"
 	if tg[3] == 0xE3 {
 		tagStr = "Pro\xE3"
+	}
+	summary := fmt.Sprintf("Carved EPROCESS pool allocation (%s, created %s)", imgName, ts.Format(time.RFC3339))
+	if pid > 0 {
+		summary = fmt.Sprintf("Carved EPROCESS pool allocation (%s, PID %d, PPID %d, created %s)", imgName, pid, ppid, ts.Format(time.RFC3339))
 	}
 	return poolTagHit{
 		tag:        tagStr,
@@ -211,11 +217,18 @@ func parseProcPool(blk []byte, absOff int64, tg []byte) (poolTagHit, bool) {
 		offset:     absOff,
 		createTime: ts,
 		imageName:  imgName,
-		summary:    fmt.Sprintf("Carved EPROCESS pool allocation (%s, created %s)", imgName, ts.Format(time.RFC3339)),
+		pid:        pid,
+		ppid:       ppid,
+		summary:    summary,
 	}, true
 }
 
 func findEprocessImageName(b []byte) string {
+	name, _ := findEprocessImageNameWithOffset(b)
+	return name
+}
+
+func findEprocessImageNameWithOffset(b []byte) (string, int) {
 	// Match ASCII ".exe\x00" case-insensitively directly on raw bytes without
 	// bytes.ToLower (which expands invalid UTF-8 binary bytes into U+FFFD).
 	// A real _EPROCESS.ImageFileName[15] is null-terminated within 15 bytes
@@ -252,9 +265,38 @@ func findEprocessImageName(b []byte) string {
 		if !isAlphaNum(b[start]) || b[i-1] == '.' || !hasASCIIAlpha(b[start:i]) {
 			continue
 		}
-		return string(b[start:end])
+		return string(b[start:end]), start
 	}
-	return ""
+	return "", -1
+}
+
+// extractEprocessPIDPPID reads UniqueProcessId and InheritedFromUniqueProcessId
+// relative to ImageFileName across documented Windows 10/11 x64 _EPROCESS
+// layouts (1903/2004/21H2/22H2/Win11: PID at -0x168, PPID at -0x68;
+// 1709/1803/1809: PID at -0x170, PPID at -0x70). Both values must be plausible
+// Windows process IDs (4-byte aligned, <= 131072, non-zero PID).
+func extractEprocessPIDPPID(window []byte, imgOff int) (uint32, uint32) {
+	type layout struct {
+		pidDelta  int
+		ppidDelta int
+	}
+	layouts := []layout{
+		{pidDelta: -0x168, ppidDelta: -0x68}, // Win10 1903+ / Win11 x64
+		{pidDelta: -0x170, ppidDelta: -0x70}, // Win10 1709-1809 x64
+	}
+	for _, l := range layouts {
+		po := imgOff + l.pidDelta
+		ppo := imgOff + l.ppidDelta
+		if po < 0 || ppo < 0 || po+8 > len(window) || ppo+8 > len(window) {
+			continue
+		}
+		pid := binary.LittleEndian.Uint64(window[po : po+8])
+		ppid := binary.LittleEndian.Uint64(window[ppo : ppo+8])
+		if pid >= 4 && pid <= 131072 && pid%4 == 0 && ppid <= 131072 && ppid%4 == 0 && pid != ppid {
+			return uint32(pid), uint32(ppid)
+		}
+	}
+	return 0, 0
 }
 
 func isCleanImageNameBoundary(c byte) bool {
@@ -345,6 +387,14 @@ func (st *scanState) emitPoolTagArtifacts() error {
 		if h.imageName != "" {
 			ev.ProcessName = h.imageName
 			extra["image_name"] = h.imageName
+		}
+		if h.pid > 0 {
+			ev.PID = int64(h.pid)
+			extra["pid"] = fmt.Sprintf("%d", h.pid)
+		}
+		if h.ppid > 0 {
+			ev.PPID = int64(h.ppid)
+			extra["ppid"] = fmt.Sprintf("%d", h.ppid)
 		}
 		if h.localAddr != "" {
 			ev.NetworkSource = h.localAddr

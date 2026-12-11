@@ -86,6 +86,11 @@ var registry = map[string]Technique{
 		Tactic: "Defense Evasion, Persistence, Command and Control",
 		URL:    "https://attack.mitre.org/techniques/T1205/",
 	},
+	"T1205.001": {
+		ID: "T1205.001", Name: "Traffic Signaling: Port Knocking",
+		Tactic: "Defense Evasion, Persistence, Command and Control",
+		URL:    "https://attack.mitre.org/techniques/T1205/001/",
+	},
 	"T1205.002": {
 		ID: "T1205.002", Name: "Traffic Signaling: Socket Filters",
 		Tactic: "Defense Evasion, Persistence, Command and Control",

@@ -365,6 +365,7 @@ type flow struct {
 	tlsDec             *tlsDecryptState
 	isSSH              bool
 	isFTP              bool
+	ftpSaw220          bool
 	ftpUser            string
 	ftpLastRecPlus1    int // 1-based index into a.an.FTP for the last client command on this flow
 	isSMTP             bool

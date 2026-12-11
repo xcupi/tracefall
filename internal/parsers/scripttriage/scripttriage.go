@@ -129,6 +129,8 @@ var binaryMagicPrefixes = [][]byte{
 
 var bulkSkipPathFragments = []string{
 	"/inetcache/",
+	"/microsoftedge/cache/",
+	"/temporary internet files/",
 	"/appcache/",
 	"/code cache/",
 	"/cache_data/",
@@ -1618,11 +1620,41 @@ func detectWSHJScript(orig, combined string, deob deobfuscateResult, isEncodedJS
 		(reWScriptShell.MatchString(combined) || reCOMADODBStream.MatchString(combined) || reCOMFSO.MatchString(combined) || reWMIExec.MatchString(combined) || (reLOLBinTarget.MatchString(combined) && reWSHExecMethod.MatchString(combined))) {
 		seen["wsh_obfuscated_exec"] = true
 	}
+	// Polyglot JS/Batch droppers hide Windows batch obfuscation (set var=char
+	// lookup tables and %var% expansions) inside /* ... */ comments or embed
+	// Base64-encoded PE payloads (TVqQ...) inside JScript wrappers.
+	if polyglot, b64PE := detectPolyglotJSBatchAndB64PE(orig); polyglot || b64PE {
+		if polyglot {
+			seen["polyglot_js_batch_obfuscation"] = true
+		}
+		if b64PE {
+			seen["embedded_base64_pe_payload"] = true
+		}
+	}
 
 	if len(seen) == 0 {
 		return nil, ""
 	}
 	return mapKeys(seen), "high"
+}
+
+var (
+	rePolyglotBatSetAssign = regexp.MustCompile(`(?im)^\s*@?set\s+"?[A-Za-z_][A-Za-z0-9_]{0,24}=[^\r\n]{1,32}"?\s*$`)
+	reEmbeddedBase64PE     = regexp.MustCompile(`TVqQ[A-Za-z0-9+/=\s]{200,}`)
+)
+
+func detectPolyglotJSBatchAndB64PE(orig string) (polyglot, embeddedB64PE bool) {
+	if strings.Contains(orig, "TVqQ") && reEmbeddedBase64PE.MatchString(orig) {
+		embeddedB64PE = true
+	}
+	if strings.Contains(orig, "/*") {
+		if len(rePolyglotBatSetAssign.FindAllStringIndex(orig, 12)) >= 8 {
+			polyglot = true
+		} else if obf, _ := detectBatchObfuscation(orig); obf && strings.Contains(strings.ToLower(orig), "set ") {
+			polyglot = true
+		}
+	}
+	return polyglot, embeddedB64PE
 }
 
 func collectWSHIndicators(orig, combined string, deob deobfuscateResult, allowVBSHeuristics bool, seen map[string]bool) {

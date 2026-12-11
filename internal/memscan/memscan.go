@@ -241,6 +241,8 @@ type scanState struct {
 	poolOrder  []*poolTagHit
 	poolCapped bool
 
+	kuser kuserInfo
+
 	deep deepCarveState
 
 	evtxCRCok      int
@@ -507,6 +509,7 @@ func (st *scanState) scanSlice(b []byte, lo, hi int, base int64) {
 	st.scanPEHeaders(b, lo, hi, base)
 	st.scanYaraLite(b, lo, hi, base)
 	st.scanPoolTags(b, lo, hi, base)
+	st.scanKUserSharedData(b, lo, hi, base)
 	st.scanDeepCarve(b, lo, hi, base)
 }
 
@@ -743,6 +746,12 @@ func (st *scanState) emitCoverage(size int64, usedExtents, suppliedExtents int, 
 	extra["discord_messages"] = strconv.Itoa(st.rep.Counts[EventDiscordMessage])
 	extra["carved_scripts"] = strconv.Itoa(st.rep.Counts[EventCarvedScript])
 	extra["carved_credentials"] = strconv.Itoa(st.rep.Counts[EventCarvedCredential])
+	if st.kuser.found {
+		extra["kuser_system_time_utc"] = st.kuser.systemTimeUTC.Format(time.RFC3339Nano)
+		extra["kuser_shared_data_offset"] = fmt.Sprintf("0x%x", st.kuser.offset)
+		extra["kuser_nt_version"] = fmt.Sprintf("%d.%d", st.kuser.ntMajorVersion, st.kuser.ntMinorVersion)
+		extra["kuser_tz_bias_minutes"] = strconv.FormatInt(st.kuser.tzBiasMinutes, 10)
+	}
 	extra["scan_note"] = "the scan covers the supplied extents only; partial means bytes were never read, not that they are empty"
 	if len(st.rep.Notes) > 0 {
 		extra["coverage_notes"] = clip(strings.Join(st.rep.Notes, " | "), 2000)

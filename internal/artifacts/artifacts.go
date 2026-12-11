@@ -900,6 +900,16 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Parses kubectl YAML cluster snapshots and static pod manifests to identify privileged or hostPath container-escape workloads, excessive wildcard RBAC roles, and rogue cluster-admin or anonymous bindings even when API audit logs are unavailable.",
 		note: "Secret-safe pure-Go YAML parser; records Secret/ConfigMap key names and counts only and never persists raw Secret values.",
 	},
+	model.ArtifactProcmon: {
+		label: "Sysinternals Process Monitor Log (.PML)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Parses Sysinternals Process Monitor binary trace logs (.PML) to recover dated process starts, image loads, network connections, and high-signal filesystem and registry modifications.",
+		note: "Pure-Go PML v9 binary parser; high-volume kernel profiling ticks are skipped and accounted for in parse coverage.",
+	},
+	model.ArtifactAPIMonitor: {
+		label: "Rohitab API Monitor Capture (.apmx64/.apmx86)", family: FamilyExecution, priority: PriorityHigh,
+		why:  "Extracts monitored process paths, command lines, and high-signal URL or command indicators from Rohitab API Monitor capture archives.",
+		note: "Pure-Go APMX container parser; capture metadata and call-buffer indicators remain undated when no independent UTC timestamp is recorded.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

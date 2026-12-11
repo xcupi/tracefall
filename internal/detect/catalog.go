@@ -2461,6 +2461,21 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Stock Linux OS SUID helpers (sudo, passwd, su, mount, unix_chkpwd, pkexec) produce zero alerts; SUID shells or SUID executables in writable directories are high-confidence local privilege-escalation persistence artifacts (T1548.001).",
 		Techniques: []string{"T1548.001"},
 	},
+	"windows-system-time-tampering": {
+		Title:        "Suspicious Windows system clock modification",
+		Detects:      "Windows Security Event 4616 system clock changes invoked by scripting/shell interpreters, binaries in user-writable directories, rapid bursts (>=5 changes), or large clock jumps (>60s) by non-time-sync processes.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Clock modified by scripting/shell binary, user-writable executable, or rapid burst >=5 events (severity high, confidence high)"},
+		Basis:      "Routine W32Time (svchost.exe/w32tm.exe) and hypervisor time synchronization tools are excluded; script-driven or burst system clock tampering is a strong anti-forensic timestomping/evasion indicator (T1070.006).",
+		Techniques: []string{"T1070.006"},
+	},
+	"network-port-knocking-sequence": {
+		Title:        "Network port-knocking sequence unlocking a concealed service",
+		Detects:      "Packet capture conversation sequences where a source IP sends 3 to 10 distinct unestablished zero-payload probe ports to a destination within 20 seconds, followed within 15 seconds by an established session to a non-standard/high port (or FTP/SSH/Telnet) on the same destination.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Broad port scans (>25 unestablished probe ports) and routine web traffic are excluded; a tight multi-port knock sequence immediately unlocking a concealed port is a high-signal network covert-access indicator (T1205.001).",
+		Techniques: []string{"T1205.001"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

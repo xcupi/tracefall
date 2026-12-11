@@ -63,11 +63,57 @@ var ftpInterestingCmds = map[string]bool{
 	"MKD":  true,
 }
 
+var ftpUnambiguousCmds = map[string]bool{
+	"RETR": true,
+	"STOR": true,
+	"APPE": true,
+	"CWD":  true,
+	"MKD":  true,
+	"PASV": true,
+	"EPSV": true,
+}
+
+func isNonFTPStandardPort(port uint16) bool {
+	switch port {
+	case 22, 25, 53, 80, 110, 143, 443, 445, 465, 587, 993, 995, 3389:
+		return true
+	}
+	return false
+}
+
+func looksLikeFTPBanner(msg string) bool {
+	lo := strings.ToLower(msg)
+	if strings.Contains(lo, "smtp") || strings.Contains(lo, "esmtp") ||
+		strings.Contains(lo, "postfix") || strings.Contains(lo, "sendmail") ||
+		strings.Contains(lo, "exim") {
+		return false
+	}
+	for _, kw := range []string{"ftp", "vsftpd", "proftpd", "pure-ftpd", "filezilla", "serv-u", "pyftpdlib", "wu-ftp"} {
+		if strings.Contains(lo, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeNonSMTP220(msg string) bool {
+	lo := strings.ToLower(msg)
+	if strings.Contains(lo, "smtp") || strings.Contains(lo, "esmtp") ||
+		strings.Contains(lo, "postfix") || strings.Contains(lo, "sendmail") ||
+		strings.Contains(lo, "exim") || strings.Contains(lo, "mail") {
+		return false
+	}
+	return true
+}
+
 func (a *analyzer) inspectFTP(f *flow, toServer bool, t time.Time, p []byte) {
 	if len(p) == 0 {
 		return
 	}
-	if !f.isFTP && f.server.port != 21 {
+	if f.isSMTP || f.isHTTP || f.isTLS || f.isSSH || f.isSMB {
+		return
+	}
+	if !f.isFTP && f.server.port != 21 && isNonFTPStandardPort(f.server.port) {
 		return
 	}
 	if !toServer {
@@ -83,6 +129,20 @@ func (a *analyzer) inspectFTP(f *flow, toServer bool, t time.Time, p []byte) {
 		cmd, arg, _ := strings.Cut(line, " ")
 		cmd = strings.ToUpper(strings.TrimSpace(cmd))
 		arg = strings.TrimSpace(arg)
+		if !f.isFTP && f.server.port != 21 {
+			// On non-standard ports, promote the flow to FTP when we already
+			// saw a non-SMTP 220 banner or observe an unambiguous FTP command.
+			if f.ftpSaw220 && ftpInterestingCmds[cmd] {
+				f.isFTP = true
+			} else if ftpUnambiguousCmds[cmd] && (cmd == "PASV" || cmd == "EPSV" || arg != "") {
+				f.isFTP = true
+			} else {
+				continue
+			}
+			if f.conv != nil && f.conv.Application == "" {
+				f.conv.Application = "ftp"
+			}
+		}
 		if !ftpInterestingCmds[cmd] {
 			continue
 		}
@@ -125,10 +185,11 @@ func (a *analyzer) inspectFTPServerResponse(f *flow, t time.Time, p []byte) {
 		if !isDigitASCII(line[0]) || !isDigitASCII(line[1]) || !isDigitASCII(line[2]) {
 			continue
 		}
+		code := int(line[0]-'0')*100 + int(line[1]-'0')*10 + int(line[2]-'0')
 		// Skip intermediate multi-line reply prefixes like "230-Welcome" so we
 		// emit once on the terminating "230 ..." line.
 		if len(line) > 3 && line[3] != ' ' {
-			if line[3] == '-' && f.server.port == 21 {
+			if line[3] == '-' && (f.server.port == 21 || (code == 220 && looksLikeFTPBanner(line[4:]))) {
 				f.isFTP = true
 				if f.conv != nil && f.conv.Application == "" {
 					f.conv.Application = "ftp"
@@ -136,18 +197,45 @@ func (a *analyzer) inspectFTPServerResponse(f *flow, t time.Time, p []byte) {
 			}
 			continue
 		}
-		code := int(line[0]-'0')*100 + int(line[1]-'0')*10 + int(line[2]-'0')
 		msg := ""
 		if len(line) > 3 {
 			msg = sanitizeHeader(line[3:])
 		}
 
-		if code == 220 && f.server.port == 21 {
-			f.isFTP = true
-			if f.conv != nil && f.conv.Application == "" {
-				f.conv.Application = "ftp"
+		if code == 220 {
+			if f.server.port == 21 || looksLikeFTPBanner(msg) {
+				f.isFTP = true
+				if f.conv != nil && f.conv.Application == "" {
+					f.conv.Application = "ftp"
+				}
+			} else if looksLikeNonSMTP220(msg) {
+				f.ftpSaw220 = true
 			}
 			continue
+		}
+
+		if !f.isFTP && f.server.port != 21 {
+			lo := strings.ToLower(msg)
+			switch code {
+			case 331:
+				if strings.Contains(lo, "password") || strings.Contains(lo, "user") {
+					f.isFTP = true
+				}
+			case 227, 229:
+				if strings.Contains(lo, "passive") {
+					f.isFTP = true
+				}
+			case 230, 530:
+				if strings.Contains(lo, "login") || strings.Contains(lo, "logged in") || f.ftpSaw220 {
+					f.isFTP = true
+				}
+			}
+			if f.isFTP && f.conv != nil && f.conv.Application == "" {
+				f.conv.Application = "ftp"
+			}
+			if !f.isFTP {
+				continue
+			}
 		}
 
 		switch {

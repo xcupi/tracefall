@@ -218,7 +218,16 @@ func (st *scanState) considerCOMKey(b []byte, at, step int, base int64) {
 	if evEnd > len(b) {
 		evEnd = len(b)
 	}
-	names, suspicious := comEvidenceNames(foldContext(b[evStart:evEnd]))
+	foldedCtx := foldContext(b[evStart:evEnd])
+	names, suspicious := comEvidenceNames(foldedCtx)
+	// Suppress antimalware signature-database pages (e.g. Defender VDM blocks
+	// in mpengine memory) where COM CLSID signatures sit beside unrelated AV
+	// command-line signatures, and never flag non-command ShellFolder attribute
+	// keys as command execution hijacks.
+	if suspicious && (isAVSignatureContext(foldedCtx) || strings.EqualFold(suffix, "shellfolder")) {
+		suspicious = false
+		names = nil
+	}
 
 	// An ordinary application CLSID registration with nothing executable
 	// beside it is noise: thousands exist and none of them is a finding.
@@ -620,6 +629,27 @@ func boolStr(v bool) string {
 		return "true"
 	}
 	return "false"
+}
+
+// isAVSignatureContext reports whether the folded context around a CLSID key
+// contains antimalware signature-database markers (e.g. engine definition
+// pages resident in memory).
+func isAVSignatureContext(folded []byte) bool {
+	return comContainsAny(folded, []string{
+		"@uav",
+		"behavior:win32/",
+		"trojan:",
+		"virtool:",
+		"hacktool:",
+		"exploit:",
+		"backdoor:",
+		"ransom:",
+		"!#tel:",
+		"!#lua:",
+		"!#hstr:",
+		"scpt:",
+		"brute:",
+	})
 }
 
 // upperHexByte upper-cases a hex digit and returns any other byte unchanged.
