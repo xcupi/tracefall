@@ -253,6 +253,19 @@ func hasCustomFooter(data []byte) bool {
 	return binary.LittleEndian.Uint32(data[len(data)-4:]) == customFooter
 }
 
+// isEmptyCustomHeaderOnly reports whether data is Windows' exact 12-byte
+// zero-category Custom Destinations file (header version 2, category_count 0,
+// reserved 0, with no trailing footer). This is deliberately NOT matched by
+// SniffCustom so arbitrary 12-byte unnamed binary files are never claimed by
+// content; it is only accepted by ParseFile when the file already carries the
+// .customDestinations-ms extension.
+func isEmptyCustomHeaderOnly(data []byte) bool {
+	return len(data) == 12 &&
+		binary.LittleEndian.Uint32(data[0:4]) == 2 &&
+		binary.LittleEndian.Uint32(data[4:8]) == 0 &&
+		binary.LittleEndian.Uint32(data[8:12]) == 0
+}
+
 // findLinkHeader returns the offset of the next shell link header at or
 // after from, or -1.
 func findLinkHeader(data []byte, from int) int {
@@ -283,6 +296,19 @@ func ParseFile(path string, lim Limits) (JumpList, error) {
 	}
 	jl, err := Parse(data, lim)
 	if err != nil {
+		if err == ErrNotJumpList &&
+			strings.HasSuffix(strings.ToLower(baseName(path)), ".customdestinations-ms") &&
+			isEmptyCustomHeaderOnly(data) {
+			appID, app := AppIDFromFilename(baseName(path))
+			return JumpList{
+				Kind:        KindCustom,
+				AppID:       appID,
+				Application: app,
+				Warnings: []string{
+					"this Custom Destinations list contains a 12-byte zero-category header with no destinations; the container is empty",
+				},
+			}, nil
+		}
 		return JumpList{}, err
 	}
 	jl.AppID, jl.Application = AppIDFromFilename(baseName(path))

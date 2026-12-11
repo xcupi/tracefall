@@ -1,6 +1,8 @@
 package jumplist_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -616,6 +618,39 @@ func TestJL_AppIDResolution(t *testing.T) {
 		if got := jumplist.ResolveAppID(id); got != want {
 			t.Errorf("ResolveAppID(%q) = %q, want %q", id, got, want)
 		}
+	}
+}
+
+func TestJL_EmptyCustomHeaderOnly12Bytes(t *testing.T) {
+	// Windows 10/11 writes a 12-byte Custom Destinations file when an
+	// application registers an empty custom list with 0 categories and no footer.
+	raw := []byte{0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+	// SniffCustom must stay strict so unnamed 12-byte binary files are never claimed.
+	if jumplist.SniffCustom(raw) {
+		t.Fatal("SniffCustom claimed header-only 12-byte buffer without footer")
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "0123456789abcdef.customDestinations-ms")
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := jumplist.ParseFile(p, jumplist.Limits{})
+	if err != nil {
+		t.Fatalf("ParseFile empty 12-byte CustomDestinations: %v", err)
+	}
+	if got.Kind != jumplist.KindCustom || len(got.Entries) != 0 || got.AppID != "0123456789abcdef" {
+		t.Fatalf("unexpected JumpList: %+v", got)
+	}
+	if len(got.Warnings) == 0 {
+		t.Error("expected warning explaining empty 12-byte CustomDestinations container")
+	}
+	// Same 12 bytes without the .customDestinations-ms extension must still be rejected.
+	other := filepath.Join(dir, "random.bin")
+	if err := os.WriteFile(other, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jumplist.ParseFile(other, jumplist.Limits{}); err != jumplist.ErrNotJumpList {
+		t.Fatalf("expected ErrNotJumpList for non-jumplist extension, got %v", err)
 	}
 }
 

@@ -2446,6 +2446,21 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Persisting interactive reverse-shell launchers or security-control disabling commands in Task Scheduler is high-confidence attacker persistence and defense evasion (T1053.005, T1562.001).",
 		Techniques: []string{"T1053.005", "T1059", "T1562.001"},
 	},
+	"cached-domain-admin-credential": {
+		Title:        "Privileged domain credential cached on endpoint or LSA AutoLogon configured",
+		Detects:      "Windows SECURITY hive Cache\\NL$* entries holding cached domain logons for built-in Domain Administrator (RID 500) or Tier-0 AD groups (Domain Admins 512, Enterprise Admins 519, Schema Admins 518), or a populated Policy\\Secrets\\DefaultPassword LSA AutoLogon credential.",
+		BaseSeverity: "medium", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Built-in Domain Administrator (RID 500) or Domain/Enterprise/Schema Admins cached on an endpoint (severity high)"},
+		Basis:      "Standard non-privileged domain logons and empty DefaultPassword placeholders produce zero alerts; cached Tier-0 domain credentials expose offline DCC2 material on workstations (T1003.005) and populated AutoLogon secrets expose plaintext credentials to local admins (T1552.002).",
+		Techniques: []string{"T1003.005", "T1078.002", "T1552.002"},
+	},
+	"linux-anomalous-suid-binary": {
+		Title:        "Anomalous Linux SUID/SGID privilege-escalation binary",
+		Detects:      "Linux live-response SUID/SGID inventories recording SUID/SGID binaries inside user-writable/non-standard directories (/tmp, /var/tmp, /dev/shm, /home, /root, /opt, /var/www) or shells/interpreters/GTFOBins configured with the SUID bit.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Stock Linux OS SUID helpers (sudo, passwd, su, mount, unix_chkpwd, pkexec) produce zero alerts; SUID shells or SUID executables in writable directories are high-confidence local privilege-escalation persistence artifacts (T1548.001).",
+		Techniques: []string{"T1548.001"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

@@ -1082,6 +1082,21 @@ var registry = map[string]Technique{
 		Tactic: "Credential Access",
 		URL:    "https://attack.mitre.org/techniques/T1539/",
 	},
+	"T1003.005": {
+		ID: "T1003.005", Name: "OS Credential Dumping: Cached Domain Credentials",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1003/005/",
+	},
+	"T1078.002": {
+		ID: "T1078.002", Name: "Valid Accounts: Domain Accounts",
+		Tactic: "Defense Evasion, Persistence, Privilege Escalation, Initial Access",
+		URL:    "https://attack.mitre.org/techniques/T1078/002/",
+	},
+	"T1552.002": {
+		ID: "T1552.002", Name: "Unsecured Credentials: Credentials in Registry",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1552/002/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.

@@ -62,7 +62,7 @@ func (Parser) EventArtifactTypes() []string {
 		model.ArtifactUserAssist, model.ArtifactShellBags,
 		model.ArtifactAmcache, model.ArtifactShimcache, model.ArtifactRecentDocs, model.ArtifactRunMRU,
 		model.ArtifactTypedPaths, model.ArtifactOpenSaveMRU, model.ArtifactMUICache,
-		model.ArtifactSAM, model.ArtifactSQLInstance, model.ArtifactTaskCache,
+		model.ArtifactSAM, model.ArtifactCachedDomainLogon, model.ArtifactSQLInstance, model.ArtifactTaskCache,
 		model.ArtifactUSBDevice, model.ArtifactRDPClientMRU,
 		model.ArtifactWordWheelQuery, model.ArtifactFeatureUsage,
 	}
@@ -207,6 +207,13 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	samEv, samRaw := p.samAccountEvents(h, absPath, hiveType, ctx)
 	out.Events = append(out.Events, samEv...)
 	out.Raw = append(out.Raw, samRaw...)
+
+	// Windows SECURITY hive LSA cached domain logons (DCC2) and secret metadata
+	// inventory. Gated structurally on lsa.Detect(h), reusing the same
+	// collection-scoped BootKey prepared for SAM. See lsa_cache.go.
+	lsaEv, lsaRaw := p.lsaSecurityEvents(h, absPath, hiveType, ctx)
+	out.Events = append(out.Events, lsaEv...)
+	out.Raw = append(out.Raw, lsaRaw...)
 
 	_, walkErr := h.Walk(func(k regf.Key) error {
 		for _, v := range k.Values {

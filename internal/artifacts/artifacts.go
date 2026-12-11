@@ -343,6 +343,15 @@ var supportedTypeInfo = map[string]typeInfo{
 			"Without the SYSTEM hive the hashes stay encrypted and each account says so rather than being " +
 			"reported as having none.",
 	},
+	model.ArtifactCachedDomainLogon: {
+		label: "Windows SECURITY Cached Domain Logons (LSA / DCC2)", family: FamilyRegistry, priority: PriorityCritical,
+		why: "Domain accounts whose credentials were cached locally in SECURITY\\Cache\\NL$1..NL$10 (username, " +
+			"domain, DNS domain, UPN, user/group RIDs, last-write time, and stored DCC2 hash when SYSTEM is present), " +
+			"plus metadata inventory of SECURITY\\Policy\\Secrets\\*.",
+		note: "Cached domain credentials prove which domain accounts previously authenticated interactively to the " +
+			"endpoint and reveal Tier-0 exposure when Domain Admins (RID 512) or built-in Administrator (RID 500) " +
+			"are cached on workstations. Tracefall never cracks hashes and never emits plaintext LSA secrets.",
+	},
 	model.ArtifactUnsupportedBrowserDB: {
 		label: "Browser database (not parsed)", family: FamilyBrowser, priority: PriorityMedium,
 		why: "Names which browser database a file is -- cookies, saved logins, favicons, autofill, media " +

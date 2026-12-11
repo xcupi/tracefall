@@ -936,6 +936,7 @@ const ARTIFACT_TYPE_LABELS = {
   opensave_mru: "Open/Save dialog (OpenSavePidlMRU)",
   muicache: "MUICache",
   sam_account: "Windows SAM",
+  windows_cached_domain_logon: "Windows SECURITY Cached Domain Logons (LSA / DCC2)",
   activities_cache: "Windows Timeline (ActivitiesCache)",
   filezilla_server: "FileZilla server entry",
   image_metadata: "Image metadata (EXIF)",
@@ -1234,6 +1235,8 @@ const EVENT_CATEGORIES = {
   // model.EventSAMLocalAccount. Its own category so it can never be
   // read off the timeline as a logon or an execution.
   sam_local_account: "account",
+  cached_domain_logon: "account",
+  lsa_secret_inventory: "account",
   activity_recorded: "execution",
   shellbag_navigation: "user_activity",
   recent_document: "user_activity",
@@ -10177,6 +10180,7 @@ async function loadProvenanceInto(caseId, eventId, box) {
     // it can be copied from exactly.
     const panel =
       credentialPanel(prov.event) ||
+      cachedCredentialPanel(prov.event) ||
       shellBagPanel(prov.event) ||
       filezillaPanel(prov.event) ||
       imageGeoPanel(prov.event);
@@ -10500,6 +10504,48 @@ function credentialPanel(ev) {
     ${rows.join("")}
     <p class="cred-note">${esc(x.evidence_meaning || "")}</p>
     <p class="cred-note">${esc(x.timestamp_basis || "")}</p>
+  </div>`;
+}
+
+function cachedCredentialPanel(ev) {
+  const x = (ev && ev.extra) || {};
+  if (!ev || ev.event_type !== "cached_domain_logon") return "";
+
+  const rows = [];
+  const add = (label, value, opts) => {
+    if (value === undefined || value === null || value === "") return;
+    rows.push(`<div class="cred-field"><span class="cred-label">${esc(label)}</span>
+      <span class="cred-value">${detailCell(value, opts)}</span></div>`);
+  };
+
+  add("Account", x.account_name || ev.user);
+  add("Domain", x.dns_domain_name || x.domain_name);
+  if (x.upn) add("UPN", x.upn);
+  if (x.account_full_name) add("Full name", x.account_full_name);
+  add("Cache slot", x.cache_slot);
+  add("User RID", x.user_rid);
+  if (x.privileged_groups) add("Privileged groups", x.privileged_groups);
+  add("Iterations", x.iteration_count);
+
+  if (x.dcc2_hash) {
+    rows.push(`<div class="cred-field cred-hash"><span class="cred-label">DCC2 hash</span>
+      <span class="cred-value">${detailCell(x.dcc2_hash, { truncateAt: 16, revealLabel: "Reveal hash" })}</span></div>`);
+    add("Hash status", "decoded");
+    rows.push(`<p class="cred-note">${esc(x.dcc2_hash_meaning || "")}</p>`);
+  } else {
+    rows.push(`<div class="cred-field cred-hash"><span class="cred-label">DCC2 hash</span>
+      <span class="cred-value ${x.dcc2_hash_present_but_encrypted === "true" ? "cred-encrypted" : "cred-unavailable"}">${esc(x.dcc2_hash_status || "unavailable")}</span></div>`);
+    rows.push(`<p class="cred-note">${esc(x.dcc2_hash_unavailable_reason || "")}</p>`);
+  }
+
+  if (x.boot_key_source) {
+    add("Boot key source", x.boot_key_source + (x.boot_key_control_set ? ` (${x.boot_key_control_set})` : ""));
+  }
+
+  return `<div class="cred-panel">
+    <h4>Windows SECURITY &mdash; cached domain logon (DCC2)</h4>
+    ${rows.join("")}
+    <p class="cred-note">${esc(x.evidence_meaning || "")}</p>
   </div>`;
 }
 

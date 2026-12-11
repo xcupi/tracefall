@@ -555,6 +555,12 @@ const (
 	// same file.
 	ArtifactSAM = "sam_account"
 
+	// ArtifactCachedDomainLogon is a Windows SECURITY hive LSA cached domain
+	// logon record (Cache\NL$1..NL$10 / DCC2) and LSA secret inventory metadata.
+	// Separate from ArtifactRegistryHive so analysts can filter cached domain
+	// credentials and Tier-0 exposure directly in the timeline.
+	ArtifactCachedDomainLogon = "windows_cached_domain_logon"
+
 	// ArtifactUnsupportedBrowserDB is a browser-related SQLite database
 	// Tracefall recognizes but does not parse -- cookies, saved logins,
 	// favicons, autofill, media state, quota bookkeeping.
@@ -1329,6 +1335,19 @@ const (
 	// reversible into one, and Tracefall does not attempt to recover
 	// one. See internal/sam.
 	EventSAMLocalAccount = "sam_local_account"
+
+	// EventCachedDomainLogon is one cached Active Directory domain logon record
+	// read from the Windows SECURITY hive (Cache\NL$1..NL$10). Its timestamp is
+	// the NL_RECORD.LastWrite FILETIME recording when Windows cached that domain
+	// logon. When the SYSTEM hive supplies the machine boot key, the record
+	// carries decoded account/domain/group RID metadata and the stored DCC2
+	// password hash; Tracefall never attempts to crack or recover passwords.
+	EventCachedDomainLogon = "cached_domain_logon"
+
+	// EventLSASecretInventory records metadata about one key under
+	// SECURITY\Policy\Secrets\* (name, category, key last-write timestamp, and
+	// whether CurrVal/OldVal exist). Plaintext secret values are never emitted.
+	EventLSASecretInventory = "lsa_secret_inventory"
 
 	// EventRecentDocument is one RecentDocs MRU entry: Explorer recorded
 	// a document as recently opened. The key's last-write time dates the

@@ -59,6 +59,9 @@ const (
 	kindSocket
 	kindLsmod
 	kindMount
+	kindLast
+	kindLastlog
+	kindSUID
 )
 
 var (
@@ -111,7 +114,10 @@ func (Parser) ConfirmContent(header []byte) bool {
 	if looksLikePSHeader(lines[0]) {
 		return true
 	}
-	if looksLikeLsmodHeader(lines[0]) {
+	if looksLikeLsmodHeader(lines[0]) || looksLikeLastlogHeader(lines[0]) {
+		return true
+	}
+	if looksLikeLastOutput(lines) {
 		return true
 	}
 	for i := 0; i < len(lines) && i < 12; i++ {
@@ -121,6 +127,9 @@ func (Parser) ConfirmContent(header []byte) bool {
 		if looksLikeMountLine(lines[i]) {
 			return true
 		}
+	}
+	if looksLikeSUIDList(lines) {
+		return true
 	}
 	return false
 }
@@ -140,23 +149,38 @@ func classifyPath(relPath string) liveKind {
 		}
 	}
 	dir := "/" + path.Dir(norm) + "/"
-	inLiveDir := strings.Contains(dir, "/live_response/") || strings.Contains(dir, "/triage/")
+	inLiveDir := strings.Contains(dir, "/live_response/") || strings.Contains(dir, "/triage/") || strings.Contains(dir, "/catscale")
+
+	// Strip optional CatScale "<host>-<YYYYMMDD>-<HHMM>-" prefix so standard
+	// artifact classification applies identically to UAC and CatScale bundles.
+	_, stripped, isCatScale := stripCatScalePrefix(base)
+	if isCatScale {
+		base = stripped
+		inLiveDir = true
+	}
 
 	switch {
 	case base == "uac.log":
 		return kindUACLog
-	case psFileRe.MatchString(base):
+	case psFileRe.MatchString(base) || (isCatScale && catScalePSFileRe.MatchString(base)):
 		return kindPS
 	case base == "ps.txt" && (inLiveDir || strings.Contains(dir, "/process/")):
 		return kindPS
-	case ssFileRe.MatchString(base) || netstatFileRe.MatchString(base):
+	case ssFileRe.MatchString(base) || netstatFileRe.MatchString(base) || (isCatScale && catScaleSSFileRe.MatchString(base)):
 		return kindSocket
-	case (base == "ss.txt" || base == "netstat.txt") && (inLiveDir || strings.Contains(dir, "/network/")):
+	case (base == "ss.txt" || base == "netstat.txt") && (inLiveDir || strings.Contains(dir, "/network/") || strings.Contains(dir, "/process_and_network/")):
 		return kindSocket
 	case base == "lsmod.txt":
 		return kindLsmod
 	case base == "mount.txt":
 		return kindMount
+	case base == "last-wtmp.txt" || base == "last-btmp.txt" || base == "last-utmp.txt" ||
+		((base == "last.txt" || base == "lastb.txt") && (inLiveDir || strings.Contains(dir, "/logs/"))):
+		return kindLast
+	case base == "lastlog.txt":
+		return kindLastlog
+	case base == "setuid-setguid-tools.txt" || base == "suid_files.txt" || base == "suid-sgid.txt":
+		return kindSUID
 	default:
 		return kindUnknown
 	}
@@ -280,21 +304,44 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		return parsers.ParseResult{}, fmt.Errorf("linuxlive: unrecognized live-response path %q", sourcePath)
 	}
 
+	host := catScaleHostFromPath(sourcePath)
+	if host == "" {
+		host = catScaleHostFromPath(absPath)
+	}
+
 	text := stripBOM(raw)
+	var (
+		res      parsers.ParseResult
+		parseErr error
+	)
 	switch kind {
 	case kindUACLog:
-		return parseUACLog(text, sourcePath)
+		res, parseErr = parseUACLog(text, sourcePath)
 	case kindPS:
-		return parsePS(text, sourcePath)
+		res, parseErr = parsePS(text, sourcePath)
 	case kindSocket:
-		return parseSockets(text, sourcePath)
+		res, parseErr = parseSockets(text, sourcePath)
 	case kindLsmod:
-		return parseLsmod(text, sourcePath)
+		res, parseErr = parseLsmod(text, sourcePath)
 	case kindMount:
-		return parseMount(text, sourcePath)
+		res, parseErr = parseMount(text, sourcePath)
+	case kindLast:
+		res, parseErr = parseLastOutput(text, sourcePath, host)
+	case kindLastlog:
+		res, parseErr = parseLastlogOutput(text, sourcePath, host)
+	case kindSUID:
+		res, parseErr = parseSUIDList(text, sourcePath, host)
 	default:
 		return parsers.ParseResult{}, fmt.Errorf("linuxlive: unsupported live-response kind for %q", sourcePath)
 	}
+	if parseErr == nil && host != "" {
+		for i := range res.Events {
+			if res.Events[i].Host == "" {
+				res.Events[i].Host = host
+			}
+		}
+	}
+	return res, parseErr
 }
 
 // ---------- 1. uac.log ----------
