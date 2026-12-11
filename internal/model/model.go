@@ -716,6 +716,11 @@ const (
 	// NTUSER.DAT under Software\Microsoft\Terminal Server Client\{Default,Servers}.
 	ArtifactRDPClientMRU = "windows_rdp_client_mru"
 
+	// ArtifactRDPProfile covers Windows Remote Desktop Connection profile files
+	// (Default.rdp and *.rdp) recording target addresses, saved usernames,
+	// display dimensions, and redirection settings.
+	ArtifactRDPProfile = "windows_rdp_profile"
+
 	// ArtifactWordWheelQuery covers Windows Explorer search queries recorded in
 	// NTUSER.DAT under Explorer\WordWheelQuery.
 	ArtifactWordWheelQuery = "windows_wordwheel_query"
@@ -1790,6 +1795,11 @@ const (
 	// inbound, outbound and total byte counters that the SRUM service wrote for
 	// an interval. The row names an object (see the srum docs), not a flow.
 	EventSRUMSDPNetwork = "srum_sdp_network"
+	// EventSRUMAppTimeline is one row of the SRUM Application Timeline Provider
+	// ({5C8CF1C7-7257-4F13-B223-970EF5939312}), recording an application's
+	// execution end time, duration (DurationMS), span (SpanMS), and foreground
+	// / user-input interaction counters.
+	EventSRUMAppTimeline = "srum_app_timeline"
 	// EventServiceMessage is a service message a daemon wrote to the system
 	// log and that bears on security or integrity: a database running with
 	// a passwordless administrator account, corrupt tables, a server
@@ -1875,6 +1885,11 @@ const (
 	// EventRDPClientHistory is an outbound Windows RDP client history entry
 	// (Terminal Server Client Default MRU or Servers UsernameHint).
 	EventRDPClientHistory = "rdp_client_history"
+
+	// EventRDPConnectionProfile is a saved Windows Remote Desktop Connection
+	// profile (.rdp / Default.rdp) recording destination host, saved username,
+	// display resolution, and device redirection settings.
+	EventRDPConnectionProfile = "rdp_connection_profile"
 
 	// EventUserSearchQuery is a user-entered Windows Explorer search term
 	// recorded in WordWheelQuery.

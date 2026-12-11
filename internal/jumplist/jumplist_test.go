@@ -654,6 +654,27 @@ func TestJL_EmptyCustomHeaderOnly12Bytes(t *testing.T) {
 	}
 }
 
+func TestJL_DestListV4Float32AccessCount(t *testing.T) {
+	items := []jlgen.Item{
+		{Link: link("a", `C:\Users\alice\Documents\budget.xlsx`), EntryNumber: 1, AccessCount: 0x3F800000, LastAccess: lastUsed}, // 1.0f
+		{Link: link("b", `C:\Users\alice\Documents\notes.docx`), EntryNumber: 2, AccessCount: 0x40A00000, LastAccess: lastUsed},  // 5.0f
+	}
+	data := jlgen.BuildAutomatic(jlgen.Automatic{DestListVersion: 4, Items: items})
+	jl, err := jumplist.Parse(data, jumplist.Limits{})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	got := map[uint32]uint32{}
+	for _, e := range jl.Entries {
+		if e.Dest != nil {
+			got[e.Dest.EntryNumber] = e.Dest.AccessCount
+		}
+	}
+	if got[1] != 1 || got[2] != 5 {
+		t.Fatalf("DestList v4 float32 access counts = %+v, want {1:1, 2:5}", got)
+	}
+}
+
 func keys(m map[string]jumplist.Entry) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

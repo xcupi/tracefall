@@ -139,6 +139,7 @@ import (
 	"tracefall/internal/parsers/pshistory"
 	"tracefall/internal/parsers/pstranscript"
 	"tracefall/internal/parsers/rdpcache"
+	"tracefall/internal/parsers/rdpfile"
 	"tracefall/internal/parsers/recmd"
 	recyclebinparser "tracefall/internal/parsers/recyclebin"
 	recyclebincontentparser "tracefall/internal/parsers/recyclebincontent"
@@ -207,6 +208,7 @@ func Registry() []parsers.ArtifactParser {
 		ntds.New(),
 		thumbcache.New(),
 		rdpcache.New(),
+		rdpfile.New(),
 		winetl.New(),
 		rmmlogs.New(),
 		appcompatsdb.New(),

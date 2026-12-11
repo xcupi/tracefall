@@ -1,6 +1,7 @@
 package srum
 
 import (
+	"encoding/binary"
 	"math"
 	"os"
 	"path/filepath"
@@ -406,5 +407,37 @@ func TestParse_OnlyATypeThreeEntryWithAWellFormedSIDIsAUser(t *testing.T) {
 	}
 	if ev[2].User != "S-1-5-21-1-2-3-4" {
 		t.Errorf("the good SID: %q", ev[2].User)
+	}
+}
+
+func TestParse_AppTimelineProvider(t *testing.T) {
+	endTime := time.Date(2024, 11, 6, 1, 59, 0, 0, time.UTC)
+	ft := uint64(endTime.UnixNano()/100) + 116444736000000000
+	ftBytes := make([]byte, 8)
+	binary.LittleEndian.PutUint64(ftBytes, ft)
+
+	cols := append(common(),
+		col(5, "EndTime", esegen.Int64),
+		col(6, "DurationMS", esegen.Int32),
+		col(7, "SpanMS", esegen.Int32),
+		col(8, "InFocusS", esegen.Int32),
+	)
+	rec := esegen.Record{Fixed: map[uint32][]byte{
+		1: i32(10), 2: ole(t0), 3: i32(1), 4: i32(5),
+		5: ftBytes, 6: i32(60003), 7: i32(60016), 8: i32(12),
+	}}
+	tbl := esegen.Table{Name: guidTimeln, Columns: cols, Records: []esegen.Record{rec}}
+	ev, _, cov := parse(t, write(t, []esegen.Table{standardIDs(), tbl}, esegen.Options{}))
+	if len(ev) != 1 {
+		t.Fatalf("events = %d, want 1 (cov=%+v)", len(ev), cov)
+	}
+	if ev[0].EventType != model.EventSRUMAppTimeline {
+		t.Errorf("EventType = %q, want %q", ev[0].EventType, model.EventSRUMAppTimeline)
+	}
+	if ev[0].Extra["duration_ms"] != "60003" || ev[0].Extra["span_ms"] != "60016" || ev[0].Extra["in_focus_s"] != "12" {
+		t.Errorf("timeline extras = %+v", ev[0].Extra)
+	}
+	if !strings.HasPrefix(ev[0].Extra["end_time"], "2024-11-06T01:59:00") {
+		t.Errorf("end_time = %q", ev[0].Extra["end_time"])
 	}
 }

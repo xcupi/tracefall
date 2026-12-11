@@ -51,7 +51,8 @@ type Partition struct {
 	SizeBytes   int64
 	SectorSize  int
 	// FS is what the partition's first sectors say it holds: "ntfs",
-	// "bitlocker", "exfat", "fat32", "fat", "ext", "xfs", or "unknown". It
+	// "bitlocker", "exfat", "fat32", "fat", "ext", "xfs", "luks",
+	// "linux_hibernation", "linux_swap", or "unknown". It
 	// comes from the contents, not from the declared type.
 	FS string
 }
@@ -203,7 +204,7 @@ func looksLikeXFS(b []byte) bool {
 
 // Probe reports the file system a partition holds, from its contents.
 func Probe(r io.ReaderAt, p Partition) string {
-	n := int64(2048)
+	n := int64(4096)
 	if p.SizeBytes < n {
 		n = p.SizeBytes
 	}
@@ -217,13 +218,40 @@ func Probe(r io.ReaderAt, p Partition) string {
 	if fs := fsFromBootSector(b); fs != "" {
 		return fs
 	}
+	if looksLikeLUKS(b) {
+		return "luks"
+	}
 	if len(b) >= 1082 && b[1080] == 0x53 && b[1081] == 0xEF {
 		return "ext"
 	}
 	if looksLikeXFS(b) {
 		return "xfs"
 	}
+	if len(b) >= 4096 {
+		switch string(b[4086:4096]) {
+		case "S1SUSPEND\x00", "S2SUSPEND\x00", "ULSUSPEND\x00", "S1SUSPEND ", "S2SUSPEND ":
+			return "linux_hibernation"
+		case "SWAPSPACE2", "SWAP-SPACE":
+			return "linux_swap"
+		}
+		if len(b) >= 4095 && (string(b[4086:4095]) == "S1SUSPEND" || string(b[4086:4095]) == "S2SUSPEND") {
+			return "linux_hibernation"
+		}
+	}
 	return "unknown"
+}
+
+// looksLikeLUKS reports whether b begins with a LUKS1 or LUKS2 partition header
+// ("LUKS\xba\xbe" magic followed by big-endian version 1 or 2).
+func looksLikeLUKS(b []byte) bool {
+	if len(b) < 8 {
+		return false
+	}
+	if b[0] != 'L' || b[1] != 'U' || b[2] != 'K' || b[3] != 'S' || b[4] != 0xBA || b[5] != 0xBE {
+		return false
+	}
+	ver := binary.BigEndian.Uint16(b[6:8])
+	return ver == 1 || ver == 2
 }
 
 // ---- GPT

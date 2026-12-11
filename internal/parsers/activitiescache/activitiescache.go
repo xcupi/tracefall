@@ -183,10 +183,15 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	}
 	defer cleanup()
 
-	// Opened read-only, against the COPY. The original evidence file is
-	// never opened by SQLite, so no journal, WAL or page can be written
-	// back to it.
-	db, err := sql.Open("sqlite", "file:"+work+"?mode=ro")
+	// Opened against the disposable temp copy (the original evidence file is
+	// never opened by SQLite). When a sibling -wal file is present, SQLite
+	// requires write access to the disposable copy to rebuild the -shm WAL
+	// index and expose uncommitted WAL frames cleanly across OS/host boundaries.
+	dsn := "file:" + work + "?mode=ro"
+	if st, statErr := os.Stat(work + "-wal"); statErr == nil && st.Size() > 0 {
+		dsn = "file:" + work + "?mode=rw"
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return parsers.ParseResult{}, fmt.Errorf("%w: %v", ErrUnreadable, err)
 	}

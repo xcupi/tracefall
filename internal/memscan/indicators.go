@@ -11,15 +11,18 @@ import (
 // Indicator kinds. The strings are the Extra["kind"] vocabulary and are part
 // of what an analyst filters on, so they are fixed.
 const (
-	kindURL    = "url"
-	kindDomain = "domain"
-	kindIPv4   = "ipv4"
-	kindEmail  = "email"
+	kindURL               = "url"
+	kindDomain            = "domain"
+	kindIPv4              = "ipv4"
+	kindEmail             = "email"
+	kindLinuxKernelBanner = "linux_kernel_banner"
+	kindLinuxKernelModule = "linux_kernel_module"
+	kindLinuxUID0Account  = "linux_uid0_account"
 )
 
 // kindOrder fixes emission order, which keeps a rescan of the same image
 // byte-identical.
-var kindOrder = []string{kindURL, kindDomain, kindIPv4, kindEmail}
+var kindOrder = []string{kindURL, kindDomain, kindIPv4, kindEmail, kindLinuxKernelBanner, kindLinuxKernelModule, kindLinuxUID0Account}
 
 const (
 	encASCII   = "ascii"

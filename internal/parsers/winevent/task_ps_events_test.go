@@ -250,6 +250,26 @@ func TestPowerShellEngineParsingIsBounded(t *testing.T) {
 	}
 }
 
+func TestPowerShell800PipelineExecution(t *testing.T) {
+	data := map[string]string{
+		"Data1": "Start-Process C:\\ProgramData\\updater.exe",
+		"Data3": "HostName=ConsoleHost\r\n\tHostVersion=5.1.19041.1\r\n\tEngineVersion=5.1.19041.1\r\n\tHostApplication=powershell.exe -Command Start-Process C:\\ProgramData\\updater.exe\r\n\tCommandName=Start-Process\r\n\tCommandType=Cmdlet\r\n\tCommandLine=Start-Process C:\\ProgramData\\updater.exe\r\n\tUser=CORP\\svc_deploy",
+	}
+	ev := parseNative(t, []evtxgen.Event{{RecordID: 1, Timestamp: crossTime, Computer: "host01", Channel: psChannel, Provider: psProvider, EventID: 800, Data: data}})[0]
+	if ev.EventType != model.EventPowerShellScript {
+		t.Errorf("EventType = %q, want %q", ev.EventType, model.EventPowerShellScript)
+	}
+	if ev.CommandLine != `Start-Process C:\ProgramData\updater.exe` {
+		t.Errorf("CommandLine = %q", ev.CommandLine)
+	}
+	if ev.Extra["host_application"] != `powershell.exe -Command Start-Process C:\ProgramData\updater.exe` {
+		t.Errorf("host_application = %q", ev.Extra["host_application"])
+	}
+	if ev.Extra["command_name"] != "Start-Process" || ev.User != `CORP\svc_deploy` {
+		t.Errorf("command_name=%q user=%q", ev.Extra["command_name"], ev.User)
+	}
+}
+
 // The reserved IDs must not be reinterpreted on a wrong provider or channel.
 func TestTaskPSWrongProviderChannelNegative(t *testing.T) {
 	for _, id := range []int{100, 102, 106, 129, 140, 141, 142, 200, 201, 202, 400, 403, 600} {

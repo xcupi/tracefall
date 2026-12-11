@@ -92,6 +92,7 @@ const (
 	kindNetConn
 	kindPush
 	kindSDPNet
+	kindAppTimeline
 )
 
 // The table names are the GUIDs of the SRUM providers, which do not change
@@ -102,12 +103,13 @@ var tableKinds = map[string]kind{
 	"{DD6636C4-8929-4683-974E-22C046A43763}": kindNetConn,
 	"{D10CA2FE-6FCF-4F6D-848E-B2E99266FA86}": kindPush,
 	"{EEE2F477-0659-5C47-EF03-6D6BEFD441B3}": kindSDPNet,
+	"{5C8CF1C7-7257-4F13-B223-970EF5939312}": kindAppTimeline,
 }
 
 // eventTypes names what each interpreted table becomes, for the census.
 var eventTypes = map[kind]string{
 	kindApp: model.EventSRUMAppUsage, kindNetUse: model.EventSRUMNetworkUsage, kindNetConn: model.EventSRUMNetworkConnection,
-	kindPush: model.EventSRUMPushNotification, kindSDPNet: model.EventSRUMSDPNetwork,
+	kindPush: model.EventSRUMPushNotification, kindSDPNet: model.EventSRUMSDPNetwork, kindAppTimeline: model.EventSRUMAppTimeline,
 }
 
 // requiredColumns is the layout a table must have before it is read, for the
@@ -120,6 +122,10 @@ var requiredColumns = map[kind][]struct {
 	kindSDPNet: {
 		{"AutoIncId", ese.TypeInt32}, {"TimeStamp", ese.TypeDateTime}, {"AppId", ese.TypeInt32}, {"UserId", ese.TypeInt32},
 		{"BytesInBound", ese.TypeInt64}, {"BytesOutBound", ese.TypeInt64}, {"BytesTotal", ese.TypeInt64},
+	},
+	kindAppTimeline: {
+		{"AutoIncId", ese.TypeInt32}, {"TimeStamp", ese.TypeDateTime}, {"AppId", ese.TypeInt32}, {"UserId", ese.TypeInt32},
+		{"EndTime", ese.TypeInt64}, {"DurationMS", ese.TypeInt32},
 	},
 }
 
@@ -533,6 +539,27 @@ func build(r ese.Row, k kind, table string, ids map[int64]idEntry, state string)
 		num("NotificationType", "notification_type")
 		num("PayloadSize", "payload_size")
 		num("NetworkType", "network_type")
+	case kindAppTimeline:
+		ev.EventType = model.EventSRUMAppTimeline
+		put("EndTime")
+		if v := get("EndTime"); !v.Null && v.Err == nil {
+			if t, ok := ese.FileTime(v.Int()); ok && t.Year() >= 1995 && t.Year() <= 2100 {
+				extra["end_time"] = t.Format(time.RFC3339Nano)
+			} else {
+				extra["end_time_raw"] = strconv.FormatInt(v.Int(), 10)
+			}
+		}
+		num("DurationMS", "duration_ms")
+		num("SpanMS", "span_ms")
+		num("InFocusS", "in_focus_s")
+		num("PSMForegroundS", "psm_foreground_s")
+		num("UserInputS", "user_input_s")
+		num("AudioInS", "audio_in_s")
+		num("AudioOutS", "audio_out_s")
+		num("Cycles", "cycles")
+		num("DiskRaw", "disk_raw")
+		num("NetworkBytesRaw", "network_bytes_raw")
+		extra["evidence_meaning"] = "SRUM Application Timeline Provider record showing the application's aggregation end time, runtime duration (duration_ms), span (span_ms), and interactive focus/input counters."
 	}
 	ev.Extra = extra
 	text := strings.Join(raw, ";")

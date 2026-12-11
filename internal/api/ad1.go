@@ -409,6 +409,7 @@ type ad1Extractor struct {
 	// logs indexes every non-directory entry named like a registry transaction
 	// log (*.LOG1, *.LOG2, *.LOG), by lower-cased cataloged path.
 	logs                map[string][]ad1.Entry
+	sqliteSidecars      map[string][]ad1.Entry
 	logsTruncated       bool
 	logCount            int
 	companionIndexLimit int
@@ -432,6 +433,7 @@ func (s *Service) newAD1Extractor(caseID, collectionID string) (*ad1Extractor, e
 		svc: s, caseID: caseID, collectionID: collectionID,
 		container: c, byPath: make(map[string][]ad1.Entry, 1024),
 		logs:                map[string][]ad1.Entry{},
+		sqliteSidecars:      map[string][]ad1.Entry{},
 		companions:          map[string][]model.HiveCompanion{},
 		companionIndexLimit: maxCompanionIndex,
 	}
@@ -448,6 +450,10 @@ func (s *Service) newAD1Extractor(caseID, collectionID string) (*ad1Extractor, e
 				lk := strings.ToLower(e.Path)
 				x.logs[lk] = append(x.logs[lk], e)
 			}
+		}
+		if sqliteSidecarName(e.Name) && len(x.sqliteSidecars) < maxCompanionIndex {
+			lk := strings.ToLower(e.Path)
+			x.sqliteSidecars[lk] = append(x.sqliteSidecars[lk], e)
 		}
 		return nil
 	}); err != nil {
@@ -498,6 +504,7 @@ func (x *ad1Extractor) extract(sf model.SourceFile) error {
 	if sf.ArtifactType == model.ArtifactRegistryHive {
 		x.extractCompanions(sf)
 	}
+	x.extractSQLiteSidecars(sf)
 	return nil
 }
 

@@ -95,6 +95,26 @@ func TestProbe_IdentifiesTheFileSystemByItsBootSector(t *testing.T) {
 	if got := Probe(bytes.NewReader(fve), Partition{StartByte: 0, SizeBytes: 512}); got != "bitlocker" {
 		t.Errorf("bitlocker volume reported as %q: an encrypted volume must never look empty", got)
 	}
+	luks1 := make([]byte, 512)
+	copy(luks1[0:], []byte{'L', 'U', 'K', 'S', 0xBA, 0xBE, 0x00, 0x01})
+	if got := Probe(bytes.NewReader(luks1), Partition{StartByte: 0, SizeBytes: 512}); got != "luks" {
+		t.Errorf("LUKS1 volume reported as %q, want luks", got)
+	}
+	luks2 := make([]byte, 512)
+	copy(luks2[0:], []byte{'L', 'U', 'K', 'S', 0xBA, 0xBE, 0x00, 0x02})
+	if got := Probe(bytes.NewReader(luks2), Partition{StartByte: 0, SizeBytes: 512}); got != "luks" {
+		t.Errorf("LUKS2 volume reported as %q, want luks", got)
+	}
+	hib := make([]byte, 4096)
+	copy(hib[4086:], "S1SUSPEND\x00")
+	if got := Probe(bytes.NewReader(hib), Partition{StartByte: 0, SizeBytes: 4096}); got != "linux_hibernation" {
+		t.Errorf("S1SUSPEND partition reported as %q, want linux_hibernation", got)
+	}
+	swp := make([]byte, 4096)
+	copy(swp[4086:], "SWAPSPACE2")
+	if got := Probe(bytes.NewReader(swp), Partition{StartByte: 0, SizeBytes: 4096}); got != "linux_swap" {
+		t.Errorf("SWAPSPACE2 partition reported as %q, want linux_swap", got)
+	}
 }
 
 func TestBareVolumeWithoutAPartitionTable(t *testing.T) {

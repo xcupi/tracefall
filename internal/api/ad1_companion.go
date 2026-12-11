@@ -173,3 +173,38 @@ func (x *ad1Extractor) extractCompanion(hive model.SourceFile, entry ad1.Entry) 
 func (x *ad1Extractor) mergeHiveReplay(sf *model.SourceFile, events []model.Event) {
 	mergeHiveReplayStatus(sf, events, x.companions[sf.Path], x.logsTruncated, x.companionIndexLimit, "AD1 image")
 }
+
+// extractSQLiteSidecars stages any sibling SQLite WAL/SHM/journal files
+// (-wal, -shm, -journal) beside an extracted AD1 file before parsers open it,
+// ensuring uncommitted WAL transactions (e.g. ActivitiesCache.db-wal,
+// places.sqlite-wal, History-wal) are visible to SQLite readers.
+func (x *ad1Extractor) extractSQLiteSidecars(sf model.SourceFile) {
+	if len(x.sqliteSidecars) == 0 {
+		return
+	}
+	dir, name := path.Split(sf.Path)
+	for _, suf := range sqliteSidecarSuffixes {
+		entries := x.sqliteSidecars[strings.ToLower(dir+name+suf)]
+		if len(entries) == 0 {
+			continue
+		}
+		for _, entry := range x.selectCompanionEntries(entries) {
+			entryDir, entryName := path.Split(entry.Path)
+			if !strings.EqualFold(entryDir, dir) || !strings.EqualFold(entryName, name+suf) {
+				continue
+			}
+			if entry.SizeBytes > maxCompanionLogBytes || x.companionBytes+entry.SizeBytes > maxCompanionTotalBytes {
+				continue
+			}
+			remaining := maxCompanionTotalBytes - x.companionBytes
+			writeCap := maxCompanionLogBytes
+			if remaining < writeCap {
+				writeCap = remaining
+			}
+			_, written, err := x.writeEntry(entry.Path, entry.Name, entry, writeCap)
+			if err == nil {
+				x.companionBytes += written
+			}
+		}
+	}
+}

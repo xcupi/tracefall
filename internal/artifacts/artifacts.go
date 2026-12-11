@@ -940,6 +940,11 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Records outbound Remote Desktop destinations (Terminal Server Client\\Default MRU0..9) and saved username hints (Servers\\<host>\\UsernameHint) for lateral movement tracking.",
 		note: "Key LastWrite dates the most recent entry in the MRU key rather than each individual historical connection.",
 	},
+	model.ArtifactRDPProfile: {
+		label: "Windows RDP Connection Profile (.rdp)", family: FamilyNetwork, priority: PriorityHigh,
+		why:  "Records saved Remote Desktop Connection targets (full address), usernames, display resolution (desktopwidth/desktopheight), and drive/clipboard redirection settings from Default.rdp and *.rdp files.",
+		note: "Profile settings reflect saved client configuration (and the most recent mstsc.exe session for Default.rdp), not server-side logon confirmation.",
+	},
 	model.ArtifactWordWheelQuery: {
 		label: "Windows Explorer Search History (WordWheelQuery)", family: FamilyRegistry, priority: PriorityMedium,
 		why:  "Records user-typed Windows Explorer search terms in MRU order, exposing local file-hunting queries (e.g. passwords, credentials, VPN, backups).",

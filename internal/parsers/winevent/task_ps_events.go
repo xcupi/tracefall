@@ -15,9 +15,10 @@ const classicPowerShellChannel = "Windows PowerShell"
 
 // Bounds for parsing the classic PowerShell Data strings.
 const (
-	psMaxValueBytes = 16 << 10 // bytes of one Data value that are scanned
-	psMaxLines      = 64       // lines scanned per Data value
-	psMaxFieldBytes = 512      // bytes kept for one extracted field
+	psMaxValueBytes   = 16 << 10 // bytes of one Data value that are scanned
+	psMaxLines        = 64       // lines scanned per Data value
+	psMaxFieldBytes   = 512      // bytes kept for general extracted fields
+	psMaxCommandBytes = 1536     // bytes kept for HostApplication / CommandLine
 )
 
 // normalizeTaskPSEvent maps Task Scheduler and classic PowerShell records.
@@ -179,6 +180,31 @@ func normalizeTaskPSEvent(ev *model.Event, in Input) (handled, mapped bool) {
 		ev.Extra["outcome"] = "observed"
 		ev.Extra["evidence_meaning"] = "Windows PowerShell recorded an engine lifecycle change: " + ev.Extra["action"] + "."
 		ev.Extra["limitations"] = "Engine lifecycle record, not proof of what was executed; it carries no script or command content. HostApplication is the hosting process command line as recorded (redacted, bounded), not a command the engine ran. Fields come from a free-text Data string parsed within fixed size limits."
+	case 800:
+		if !is(classicPowerShellChannel, classicPowerShellProvider) {
+			return true, false
+		}
+		ev.EventType = model.EventPowerShellScript
+		ev.ProcessName = "powershell.exe"
+		fields := psDataFields(p)
+		cmdLine := firstNonEmpty(fields["CommandLine"], fields["HostApplication"])
+		if cmdLine != "" {
+			ev.CommandLine = cmdsem.Redact(cmdLine)
+		}
+		if u := strings.TrimSpace(dashToEmpty(fields["User"])); u != "" && ev.User == "" {
+			ev.User = u
+		}
+		setExtra(ev, "host_name", fields["HostName"])
+		setExtra(ev, "host_version", fields["HostVersion"])
+		setExtra(ev, "engine_version", fields["EngineVersion"])
+		setExtra(ev, "host_application", cmdsem.Redact(fields["HostApplication"]))
+		setExtra(ev, "command_name", fields["CommandName"])
+		setExtra(ev, "command_type", fields["CommandType"])
+		setExtra(ev, "script_name", cmdsem.Redact(fields["ScriptName"]))
+		setExtra(ev, "command_path", cmdsem.Redact(fields["CommandPath"]))
+		setExtra(ev, "action", "pipeline_execution_details")
+		ev.Extra["outcome"] = "observed"
+		ev.Extra["evidence_meaning"] = "Windows PowerShell recorded classic pipeline execution details (Event ID 800), including the executed command line and hosting application."
 	default:
 		return false, false
 	}
@@ -189,8 +215,12 @@ func normalizeTaskPSEvent(ev *model.Event, in Input) (handled, mapped bool) {
 // classic PowerShell record, within fixed size limits. The first occurrence of
 // a key wins, scanning the Data values in sorted-key order.
 func psDataFields(p map[string]string) map[string]string {
-	want := map[string]bool{"HostName": true, "HostVersion": true, "EngineVersion": true, "HostApplication": true,
-		"NewEngineState": true, "ProviderName": true, "NewProviderState": true}
+	want := map[string]bool{
+		"HostName": true, "HostVersion": true, "EngineVersion": true, "HostApplication": true,
+		"NewEngineState": true, "ProviderName": true, "NewProviderState": true,
+		"CommandName": true, "CommandType": true, "ScriptName": true, "CommandPath": true,
+		"CommandLine": true, "User": true,
+	}
 	keys := make([]string, 0, len(p))
 	for k := range p {
 		keys = append(keys, k)
@@ -213,7 +243,11 @@ func psDataFields(p map[string]string) map[string]string {
 			if _, seen := out[name]; seen {
 				continue
 			}
-			out[name] = truncateExtra(strings.TrimSpace(val), psMaxFieldBytes)
+			limit := psMaxFieldBytes
+			if name == "HostApplication" || name == "CommandLine" {
+				limit = psMaxCommandBytes
+			}
+			out[name] = truncateExtra(strings.TrimSpace(val), limit)
 		}
 	}
 	return out

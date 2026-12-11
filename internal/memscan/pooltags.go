@@ -267,6 +267,35 @@ func findEprocessImageNameWithOffset(b []byte) (string, int) {
 		}
 		return string(b[start:end]), start
 	}
+	// Fallback for executables whose filename exceeds 14 bytes and is therefore
+	// truncated inside Windows _EPROCESS.ImageFileName[15] (14 ASCII bytes +
+	// NUL, e.g. "EndpointAgent.\x00" for "EndpointAgent.exe", "SearchProtocol\x00"
+	// for "SearchProtocolHost.exe"). Require strict structural corroboration:
+	// exact 14-byte NUL-terminated identifier at a clean boundary AND a valid
+	// (PID, PPID) pair at documented Windows x64 _EPROCESS offsets.
+	for start := 1; start+15 <= len(b); start++ {
+		if b[start+14] != 0 || !isCleanImageNameBoundary(b[start-1]) || !isAlphaNum(b[start]) {
+			continue
+		}
+		valid := true
+		hasAlpha := false
+		for j := 0; j < 14; j++ {
+			c := b[start+j]
+			if !isImageNameChar(c) {
+				valid = false
+				break
+			}
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+				hasAlpha = true
+			}
+		}
+		if !valid || !hasAlpha {
+			continue
+		}
+		if pid, _ := extractEprocessPIDPPID(b, start); pid > 0 {
+			return string(b[start : start+14]), start
+		}
+	}
 	return "", -1
 }
 

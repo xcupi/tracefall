@@ -58,6 +58,42 @@ func companionFailureClass(err error) string {
 
 var companionSuffixes = []string{".LOG1", ".LOG2", ".LOG"}
 
+var sqliteSidecarSuffixes = []string{"-wal", "-shm", "-journal"}
+
+// sqliteSidecarName reports whether name carries a SQLite companion journal
+// suffix (-wal, -shm, -journal).
+func sqliteSidecarName(name string) bool {
+	low := strings.ToLower(name)
+	for _, s := range sqliteSidecarSuffixes {
+		if strings.HasSuffix(low, s) && len(low) > len(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// extractSQLiteSidecars stages any sibling SQLite WAL/SHM/journal files
+// beside an extracted disk-image file before parsers open it.
+func (x *diskExtractor) extractSQLiteSidecars(sf model.SourceFile) {
+	if len(x.sqliteSidecars) == 0 {
+		return
+	}
+	dir, name := path.Split(sf.Path)
+	for _, suf := range sqliteSidecarSuffixes {
+		for _, c := range x.sqliteSidecars[strings.ToLower(dir+name+suf)] {
+			if !strings.EqualFold(path.Base(c.path), name+suf) {
+				continue
+			}
+			if c.size > maxCompanionLogBytes || x.companionBytes+c.size > maxCompanionTotalBytes {
+				continue
+			}
+			if _, err := x.writeFile(c.path, c.loc); err == nil {
+				x.companionBytes += c.size
+			}
+		}
+	}
+}
+
 // companionLogName reports whether name could be a hive's transaction log, by
 // its suffix alone. The hive it belongs to is decided separately.
 func companionLogName(name string) bool {

@@ -203,3 +203,31 @@ func TestParse_HostileFilesNeverPanicAndNeverGuess(t *testing.T) {
 		}
 	}
 }
+
+func TestParse_RecoversFullURLWhenHeaderLengthShort(t *testing.T) {
+	fullURL := "https://cdn.example.com/releases/agent-bundle.zip"
+	etag := `"abc123def456-1"`
+	raw := metaFile(fullURL, etag, 2048, time.Date(2024, 11, 6, 2, 10, 0, 0, time.UTC), time.Time{})
+	// Simulate header urlSize declared 8 bytes shorter than the NUL-terminated UTF-16LE URL.
+	origLen := binary.LittleEndian.Uint32(raw[12:16])
+	binary.LittleEndian.PutUint32(raw[12:16], origLen-8)
+
+	path := tree(t, "0123456789ABCDEF0123456789ABCDEF", raw, nil)
+	res, err := New().Parse(path)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(res.Events) != 1 {
+		t.Fatalf("got %d events", len(res.Events))
+	}
+	ex := res.Events[0].Extra
+	if ex["url"] != fullURL {
+		t.Errorf("url = %q, want %q", ex["url"], fullURL)
+	}
+	if ex["etag"] != "abc123def456-1" {
+		t.Errorf("etag = %q, want %q", ex["etag"], "abc123def456-1")
+	}
+	if ex["layout_verified"] != "false" || ex["url_size_header"] == "" || ex["url_size_actual"] == "" {
+		t.Errorf("expected discrepancy metadata, got %+v", ex)
+	}
+}

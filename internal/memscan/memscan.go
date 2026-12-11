@@ -241,7 +241,8 @@ type scanState struct {
 	poolOrder  []*poolTagHit
 	poolCapped bool
 
-	kuser kuserInfo
+	kuser       kuserInfo
+	linuxBanner string
 
 	deep deepCarveState
 
@@ -510,6 +511,7 @@ func (st *scanState) scanSlice(b []byte, lo, hi int, base int64) {
 	st.scanYaraLite(b, lo, hi, base)
 	st.scanPoolTags(b, lo, hi, base)
 	st.scanKUserSharedData(b, lo, hi, base)
+	st.scanLinuxTriage(b, lo, hi, base)
 	st.scanDeepCarve(b, lo, hi, base)
 }
 
@@ -750,7 +752,13 @@ func (st *scanState) emitCoverage(size int64, usedExtents, suppliedExtents int, 
 		extra["kuser_system_time_utc"] = st.kuser.systemTimeUTC.Format(time.RFC3339Nano)
 		extra["kuser_shared_data_offset"] = fmt.Sprintf("0x%x", st.kuser.offset)
 		extra["kuser_nt_version"] = fmt.Sprintf("%d.%d", st.kuser.ntMajorVersion, st.kuser.ntMinorVersion)
+		if st.kuser.ntBuildNumber > 0 {
+			extra["kuser_nt_build_number"] = strconv.FormatUint(uint64(st.kuser.ntBuildNumber), 10)
+		}
 		extra["kuser_tz_bias_minutes"] = strconv.FormatInt(st.kuser.tzBiasMinutes, 10)
+	}
+	if st.linuxBanner != "" {
+		extra["linux_kernel_banner"] = clip(st.linuxBanner, 256)
 	}
 	extra["scan_note"] = "the scan covers the supplied extents only; partial means bytes were never read, not that they are empty"
 	if len(st.rep.Notes) > 0 {

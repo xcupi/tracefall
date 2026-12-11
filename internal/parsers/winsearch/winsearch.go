@@ -44,7 +44,7 @@ const (
 	maxESEBytes     = 4 << 30   // 4 GiB cap for Windows.edb
 	maxSQLiteBytes  = 512 << 20 // 512 MiB cap for SQLite copy
 	maxEmittedRows  = 25_000
-	maxSummaryRunes = 512
+	maxSummaryRunes = 4096
 )
 
 var (

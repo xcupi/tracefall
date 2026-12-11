@@ -660,11 +660,54 @@ func openDiskImage(paths []string) (image.Image, partition.Table, []openedVolume
 			} else {
 				notes = append(notes, fmt.Sprintf("partition %d is BitLocker-encrypted and cannot be read without its key: its contents are NOT part of this analysis", p.Index))
 			}
+		case "luks":
+			notes = append(notes, describeLUKSPartition(p.Index, p.Reader(img)))
+		case "linux_hibernation":
+			notes = append(notes, fmt.Sprintf("partition %d (%s) contains a Linux hibernation swap image (S1SUSPEND/S2SUSPEND): live memory pages (including potential disk-encryption keys) may reside inside this partition", p.Index, p.TypeName))
+		case "linux_swap":
+			notes = append(notes, fmt.Sprintf("partition %d (%s) is a Linux swap partition (SWAPSPACE2), so its contents are not mounted as a filesystem", p.Index, p.TypeName))
 		default:
 			notes = append(notes, fmt.Sprintf("partition %d (%s): file system %q is not read by Tracefall, so its contents are NOT part of this analysis", p.Index, p.TypeName, p.FS))
 		}
 	}
 	return img, tb, vols, notes, nil
+}
+
+// describeLUKSPartition reads a LUKS1/LUKS2 header (first 592 bytes) and
+// summarizes its encryption version, cipher, hash, and UUID for the image report.
+func describeLUKSPartition(partIdx int, r io.ReaderAt) string {
+	var hdr [592]byte
+	n, _ := r.ReadAt(hdr[:], 0)
+	if n < 8 || string(hdr[:6]) != "LUKS\xba\xbe" {
+		return fmt.Sprintf("partition %d is LUKS-encrypted and cannot be read without its key", partIdx)
+	}
+	ver := int(hdr[6])<<8 | int(hdr[7])
+	cstr := func(b []byte) string {
+		if i := strings.IndexByte(string(b), 0); i >= 0 {
+			b = b[:i]
+		}
+		return strings.TrimSpace(string(b))
+	}
+	switch ver {
+	case 1:
+		if n >= 208 {
+			cipher := cstr(hdr[8:40])
+			mode := cstr(hdr[40:72])
+			hashSpec := cstr(hdr[72:104])
+			volUUID := cstr(hdr[168:208])
+			return fmt.Sprintf("partition %d is LUKS1-encrypted (cipher=%s-%s, hash=%s, uuid=%s) and cannot be read without its passphrase or master key", partIdx, cipher, mode, hashSpec, volUUID)
+		}
+	case 2:
+		if n >= 208 {
+			label := cstr(hdr[24:72])
+			volUUID := cstr(hdr[168:208])
+			if label != "" {
+				return fmt.Sprintf("partition %d is LUKS2-encrypted (label=%q, uuid=%s) and cannot be read without its passphrase or master key", partIdx, label, volUUID)
+			}
+			return fmt.Sprintf("partition %d is LUKS2-encrypted (uuid=%s) and cannot be read without its passphrase or master key", partIdx, volUUID)
+		}
+	}
+	return fmt.Sprintf("partition %d is LUKS%d-encrypted and cannot be read without its key", partIdx, ver)
 }
 
 // diskEntry is one in-use file of a volume as the catalog sees it.
@@ -1068,6 +1111,7 @@ type diskExtractor struct {
 	// only for the exact name HIVE + suffix in the hive's own directory and
 	// volume, so a log of another hive, directory or volume is never reached.
 	logs          map[string][]companionLog
+	sqliteSidecars map[string][]companionLog
 	logsTruncated bool
 	// logCount is how many entries logs holds; companionIndexLimit is the cap
 	// that applied (maxCompanionIndex when the index was built).
@@ -1106,7 +1150,7 @@ func (s *Service) newDiskExtractor(caseID, collectionID string) (*diskExtractor,
 		return nil, err
 	}
 	x := &diskExtractor{svc: s, caseID: caseID, collectionID: collectionID, img: img, byPath: map[string]diskLocator{},
-		logs: map[string][]companionLog{}, companions: map[string][]model.HiveCompanion{}, companionIndexLimit: maxCompanionIndex}
+		logs: map[string][]companionLog{}, sqliteSidecars: map[string][]companionLog{}, companions: map[string][]model.HiveCompanion{}, companionIndexLimit: maxCompanionIndex}
 	registry := ingest.Registry()
 	for _, ov := range vols {
 		prefix := ov.pathPrefix()
@@ -1130,6 +1174,10 @@ func (s *Service) newDiskExtractor(caseID, collectionID string) (*diskExtractor,
 						lk := strings.ToLower(key)
 						x.logs[lk] = append(x.logs[lk], companionLog{path: key, loc: diskLocator{vol: ov.vol, record: f.Record}, size: e.Size})
 					}
+				}
+				if e.Stream == "" && sqliteSidecarName(f.Name) && len(x.sqliteSidecars) < x.companionIndexLimit {
+					lk := strings.ToLower(key)
+					x.sqliteSidecars[lk] = append(x.sqliteSidecars[lk], companionLog{path: key, loc: diskLocator{vol: ov.vol, record: f.Record}, size: e.Size})
 				}
 			}
 			// Index non-Zone.Identifier named NTFS Alternate Data Streams without extra I/O.
@@ -1182,6 +1230,7 @@ func (x *diskExtractor) extract(sf model.SourceFile) error {
 	if sf.ArtifactType == model.ArtifactRegistryHive {
 		x.extractCompanions(sf)
 	}
+	x.extractSQLiteSidecars(sf)
 	return nil
 }
 

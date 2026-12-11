@@ -16,6 +16,7 @@ type kuserInfo struct {
 	systemTimeUTC  time.Time
 	ntMajorVersion uint32
 	ntMinorVersion uint32
+	ntBuildNumber  uint32
 	tzBiasMinutes  int64
 }
 
@@ -36,6 +37,7 @@ func (st *scanState) scanKUserSharedData(b []byte, lo, hi int, base int64) {
 		kuserSysRootOff = 0x30
 		kuserSysTimeOff = 0x14
 		kuserTZBiasOff  = 0x20
+		kuserBuildOff   = 0x260
 		kuserMajorOff   = 0x26C
 		kuserMinorOff   = 0x270
 		kuserMinPageLen = 0x280
@@ -88,15 +90,24 @@ func (st *scanState) scanKUserSharedData(b []byte, lo, hi int, base int64) {
 				rawTZ := int64((uint64(tzHi1) << 32) | uint64(tzLow))
 				tzMin = rawTZ / 600_000_000
 			}
+			build := binary.LittleEndian.Uint32(b[pageStart+kuserBuildOff : pageStart+kuserBuildOff+4])
+			if build < 1000 || build > 100000 {
+				build = 0
+			}
 			st.kuser = kuserInfo{
 				found:          true,
 				offset:         base + int64(pageStart),
 				systemTimeUTC:  ts,
 				ntMajorVersion: major,
 				ntMinorVersion: minor,
+				ntBuildNumber:  build,
 				tzBiasMinutes:  tzMin,
 			}
-			st.note(fmt.Sprintf("KUSER_SHARED_DATA acquisition clock: %s (Windows %d.%d, offset 0x%x)", ts.Format(time.RFC3339), major, minor, st.kuser.offset))
+			if build > 0 {
+				st.note(fmt.Sprintf("KUSER_SHARED_DATA acquisition clock: %s (Windows %d.%d build %d, offset 0x%x)", ts.Format(time.RFC3339), major, minor, build, st.kuser.offset))
+			} else {
+				st.note(fmt.Sprintf("KUSER_SHARED_DATA acquisition clock: %s (Windows %d.%d, offset 0x%x)", ts.Format(time.RFC3339), major, minor, st.kuser.offset))
+			}
 			return
 		}
 	}

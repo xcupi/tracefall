@@ -116,7 +116,25 @@ func (Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (parser
 	etagBytes := b[headerLen+int(urlSize) : headerLen+int(urlSize)+int(hashSize)]
 	url, urlTerminated := utf16String(urlBytes)
 	etag, etagTerminated := utf16String(etagBytes)
-	verified := headerLen+int(urlSize)+int(hashSize) == len(b) && urlTerminated && (hashSize == 0 || etagTerminated)
+	actualURLSize := int(urlSize)
+	urlLenMismatch := false
+	if !urlTerminated && headerLen+int(urlSize)+int(hashSize) < len(b) {
+		// Some CryptoAPI entries record a declared urlSize shorter than the
+		// NUL-terminated UTF-16LE URL stored immediately after the header.
+		// Recover the complete NUL-terminated URL and following ETag when
+		// they fit cleanly inside the file, while keeping layout_verified=false
+		// so the header discrepancy remains visible.
+		if nulEnd := findUTF16NulEnd(b[headerLen:], maxURLBytes); nulEnd > int(urlSize) &&
+			headerLen+nulEnd+int(hashSize) <= len(b) {
+			actualURLSize = nulEnd
+			urlBytes = b[headerLen : headerLen+actualURLSize]
+			etagBytes = b[headerLen+actualURLSize : headerLen+actualURLSize+int(hashSize)]
+			url, urlTerminated = utf16String(urlBytes)
+			etag, etagTerminated = utf16String(etagBytes)
+			urlLenMismatch = true
+		}
+	}
+	verified := !urlLenMismatch && headerLen+int(urlSize)+int(hashSize) == len(b) && urlTerminated && (hashSize == 0 || etagTerminated)
 
 	name := filepath.Base(absPath)
 	extra := map[string]string{
@@ -130,7 +148,11 @@ func (Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (parser
 	if e := strings.Trim(etag, `"`); e != "" {
 		extra["etag"] = e
 	}
-	if !verified {
+	if urlLenMismatch {
+		extra["url_size_header"] = strconv.FormatUint(uint64(urlSize), 10)
+		extra["url_size_actual"] = strconv.Itoa(actualURLSize)
+		extra["layout_note"] = fmt.Sprintf("header declared urlSize=%d bytes, but the NUL-terminated UTF-16LE URL is %d bytes (header+URL+ETag=%d of %d bytes); recovered full URL and ETag", urlSize, actualURLSize, headerLen+actualURLSize+int(hashSize), len(b))
+	} else if !verified {
 		extra["layout_note"] = fmt.Sprintf("the parts account for %d of %d bytes or the URL or ETag is not terminated; nothing beyond the URL and ETag was interpreted", headerLen+int(urlSize)+int(hashSize), len(b))
 	}
 	if t, ok := fileTime(binary.LittleEndian.Uint64(b[88:96])); ok {
@@ -235,6 +257,20 @@ func utf16String(b []byte) (string, bool) {
 		u = u[:len(u)-1]
 	}
 	return string(utf16.Decode(u)), terminated
+}
+
+// findUTF16NulEnd returns the byte length up to and including the first UTF-16LE
+// NUL terminator (0x00, 0x00) at an even offset within limit bytes, or 0.
+func findUTF16NulEnd(b []byte, limit int) int {
+	if limit > len(b) {
+		limit = len(b)
+	}
+	for i := 0; i+1 < limit; i += 2 {
+		if b[i] == 0 && b[i+1] == 0 {
+			return i + 2
+		}
+	}
+	return 0
 }
 
 // fileTime converts a FILETIME, treating zero and implausible years as absent.

@@ -52,6 +52,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -476,7 +477,7 @@ func parseDestList(b []byte, lim Limits) (version uint32, declared, pinned int, 
 			warnings = append(warnings, fmt.Sprintf("the DestList stopped at the %d-row limit", lim.MaxEntries))
 			break
 		}
-		row, size, ok := decodeDestListRow(b[pos:], fixed, trailing, i)
+		row, size, ok := decodeDestListRow(b[pos:], version, fixed, trailing, i)
 		if !ok {
 			warnings = append(warnings, fmt.Sprintf(
 				"a DestList row at offset %d could not be decoded; the rows after it were not read", pos))
@@ -497,7 +498,7 @@ func parseDestList(b []byte, lim Limits) (version uint32, declared, pinned int, 
 // Every field is validated before the row is accepted. A row whose path
 // length does not fit, or whose entry number is implausible, is rejected
 // rather than emitted with fields read from the wrong offsets.
-func decodeDestListRow(b []byte, fixed, trailing, position int) (DestListEntry, int, bool) {
+func decodeDestListRow(b []byte, version uint32, fixed, trailing, position int) (DestListEntry, int, bool) {
 	if len(b) < fixed+2 {
 		return DestListEntry{}, 0, false
 	}
@@ -510,11 +511,14 @@ func decodeDestListRow(b []byte, fixed, trailing, position int) (DestListEntry, 
 		return DestListEntry{}, 0, false
 	}
 
+	rawAccess := binary.LittleEndian.Uint32(b[0x60:0x64])
+	accessCount := decodeDestListAccessCount(version, rawAccess)
+
 	e := DestListEntry{
 		MRUPosition: position,
 		Hostname:    trimNul(string(b[0x48:0x58])),
 		EntryNumber: binary.LittleEndian.Uint32(b[0x58:0x5C]),
-		AccessCount: binary.LittleEndian.Uint32(b[0x60:0x64]),
+		AccessCount: accessCount,
 	}
 	e.StreamName = fmt.Sprintf("%x", e.EntryNumber)
 	e.LastRecordedAccess = fileTime(binary.LittleEndian.Uint64(b[0x64:0x6C]))
@@ -527,6 +531,21 @@ func decodeDestListRow(b []byte, fixed, trailing, position int) (DestListEntry, 
 	e.Pinned = binary.LittleEndian.Uint32(b[0x6C:0x70]) != 0xFFFFFFFF
 	e.Path = safeString(decodeUTF16(b[fixed+2 : fixed+2+pathChars*2]))
 	return e, total, true
+}
+
+// decodeDestListAccessCount decodes the 4-byte access counter at DestList row
+// offset 0x60. Windows 7/8 (DestList v1) stores a uint32 count; Windows 10/11
+// (DestList v3/v4) stores an IEEE-754 float32 (e.g. 0x3F800000 = 1.0,
+// 0x40A00000 = 5.0). Values below 0x3F000000 (0.5f) are treated as integer
+// counts so legacy/synthetic integer encodings remain intact.
+func decodeDestListAccessCount(version, raw uint32) uint32 {
+	if version >= 3 && raw >= 0x3F000000 {
+		f := float64(math.Float32frombits(raw))
+		if !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 && f <= 1e9 {
+			return uint32(math.Round(f))
+		}
+	}
+	return raw
 }
 
 // parseCustom reads a Custom Destinations file.
