@@ -220,6 +220,37 @@ func TestApplicationChannel_QuickAssist_Msi_Crash(t *testing.T) {
 		}
 	}
 
+	// Native Application.evtx StringArray format stored in Data1
+	ev1033Arr, ok := g02Direct(winevent.Input{
+		Channel:  "Application",
+		Provider: "MsiInstaller",
+		EventID:  1033,
+		Data:     map[string]string{"Data1": "Install, 3.32.3, 1033, 0, AcmeVendor, (NULL)"},
+	})
+	if !ok || ev1033Arr.Extra["product_name"] != "Install" || ev1033Arr.Extra["product_version"] != "3.32.3" ||
+		ev1033Arr.Extra["product_language"] != "1033" || ev1033Arr.Extra["install_status"] != "0" ||
+		ev1033Arr.Extra["manufacturer"] != "AcmeVendor" {
+		t.Fatalf("MsiInstaller 1033 StringArray fields wrong: ok=%v extra=%+v", ok, ev1033Arr.Extra)
+	}
+	ev1040Arr, ok := g02Direct(winevent.Input{
+		Channel:  "Application",
+		Provider: "MsiInstaller",
+		EventID:  1040,
+		Data:     map[string]string{"Data1": `C:\Users\alice\Downloads\setup.msi, 9888, (NULL), (NULL), (NULL), (NULL)`},
+	})
+	if !ok || ev1040Arr.FilePath != `C:\Users\alice\Downloads\setup.msi` || ev1040Arr.PID != 9888 {
+		t.Fatalf("MsiInstaller 1040 StringArray fields wrong: ok=%v file=%q pid=%d", ok, ev1040Arr.FilePath, ev1040Arr.PID)
+	}
+	ev11707Arr, ok := g02Direct(winevent.Input{
+		Channel:  "Application",
+		Provider: "MsiInstaller",
+		EventID:  11707,
+		Data:     map[string]string{"Data1": "Product: Install -- Installation completed successfully., (NULL), (NULL), (NULL), (NULL), (NULL)"},
+	})
+	if !ok || ev11707Arr.Extra["product_name"] != "Install" {
+		t.Fatalf("MsiInstaller 11707 StringArray fields wrong: ok=%v extra=%+v", ok, ev11707Arr.Extra)
+	}
+
 	// Application Error 1000
 	ev1000, ok := g02Direct(winevent.Input{
 		Channel:  "Application",

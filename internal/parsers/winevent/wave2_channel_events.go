@@ -249,6 +249,66 @@ func normalizeQuickAssistEvent(ev *model.Event, in Input) (handled, mapped bool)
 	return true, true
 }
 
+// msiPositionalArgs extracts positional parameters for MsiInstaller events.
+// Native Windows Application.evtx stores MsiInstaller positional strings as a
+// single BinXML StringArray rendered into Data1 as comma-separated values
+// (e.g. "Install, 3.32.3, 1033, 0, Vendor, (NULL)" or
+// "C:\Users\alice\setup.msi, 9888, (NULL), (NULL), (NULL), (NULL)").
+// EvtxECmd CSV exports and named payloads instead populate param1..param6 or
+// Data1..Data6 separately.
+func msiPositionalArgs(p map[string]string) []string {
+	clean := func(v string) string {
+		v = strings.TrimSpace(v)
+		if strings.EqualFold(v, "(null)") {
+			return ""
+		}
+		return v
+	}
+	if p["param2"] != "" || p["Data2"] != "" {
+		return []string{
+			clean(firstNonEmpty(p["param1"], p["Data1"])),
+			clean(firstNonEmpty(p["param2"], p["Data2"])),
+			clean(firstNonEmpty(p["param3"], p["Data3"])),
+			clean(firstNonEmpty(p["param4"], p["Data4"])),
+			clean(firstNonEmpty(p["param5"], p["Data5"])),
+			clean(firstNonEmpty(p["param6"], p["Data6"])),
+		}
+	}
+	raw := strings.TrimSpace(firstNonEmpty(p["Data1"], p["param1"]))
+	if raw == "" {
+		return nil
+	}
+	if strings.Contains(raw, ", (NULL)") || strings.Count(raw, ", ") >= 3 {
+		parts := strings.Split(raw, ", ")
+		out := make([]string, len(parts))
+		for i, part := range parts {
+			out[i] = clean(part)
+		}
+		return out
+	}
+	return []string{clean(raw)}
+}
+
+func msiArg(args []string, idx int) string {
+	if idx < 0 || idx >= len(args) {
+		return ""
+	}
+	return args[idx]
+}
+
+func extractMsi11707ProductName(s string) string {
+	s = strings.TrimSpace(s)
+	const prefix = "Product:"
+	if len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
+		rest := strings.TrimSpace(s[len(prefix):])
+		if sep := strings.Index(rest, " -- "); sep > 0 {
+			return strings.TrimSpace(rest[:sep])
+		}
+		return rest
+	}
+	return s
+}
+
 func normalizeMsiInstallerEvent(ev *model.Event, in Input) (handled, mapped bool) {
 	var action string
 	switch in.EventID {
@@ -265,25 +325,40 @@ func normalizeMsiInstallerEvent(ev *model.Event, in Input) (handled, mapped bool
 	}
 
 	p := in.Data
+	args := msiPositionalArgs(p)
+	isStringArray := p["param2"] == "" && p["Data2"] == "" && len(args) >= 4
+
 	ev.EventType = model.EventPackageChange
 	ev.Extra["installer"] = "MsiInstaller"
 	ev.Extra["action"] = action
 
-	var productName, productVer, manufacturer, msiPath, status string
+	var productName, productVer, productLang, manufacturer, msiPath, status string
 	var clientPID int64
 	switch in.EventID {
 	case 1033:
-		productName = firstNonEmpty(p["ProductName"], p["param1"], p["Data1"])
-		productVer = firstNonEmpty(p["ProductVersion"], p["param2"], p["Data2"])
-		manufacturer = firstNonEmpty(p["Manufacturer"], p["param4"], p["Data4"])
-		status = firstNonEmpty(p["Status"], p["param5"], p["Data5"])
-		msiPath = firstNonEmpty(p["MsiPath"], p["PackagePath"], p["param6"])
+		productName = firstNonEmpty(p["ProductName"], msiArg(args, 0))
+		productVer = firstNonEmpty(p["ProductVersion"], msiArg(args, 1))
+		if isStringArray {
+			// Native Windows MsiInstaller 1033 StringArray order:
+			// %1=ProductName, %2=ProductVersion, %3=ProductLanguage,
+			// %4=InstallationStatus, %5=Manufacturer
+			productLang = msiArg(args, 2)
+			status = firstNonEmpty(p["Status"], msiArg(args, 3))
+			manufacturer = firstNonEmpty(p["Manufacturer"], msiArg(args, 4))
+			msiPath = firstNonEmpty(p["MsiPath"], p["PackagePath"], msiArg(args, 5))
+		} else {
+			productLang = firstNonEmpty(p["ProductLanguage"], msiArg(args, 2))
+			manufacturer = firstNonEmpty(p["Manufacturer"], p["param4"], p["Data4"])
+			status = firstNonEmpty(p["Status"], p["param5"], p["Data5"])
+			msiPath = firstNonEmpty(p["MsiPath"], p["PackagePath"], p["param6"])
+		}
 	case 1040, 1042:
-		msiPath = firstNonEmpty(p["MsiPath"], p["PackagePath"], p["param1"], p["Data1"])
-		clientPID = normalize.Int64(firstNonEmpty(p["ClientProcessId"], p["param2"], p["Data2"]))
+		msiPath = firstNonEmpty(p["MsiPath"], p["PackagePath"], msiArg(args, 0))
+		clientPID = normalize.Int64(firstNonEmpty(p["ClientProcessId"], msiArg(args, 1)))
 		productName = p["ProductName"]
 	case 11707:
-		productName = firstNonEmpty(p["ProductName"], p["param1"], p["Data1"])
+		raw11707 := firstNonEmpty(p["ProductName"], msiArg(args, 0))
+		productName = extractMsi11707ProductName(raw11707)
 		productVer = p["ProductVersion"]
 		msiPath = firstNonEmpty(p["MsiPath"], p["PackagePath"])
 		status = "0"
@@ -302,6 +377,7 @@ func normalizeMsiInstallerEvent(ev *model.Event, in Input) (handled, mapped bool
 	}
 	setExtra(ev, "product_name", truncateExtra(productName, wave2MaxFieldLen))
 	setExtra(ev, "product_version", productVer)
+	setExtra(ev, "product_language", productLang)
 	setExtra(ev, "manufacturer", truncateExtra(manufacturer, wave2MaxFieldLen))
 	setExtra(ev, "msi_path", truncateExtra(msiPath, wave2MaxFieldLen))
 	setExtra(ev, "install_status", status)

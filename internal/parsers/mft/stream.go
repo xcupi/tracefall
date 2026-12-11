@@ -214,7 +214,7 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 			if err != nil {
 				return err
 			}
-			tier := classifyMFTOverflowTier(full, n.Name, timestomped, hasMotWURL)
+			tier := classifyMFTOverflowTier(full, n.Name, timestomped, hasMotWURL, r.DataResident)
 			if tier == mftOverflowTierNone {
 				overflowFiltered++
 				cov.Unmapped++
@@ -255,7 +255,9 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 		preview := rr.extractPreview(r, n.Name)
 		events, raw := p.eventsFor(r, n, full, complete, filepath.Base(path), preview)
 		for i := range events {
-			events[i].Extra["mft_record_offset"] = strconv.FormatUint(r.RecordNumber*uint64(d.stride), 10)
+			off := r.RecordNumber * uint64(d.stride)
+			events[i].Extra["mft_record_offset"] = strconv.FormatUint(off, 10)
+			events[i].Extra["mft_record_offset_hex"] = fmt.Sprintf("0x%x", off)
 			events[i].Extra["mft_record_size"] = strconv.Itoa(d.stride)
 		}
 		if len(batch.Events)+len(events) > 128 {
@@ -304,7 +306,9 @@ func (p Parser) ParseStream(ctx context.Context, path string, _ parsers.ParseCon
 				continue
 			}
 			for i := range events {
-				events[i].Extra["mft_record_offset"] = strconv.FormatUint(item.rec.RecordNumber*uint64(d.stride), 10)
+				off := item.rec.RecordNumber * uint64(d.stride)
+				events[i].Extra["mft_record_offset"] = strconv.FormatUint(off, 10)
+				events[i].Extra["mft_record_offset_hex"] = fmt.Sprintf("0x%x", off)
 				events[i].Extra["mft_record_size"] = strconv.Itoa(d.stride)
 				events[i].Extra["mft_overflow_priority"] = "true"
 			}

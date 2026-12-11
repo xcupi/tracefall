@@ -49,6 +49,7 @@ func TestStreamBoundedParity(t *testing.T) {
 	// source bytes remain identical for a valid, sequence-matching tree.
 	for i := range got.Events {
 		delete(got.Events[i].Extra, "mft_record_offset")
+		delete(got.Events[i].Extra, "mft_record_offset_hex")
 		delete(got.Events[i].Extra, "mft_record_size")
 	}
 	if !reflect.DeepEqual(got, legacy) {

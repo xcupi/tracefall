@@ -503,3 +503,25 @@ func TestPriorityOverflow_RetainsRecentHighRiskUserArtifactsAtHighRecordNumbers(
 		}
 	}
 }
+
+func TestClassifyMFTOverflowTier_ResidentScriptsUnderProgramFiles(t *testing.T) {
+	// Small resident scripts staged under Program Files (e.g., by an MSI installer
+	// or sideloaded browser extension) must receive HighRisk overflow retention.
+	if got := classifyMFTOverflowTier(`\Program Files (x86)\Vendor\Install\run.cmd`, "run.cmd", false, false, true); got != mftOverflowTierHighRisk {
+		t.Errorf("resident .cmd under Program Files (x86): got tier %d, want %d", got, mftOverflowTierHighRisk)
+	}
+	if got := classifyMFTOverflowTier(`\Program Files (x86)\Vendor\Install\ext\content.js`, "content.js", false, false, true); got != mftOverflowTierHighRisk {
+		t.Errorf("resident .js under Program Files (x86): got tier %d, want %d", got, mftOverflowTierHighRisk)
+	}
+	// Non-resident generic DLL under Program Files should remain excluded in overflow mode.
+	if got := classifyMFTOverflowTier(`\Program Files (x86)\Vendor\Install\lib.dll`, "lib.dll", false, false, false); got != mftOverflowTierNone {
+		t.Errorf("non-resident .dll under Program Files (x86): got tier %d, want %d", got, mftOverflowTierNone)
+	}
+	// OS system directories and WinSxS must stay suppressed even for resident scripts.
+	if got := classifyMFTOverflowTier(`\Windows\System32\helper.js`, "helper.js", false, false, true); got != mftOverflowTierNone {
+		t.Errorf("resident .js under Windows\\System32: got tier %d, want %d", got, mftOverflowTierNone)
+	}
+	if got := classifyMFTOverflowTier(`\Windows\WinSxS\pkg\init.cmd`, "init.cmd", false, false, true); got != mftOverflowTierNone {
+		t.Errorf("resident .cmd under WinSxS: got tier %d, want %d", got, mftOverflowTierNone)
+	}
+}

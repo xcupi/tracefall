@@ -187,7 +187,7 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 				return nil
 			}
 			fullPath, complete := index.Path(name.ParentRef, name.Name)
-			tier := classifyMFTOverflowTier(fullPath, name.Name, timestomped, hasMotWURL)
+			tier := classifyMFTOverflowTier(fullPath, name.Name, timestomped, hasMotWURL, r.DataResident)
 			if tier == mftOverflowTierNone {
 				return nil
 			}

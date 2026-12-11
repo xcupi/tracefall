@@ -33,6 +33,18 @@ var (
 		".kirbi":  true,
 		".ccache": true,
 	}
+	mftResidentScriptExts = map[string]bool{
+		".cmd":  true,
+		".bat":  true,
+		".ps1":  true,
+		".psm1": true,
+		".vbs":  true,
+		".vbe":  true,
+		".js":   true,
+		".jse":  true,
+		".hta":  true,
+		".wsf":  true,
+	}
 	mftHighRiskDirs = []string{
 		`\startup\`,
 		`\downloads\`,
@@ -52,7 +64,7 @@ var (
 
 // classifyMFTOverflowTier assigns an overflow priority tier (0 = ineligible,
 // 1..3 = increasing retention priority) for a non-directory MFT record.
-func classifyMFTOverflowTier(fullPath, fileName string, timestomped, hasMotWURL bool) uint8 {
+func classifyMFTOverflowTier(fullPath, fileName string, timestomped, hasMotWURL, dataResident bool) uint8 {
 	normPath := strings.ToLower(strings.ReplaceAll(fullPath, "/", `\`))
 	if strings.Contains(normPath, `\windows\winsxs\`) {
 		return mftOverflowTierNone
@@ -69,6 +81,17 @@ func classifyMFTOverflowTier(fullPath, fileName string, timestomped, hasMotWURL 
 	}
 	ext := strings.ToLower(filepath.Ext(lowerName))
 	if mftHighRiskGlobalExts[ext] {
+		return mftOverflowTierHighRisk
+	}
+	if dataResident && mftResidentScriptExts[ext] &&
+		!strings.Contains(normPath, `\windows\system32\`) &&
+		!strings.Contains(normPath, `\windows\syswow64\`) &&
+		!strings.Contains(normPath, `\windows\servicing\`) &&
+		!strings.Contains(normPath, `\windows\installer\`) {
+		// Small resident script payloads (e.g. .cmd/.bat/.ps1/.js/.vbs staged
+		// under Program Files or third-party app directories by installers or
+		// sideloaded extensions) carry high DFIR value and embed their full
+		// content directly inside the $MFT record.
 		return mftOverflowTierHighRisk
 	}
 	if mftPriorityGlobalExts[ext] {
