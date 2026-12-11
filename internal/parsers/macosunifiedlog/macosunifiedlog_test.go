@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pierrec/lz4/v4"
+
 	"tracefall/internal/model"
 	"tracefall/internal/parsers"
 )
@@ -784,4 +786,130 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func TestParseTraceV3CompressedFirehoseAndSimpleDump(t *testing.T) {
+	// Build a valid 0x1000 header with timebase 1/1 (1 ns/tick), continuous_time=10_000_000_000,
+	// wall_clock_utc = 2025-03-08T10:00:00Z.
+	const (
+		wallSec = uint64(1741428000)
+		hdrCT   = uint64(10_000_000_000)
+	)
+	hdr := buildSyntheticTraceV3(t, wallSec, 0, 0, 0, "24D81", "Mac15,6", "/var/db/timezone/zoneinfo/UTC", nil)
+	// Patch header continuous_time and timebase 1/1 into the 0x1000 header chunk.
+	binary.LittleEndian.PutUint32(hdr[16:20], 1)
+	binary.LittleEndian.PutUint32(hdr[20:24], 1)
+	binary.LittleEndian.PutUint64(hdr[24:32], hdrCT)
+
+	// Build a 0x6001 Firehose v2 subchunk containing:
+	// - 1 tracepoint at base_ct + 5s (hdrCT + 5s) with a sudo COMMAND string (plus a secret token to test redaction)
+	// - private string area with a TCCDProcess security string
+	tpPayload := []byte("alice : TTY=ttys000 ; PWD=/Users/alice ; USER=root ; COMMAND=/usr/bin/dscl --token=supersecret123\x00")
+	privStrings := []byte("TCCDProcess[pid:412]: kTCCServiceSystemPolicyAllFiles granted to /usr/local/bin/backup\x00")
+	tpSectionLen := 16 + 24 + len(tpPayload)
+	if rem := tpSectionLen % 8; rem != 0 {
+		tpSectionLen += 8 - rem
+	}
+	fhBody := make([]byte, 16+tpSectionLen+len(privStrings))
+	binary.LittleEndian.PutUint32(fhBody[8:12], 512) // proc PID
+	binary.LittleEndian.PutUint16(fhBody[16:18], uint16(tpSectionLen))
+	binary.LittleEndian.PutUint64(fhBody[24:32], hdrCT+2_000_000_000) // base_ct = +2s
+	// Tracepoint header at offset 32: ct_delta = +3s (total +5s from hdrCT)
+	binary.LittleEndian.PutUint32(fhBody[32+16:32+20], 3_000_000_000)
+	binary.LittleEndian.PutUint16(fhBody[32+20:32+22], 0)
+	binary.LittleEndian.PutUint16(fhBody[32+22:32+24], uint16(len(tpPayload)))
+	copy(fhBody[32+24:], tpPayload)
+	copy(fhBody[16+tpSectionLen:], privStrings)
+
+	// Build a 0x6002 Simpledump subchunk at +10s with AppTranslocation string.
+	sdMsg := []byte("AppTranslocation: translocating /Applications/VendorTool.app to /private/var/folders/xx/AppTranslocation\x00")
+	sdBody := make([]byte, 32+len(sdMsg))
+	binary.LittleEndian.PutUint32(sdBody[8:12], 777)
+	binary.LittleEndian.PutUint64(sdBody[16:24], hdrCT+10_000_000_000)
+	copy(sdBody[32:], sdMsg)
+
+	var decomp bytes.Buffer
+	writeSub := func(tag uint32, body []byte) {
+		var sh [16]byte
+		binary.LittleEndian.PutUint32(sh[0:4], tag)
+		binary.LittleEndian.PutUint32(sh[4:8], 0x11)
+		binary.LittleEndian.PutUint64(sh[8:16], uint64(len(body)))
+		decomp.Write(sh[:])
+		decomp.Write(body)
+		if rem := len(body) % 8; rem != 0 {
+			decomp.Write(make([]byte, 8-rem))
+		}
+	}
+	writeSub(traceV3TagSimpleDump, fhBody)
+	writeSub(traceV3TagStateDump, sdBody)
+
+	rawSub := decomp.Bytes()
+	compBuf := make([]byte, lz4.CompressBlockBound(len(rawSub)))
+	cn, err := lz4.CompressBlock(rawSub, compBuf, nil)
+	if err != nil || cn <= 0 {
+		t.Fatalf("lz4.CompressBlock failed: n=%d err=%v", cn, err)
+	}
+	var bv41 bytes.Buffer
+	bv41.WriteString("bv41")
+	_ = binary.Write(&bv41, binary.LittleEndian, uint32(len(rawSub)))
+	_ = binary.Write(&bv41, binary.LittleEndian, uint32(cn))
+	bv41.Write(compBuf[:cn])
+	bv41.WriteString("bv4$")
+
+	var fileBuf bytes.Buffer
+	fileBuf.Write(hdr)
+	var chdr [16]byte
+	binary.LittleEndian.PutUint32(chdr[0:4], traceV3TagChunkData)
+	binary.LittleEndian.PutUint32(chdr[4:8], 0x11)
+	binary.LittleEndian.PutUint64(chdr[8:16], uint64(bv41.Len()))
+	fileBuf.Write(chdr[:])
+	fileBuf.Write(bv41.Bytes())
+
+	path := filepath.Join(t.TempDir(), "0000000000000002.tracev3")
+	if err := os.WriteFile(path, fileBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := New()
+	var gotEvents []model.Event
+	cov, err := p.ParseStream(context.Background(), path, parsers.ParseContext{EvidencePath: "Persist/0000000000000002.tracev3"}, func(b parsers.ParseResult) error {
+		gotEvents = append(gotEvents, b.Events...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ParseStream: %v", err)
+	}
+	if cov.Mapped != len(gotEvents) || len(gotEvents) != 4 {
+		t.Fatalf("got %d events (mapped=%d), want 4 (1 header + 3 extracted)", len(gotEvents), cov.Mapped)
+	}
+	if gotEvents[0].Extra["log_format"] != "tracev3_header" || gotEvents[0].Extra["extracted_security_records"] != "3" {
+		t.Fatalf("header event unexpected: %+v", gotEvents[0].Extra)
+	}
+
+	var sawSudo, sawTCC, sawTransloc bool
+	wantSudoTS := time.Unix(int64(wallSec)+5, 0).UTC()
+	wantTranslocTS := time.Unix(int64(wallSec)+10, 0).UTC()
+	for _, ev := range gotEvents[1:] {
+		if ev.EventType == model.EventSudoCommand {
+			sawSudo = true
+			if !ev.Timestamp.Equal(wantSudoTS) {
+				t.Errorf("sudo Timestamp = %v, want %v", ev.Timestamp, wantSudoTS)
+			}
+			if strings.Contains(ev.CommandLine, "supersecret123") || !strings.Contains(ev.CommandLine, redactedPlaceholder) {
+				t.Errorf("sudo command secret was not redacted: %q", ev.CommandLine)
+			}
+		}
+		if ev.Extra["security_domain"] == "tcc_privacy" && ev.ProcessName == "tccd" {
+			sawTCC = true
+		}
+		if ev.Extra["security_domain"] == "gatekeeper_execution" && strings.Contains(ev.Extra["message"], "AppTranslocation") {
+			sawTransloc = true
+			if !ev.Timestamp.Equal(wantTranslocTS) {
+				t.Errorf("translocation Timestamp = %v, want %v", ev.Timestamp, wantTranslocTS)
+			}
+		}
+	}
+	if !sawSudo || !sawTCC || !sawTransloc {
+		t.Fatalf("missing expected extracted records: sudo=%v tcc=%v transloc=%v", sawSudo, sawTCC, sawTransloc)
+	}
 }

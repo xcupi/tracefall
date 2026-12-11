@@ -111,6 +111,12 @@ var (
 	suSuccess    = regexp.MustCompile(`^Successful su for (\S+) by (\S+)$`)
 	suFailed     = regexp.MustCompile(`^FAILED su for (\S+) by (\S+)$`)
 
+	// macOS system.log patterns (bootlog, shutdown, sshd [priv], loginwindow/login/sessionlogoutd).
+	macosBootTime     = regexp.MustCompile(`^BOOT_TIME\s+([0-9]{9,12})\s+([0-9]{1,6})\b`)
+	macosShutdownTime = regexp.MustCompile(`^SHUTDOWN_TIME:\s+([0-9]{9,12})\s+([0-9]{1,6})\b`)
+	macosSSHDPrivProc = regexp.MustCompile(`^([^\s:\[]+)\s+\[priv\]\[([0-9]+)\]:\s+(USER_PROCESS|DEAD_PROCESS):\s+([0-9]+)\s+(\S+)`)
+	macosSessionProc  = regexp.MustCompile(`^(USER_PROCESS|DEAD_PROCESS):\s+([0-9]+)\s+(\S+)`)
+
 	kvSRC   = regexp.MustCompile(`\bSRC=([^\s]+)`)
 	kvDST   = regexp.MustCompile(`\bDST=([^\s]+)`)
 	kvDPT   = regexp.MustCompile(`\bDPT=([0-9]+)`)
@@ -134,19 +140,20 @@ func New() *Parser { return &Parser{} }
 func (Parser) Name() string         { return parserName }
 func (Parser) ArtifactType() string { return model.ArtifactSyslog }
 
-// Detect matches the plain system logs (syslog, daemon.log, kern.log, messages)
-// and their uncompressed rotations. Compressed rotations (.gz, .bz2, .xz) are
-// not claimed; ConfirmContent verifies the leading bytes match syslog lines.
+// Detect matches the plain system logs (syslog, daemon.log, kern.log, messages,
+// and macOS system.log) and their uncompressed rotations. Compressed rotations
+// (.gz, .bz2, .xz) are not claimed; ConfirmContent verifies the leading bytes
+// match syslog lines.
 func (Parser) Detect(relPath string) bool {
 	base := filepath.Base(strings.ReplaceAll(relPath, `\`, "/"))
 	switch strings.ToLower(base) {
-	case "syslog", "daemon.log", "kern.log", "messages":
+	case "syslog", "daemon.log", "kern.log", "messages", "system.log":
 		return true
 	}
 	return syslogRotation.MatchString(base)
 }
 
-var syslogRotation = regexp.MustCompile(`(?i)^(?:syslog|daemon\.log|kern\.log|messages)(?:\.[0-9]+|-[0-9]{8})$`)
+var syslogRotation = regexp.MustCompile(`(?i)^(?:syslog|daemon\.log|kern\.log|messages|system\.log)(?:\.[0-9]+|-[0-9]{8})$`)
 
 // DetectContent returns false: syslog has no unique file signature, so
 // content-only sniffing would steal auth.log or other syslog-formatted logs.
@@ -345,6 +352,74 @@ func (p Parser) ParseStream(ctx context.Context, absPath string, pc parsers.Pars
 				User:        c[1],
 				CommandLine: strings.TrimSpace(c[2]),
 				Confidence:  0.9,
+			}
+		case "bootlog":
+			m := macosBootTime.FindStringSubmatch(msg)
+			if m == nil {
+				cov.Unmapped++
+				goto nextLine
+			}
+			ts, ok := parseUnixSecUsec(m[1], m[2])
+			if !ok {
+				cov.Unmapped++
+				goto nextLine
+			}
+			extra["timestamp_known"] = "true"
+			extra["timestamp_basis"] = "macOS bootlog BOOT_TIME Unix epoch seconds and microseconds"
+			delete(extra, "timestamp_partial")
+			extra["action"] = "system_boot"
+			extra["boot_epoch"] = m[1]
+			ev = model.Event{
+				Timestamp:   ts,
+				EventType:   model.EventSystemBoot,
+				ProcessName: "bootlog",
+				Confidence:  0.95,
+			}
+		case "shutdown":
+			m := macosShutdownTime.FindStringSubmatch(msg)
+			if m == nil {
+				cov.Unmapped++
+				goto nextLine
+			}
+			ts, ok := parseUnixSecUsec(m[1], m[2])
+			if !ok {
+				cov.Unmapped++
+				goto nextLine
+			}
+			extra["timestamp_known"] = "true"
+			extra["timestamp_basis"] = "macOS shutdown SHUTDOWN_TIME Unix epoch seconds and microseconds"
+			delete(extra, "timestamp_partial")
+			extra["category"] = "system_shutdown"
+			extra["action"] = "system_shutdown"
+			extra["program"] = "shutdown"
+			extra["shutdown_epoch"] = m[1]
+			extra["message"] = clip(msg, 500)
+			ev = model.Event{
+				Timestamp:   ts,
+				EventType:   model.EventServiceMessage,
+				ProcessName: "shutdown",
+				Confidence:  0.95,
+			}
+		case "loginwindow", "login", "sessionlogoutd":
+			m := macosSessionProc.FindStringSubmatch(msg)
+			if m == nil {
+				cov.Unmapped++
+				goto nextLine
+			}
+			evType := model.EventLogonSuccess
+			action := "session_started"
+			if m[1] == "DEAD_PROCESS" {
+				evType = model.EventLogoff
+				action = "session_ended"
+			}
+			extra["action"] = action
+			extra["session_state"] = m[1]
+			extra["session_pid"] = m[2]
+			extra["tty"] = m[3]
+			ev = model.Event{
+				EventType:   evType,
+				ProcessName: baseProg,
+				Confidence:  0.85,
 			}
 		case "sshd", "sshd-session":
 			parsed, ok := parseSSHEvent(baseProg, msg, extra)
@@ -680,7 +755,40 @@ func parseSSHEvent(proc, msg string, extra map[string]string) (model.Event, bool
 			Confidence:    0.9,
 		}, true
 	}
+	if m := macosSSHDPrivProc.FindStringSubmatch(msg); m != nil {
+		evType := model.EventLogonSuccess
+		action := "ssh_session_started"
+		outcome := "success"
+		if m[3] == "DEAD_PROCESS" {
+			evType = model.EventLogoff
+			action = "ssh_session_ended"
+		}
+		extra["action"] = action
+		extra["session_state"] = m[3]
+		extra["sshd_priv_pid"] = m[2]
+		extra["session_pid"] = m[4]
+		extra["tty"] = m[5]
+		extra["outcome"] = outcome
+		return model.Event{
+			EventType:   evType,
+			User:        m[1],
+			ProcessName: proc,
+			Confidence:  0.9,
+		}, true
+	}
 	return model.Event{}, false
+}
+
+func parseUnixSecUsec(secStr, usecStr string) (time.Time, bool) {
+	sec, err := strconv.ParseInt(secStr, 10, 64)
+	if err != nil || sec < 946684800 || sec > 4102444800 {
+		return time.Time{}, false
+	}
+	usec, err := strconv.ParseInt(usecStr, 10, 64)
+	if err != nil || usec < 0 || usec >= 1_000_000 {
+		usec = 0
+	}
+	return time.Unix(sec, usec*1000).UTC(), true
 }
 
 func populateFirewallFields(ev *model.Event, msg string, extra map[string]string) {

@@ -588,3 +588,46 @@ func TestContainerNested_RecursiveZipDepthCappedAtTwo(t *testing.T) {
 		t.Fatalf("depth-3 nested zip exceeded maxNestedZipDepth and must not be unpacked")
 	}
 }
+
+func TestExtractNestedZipSafe_SparseForensicDatabaseAllowed(t *testing.T) {
+	// Real Windows KAPE ZIPs routinely include pre-allocated zero-filled ESE
+	// databases (e.g. defaultuser0 WebCacheV01.dat, 25 MiB compressing >300x).
+	// Nested ZIP extraction must apply the same sparse-forensic-artifact ratio
+	// allowance as top-level archive.Extract rather than aborting the bundle.
+	zipPath := filepath.Join(t.TempDir(), "triage_bundle.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w1, err := zw.Create("Acquisition/C/Users/defaultuser0/AppData/Local/Microsoft/Windows/WebCache/WebCacheV01.dat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 12 MiB of zeros exceeds nestedZipRatioMinBytes (10 MiB) and yields >900x ratio.
+	if _, err := w1.Write(make([]byte, 12<<20)); err != nil {
+		t.Fatal(err)
+	}
+	w2, err := zw.Create("Acquisition/C/Users/alice/.bash_history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w2.Write([]byte("whoami\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := t.TempDir()
+	res, err := extractNestedZipSafe(zipPath, dest)
+	if err != nil {
+		t.Fatalf("extractNestedZipSafe rejected legitimate sparse WebCacheV01.dat: %v", err)
+	}
+	if res.FilesExtracted != 2 {
+		t.Fatalf("FilesExtracted = %d, want 2", res.FilesExtracted)
+	}
+}

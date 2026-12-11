@@ -247,7 +247,7 @@ func isSparseForensicArtifact(entryName string) bool {
 	return false
 }
 
-// ratioSuspicious flags a file whose declared compression ratio is
+// RatioSuspicious flags a zip entry whose declared compression ratio is
 // implausibly high for its size -- one signature of a zip bomb (a small
 // compressed input that decompresses to an enormous output). Small files
 // are exempt: many legitimately compress well (e.g. a mostly-whitespace
@@ -255,6 +255,10 @@ func isSparseForensicArtifact(entryName string) bool {
 // Known sparse forensic databases/journals up to 512 MiB receive a higher
 // ratio ceiling under production limits so legitimate triage archives
 // containing preallocated ESE/EVTX files do not false-positive.
+func RatioSuspicious(f *zip.File, limits Limits) bool {
+	return ratioSuspicious(f, limits)
+}
+
 func ratioSuspicious(f *zip.File, limits Limits) bool {
 	if f.UncompressedSize64 < uint64(limits.RatioMinBytes) {
 		return false

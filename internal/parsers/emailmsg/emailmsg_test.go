@@ -383,3 +383,42 @@ func TestParseEMLWithBase64HTAScriptAttachmentTriage(t *testing.T) {
 		t.Errorf("extracted_urls = %q, missing decoded URL", att.Extra["extracted_urls"])
 	}
 }
+
+func TestConfirmContentTruncated512ByteModernHeaders(t *testing.T) {
+	p := New()
+	eml := "Delivered-To: analyst@corp.example\r\n" +
+		"Received-SPF: pass (mx.corp.example: domain of partner.example designates 198.51.100.54 as permitted sender) client-ip=198.51.100.54; envelope-from=notices@partner.example;\r\n" +
+		"Authentication-Results: mx.corp.example;\r\n" +
+		"\tdkim=pass;\r\n" +
+		"\tspf=pass (mx.corp.example: domain of partner.example designates 198.51.100.54 as permitted sender) smtp.mailfrom=notices@partner.example;\r\n" +
+		"\tdmarc=pass(p=reject dis=none) header.from=partner.example\r\n" +
+		"ARC-Seal: i=1; a=rsa-sha256; t=1681203324; cv=none;\r\n" +
+		"\td=corp.example; s=arc1;\r\n" +
+		"\tb=" + strings.Repeat("A", 200) + "\r\n" +
+		"ARC-Message-Signature: i=1; a=rsa-sha256; c=relaxed/relaxed; d=corp.example; s=arc1;\r\n" +
+		"\tb=" + strings.Repeat("B", 200) + "\r\n" +
+		"Return-Path: <notices@partner.example>\r\n" +
+		"Date: Tue, 11 Apr 2023 08:55:21 +0000\r\n" +
+		"To: analyst@corp.example\r\n" +
+		"From: Partner Portal <notices@partner.example>\r\n" +
+		"Subject: Quarterly Review\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n\r\n" +
+		"Please review https://portal.partner.example/docs/q1\r\n"
+
+	if strings.Index(eml, "From:") <= parsers.SniffLength {
+		t.Fatalf("test fixture error: From: should appear past SniffLength (%d)", parsers.SniffLength)
+	}
+	if !p.ConfirmContent([]byte(eml[:parsers.SniffLength])) {
+		t.Fatalf("ConfirmContent(first %d bytes) = false, want true when ARC/SPF headers precede From:", parsers.SniffLength)
+	}
+	dir := t.TempDir()
+	full := writeTempEmail(t, dir, "Email.eml", eml)
+	res, err := p.ParseWithContext(full, parsers.ParseContext{EvidencePath: "Email.eml"})
+	if err != nil {
+		t.Fatalf("ParseWithContext failed: %v", err)
+	}
+	if len(res.Events) != 1 || res.Events[0].Extra["mail_subject"] != "Quarterly Review" {
+		t.Fatalf("unexpected parse result: %+v", res.Events)
+	}
+}

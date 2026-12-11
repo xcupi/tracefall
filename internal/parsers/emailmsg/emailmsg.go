@@ -95,27 +95,55 @@ func (Parser) Detect(relPath string) bool {
 }
 
 var standardMailHeaders = map[string]bool{
-	"from":                   true,
-	"to":                     true,
-	"cc":                     true,
-	"bcc":                    true,
-	"delivered-to":           true,
-	"return-path":            true,
-	"subject":                true,
-	"date":                   true,
-	"mime-version":           true,
-	"received":               true,
-	"message-id":             true,
-	"reply-to":               true,
-	"content-type":           true,
-	"authentication-results": true,
-	"dkim-signature":         true,
-	"sender":                 true,
+	"from":                       true,
+	"to":                         true,
+	"cc":                         true,
+	"bcc":                        true,
+	"delivered-to":               true,
+	"return-path":                true,
+	"subject":                    true,
+	"date":                       true,
+	"mime-version":               true,
+	"received":                   true,
+	"received-spf":               true,
+	"message-id":                 true,
+	"reply-to":                   true,
+	"content-type":               true,
+	"authentication-results":     true,
+	"arc-seal":                   true,
+	"arc-message-signature":      true,
+	"arc-authentication-results": true,
+	"dkim-signature":             true,
+	"sender":                     true,
+	"x-received":                 true,
+	"x-originating-ip":           true,
 }
 
-// ConfirmContent enforces a strict RFC 5322 header check over the leading
-// 4096 bytes: at least 3 standard mail headers including From:, one of
+var strongMailTransportHeaders = map[string]bool{
+	"from":                       true,
+	"delivered-to":               true,
+	"return-path":                true,
+	"received":                   true,
+	"received-spf":               true,
+	"authentication-results":     true,
+	"arc-seal":                   true,
+	"arc-message-signature":      true,
+	"arc-authentication-results": true,
+	"dkim-signature":             true,
+	"message-id":                 true,
+	"x-received":                 true,
+}
+
+// ConfirmContent enforces an RFC 5322 header check over the leading sniff
+// window (parsers.SniffLength = 512 bytes during discovery, up to 4096 bytes
+// during parse). When the entire header block fits within the sample, it
+// requires at least 3 standard mail headers including From:, one of
 // To:/Delivered-To:/Return-Path:, and one of Subject:/Date:/MIME-Version:/Received:.
+// When the sample is truncated mid-header (common on modern received .eml
+// messages whose Delivered-To/SPF/ARC/DKIM headers push From: past byte 512),
+// it accepts once every seen line is a valid RFC 5322 header/continuation and
+// at least 2 standard mail headers (including a mail-transport/auth header)
+// are confirmed.
 func (Parser) ConfirmContent(header []byte) bool {
 	if len(header) == 0 {
 		return false
@@ -133,11 +161,14 @@ func (Parser) ConfirmContent(header []byte) bool {
 
 	stdSeen := map[string]bool{}
 	seenAnyHeader := false
+	sawBlankLine := false
+	hasStrongTransport := false
 
 	for i, rawLine := range lines {
 		line := strings.TrimSuffix(rawLine, "\r")
 		if line == "" {
 			if seenAnyHeader {
+				sawBlankLine = true
 				break // End of RFC 5322 header block.
 			}
 			return false
@@ -152,13 +183,19 @@ func (Parser) ConfirmContent(header []byte) bool {
 		if colon <= 0 {
 			// Permit a single truncated trailing line when the sniff window
 			// cut mid-header.
-			if i == len(lines)-1 && seenAnyHeader && len(sample) >= 512 {
+			if i == len(lines)-1 && seenAnyHeader && len(sample) >= parsers.SniffLength {
 				break
 			}
 			return false
 		}
 		fieldName := line[:colon]
 		if !isValidRFC5322FieldName(fieldName) {
+			// A truncated final line can contain base64/folded value tokens
+			// without a leading space only if a previous header wrapped or the
+			// field name itself was cut mid-token.
+			if i == len(lines)-1 && seenAnyHeader && len(sample) >= parsers.SniffLength {
+				break
+			}
 			return false
 		}
 		seenAnyHeader = true
@@ -166,13 +203,25 @@ func (Parser) ConfirmContent(header []byte) bool {
 		if standardMailHeaders[lower] {
 			stdSeen[lower] = true
 		}
+		if strongMailTransportHeaders[lower] {
+			hasStrongTransport = true
+		}
 	}
 
 	hasFrom := stdSeen["from"]
 	hasRecipientOrRoute := stdSeen["to"] || stdSeen["delivered-to"] || stdSeen["return-path"]
 	hasMeta := stdSeen["subject"] || stdSeen["date"] || stdSeen["mime-version"] || stdSeen["received"]
+	if hasFrom && hasRecipientOrRoute && hasMeta && len(stdSeen) >= 3 {
+		return true
+	}
 
-	return hasFrom && hasRecipientOrRoute && hasMeta && len(stdSeen) >= 3
+	// Discovery passes parsers.SniffLength (512 bytes). Real received emails
+	// from cloud mail providers often lead with Delivered-To, Received-SPF,
+	// Authentication-Results, ARC-*, and DKIM-Signature before From: appears.
+	if !sawBlankLine && len(sample) >= parsers.SniffLength && hasStrongTransport && len(stdSeen) >= 2 {
+		return true
+	}
+	return false
 }
 
 func isValidRFC5322FieldName(name string) bool {

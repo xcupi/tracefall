@@ -1,7 +1,9 @@
 package winevent
 
 import (
+	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"tracefall/internal/model"
@@ -16,6 +18,7 @@ const (
 	channelServerManagerDeploy = "Microsoft-Windows-ServerManager-DeploymentProvider/Operational"
 	channelWLANAutoConfigOp    = "Microsoft-Windows-WLAN-AutoConfig/Operational"
 	channelUACFileVirtOp       = "Microsoft-Windows-UAC-FileVirtualization/Operational"
+	channelDNSClientOp         = "Microsoft-Windows-DNS-Client/Operational"
 	channelApplication         = "Application"
 	providerMsiInstaller       = "MsiInstaller"
 	providerApplicationError   = "Application Error"
@@ -31,8 +34,8 @@ var (
 )
 
 // normalizeWave2ChannelEvent maps additional Windows operational, setup,
-// deduplication, deployment, and Application channel events (Quick Assist,
-// MsiInstaller, Application Error, and Windows Error Reporting).
+// deduplication, deployment, DNS client, and Application channel events
+// (Quick Assist, MsiInstaller, Application Error, and Windows Error Reporting).
 func normalizeWave2ChannelEvent(ev *model.Event, in Input) (handled, mapped bool) {
 	if h, m := normalizeSetupServicingEvent(ev, in); h {
 		return h, m
@@ -47,6 +50,9 @@ func normalizeWave2ChannelEvent(ev *model.Event, in Input) (handled, mapped bool
 		return h, m
 	}
 	if h, m := normalizeUACFileVirtualizationEvent(ev, in); h {
+		return h, m
+	}
+	if h, m := normalizeDNSClientEvent(ev, in); h {
 		return h, m
 	}
 	if h, m := normalizeApplicationChannelEvent(ev, in); h {
@@ -386,17 +392,85 @@ func normalizeMsiInstallerEvent(ev *model.Event, in Input) (handled, mapped bool
 	return true, true
 }
 
+// parseAppErrorHexPID parses Windows Application Error Event ID 1000 ProcessId
+// fields, which Windows emits as bare hex without a "0x" prefix inside the
+// EventData StringArray (e.g. "f54" -> 3924, "0x1a2c" -> 6700). Named payloads
+// or CSV exports may provide a decimal PID unless prefixed with "0x" or
+// containing hex digits.
+func parseAppErrorHexPID(raw string, alwaysHex bool) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "0x") {
+		if v, err := strconv.ParseInt(low[2:], 16, 64); err == nil && v >= 0 {
+			return v
+		}
+		return 0
+	}
+	if alwaysHex {
+		if v, err := strconv.ParseInt(low, 16, 64); err == nil && v >= 0 {
+			return v
+		}
+		return 0
+	}
+	// If it contains hex letters a-f, parse as hex; otherwise decimal.
+	for i := 0; i < len(low); i++ {
+		if low[i] >= 'a' && low[i] <= 'f' {
+			if v, err := strconv.ParseInt(low, 16, 64); err == nil && v >= 0 {
+				return v
+			}
+			return 0
+		}
+	}
+	return normalize.Int64(s)
+}
+
 func normalizeAppError1000(ev *model.Event, in Input) (handled, mapped bool) {
 	p := in.Data
-	appName := firstNonEmpty(p["AppName"], p["ApplicationName"], p["param1"], p["Data1"])
-	appVer := firstNonEmpty(p["AppVersion"], p["param2"], p["Data2"])
-	modName := firstNonEmpty(p["ModuleName"], p["FaultingModuleName"], p["param4"], p["Data4"])
-	modVer := firstNonEmpty(p["ModuleVersion"], p["param5"], p["Data5"])
-	excCode := firstNonEmpty(p["ExceptionCode"], p["param7"], p["Data7"])
-	offset := firstNonEmpty(p["Offset"], p["param8"], p["Data8"])
-	pidStr := firstNonEmpty(p["ProcessId"], p["param9"], p["Data9"])
-	appPath := firstNonEmpty(p["AppPath"], p["param11"], p["Data11"])
-	modPath := firstNonEmpty(p["ModulePath"], p["param12"], p["Data12"])
+	var appName, appVer, modName, modVer, excCode, offset, pidStr, appPath, modPath, reportID string
+	pidIsHexArray := false
+
+	// Native Windows Application.evtx stores Event 1000 EventData as a single
+	// BinXML StringArray rendered into Data1 as comma-separated positional
+	// fields: [0] AppName, [1] AppVersion, [2] AppTimeStamp, [3] ModuleName,
+	// [4] ModuleVersion, [5] ModuleTimeStamp, [6] ExceptionCode,
+	// [7] FaultOffset, [8] HexProcessId, [9] StartTime, [10] AppPath,
+	// [11] ModulePath, [12] ReportId.
+	if p["AppName"] == "" && p["ApplicationName"] == "" && p["param2"] == "" && p["Data2"] == "" {
+		raw := strings.TrimSpace(firstNonEmpty(p["Data1"], p["param1"]))
+		if strings.Count(raw, ", ") >= 8 {
+			parts := strings.Split(raw, ", ")
+			for i := range parts {
+				parts[i] = strings.TrimSpace(parts[i])
+			}
+			appName = msiArg(parts, 0)
+			appVer = msiArg(parts, 1)
+			modName = msiArg(parts, 3)
+			modVer = msiArg(parts, 4)
+			excCode = msiArg(parts, 6)
+			offset = msiArg(parts, 7)
+			pidStr = msiArg(parts, 8)
+			appPath = msiArg(parts, 10)
+			modPath = msiArg(parts, 11)
+			reportID = msiArg(parts, 12)
+			pidIsHexArray = true
+		}
+	}
+
+	if !pidIsHexArray {
+		appName = firstNonEmpty(p["AppName"], p["ApplicationName"], p["param1"], p["Data1"])
+		appVer = firstNonEmpty(p["AppVersion"], p["param2"], p["Data2"])
+		modName = firstNonEmpty(p["ModuleName"], p["FaultingModuleName"], p["param4"], p["Data4"])
+		modVer = firstNonEmpty(p["ModuleVersion"], p["param5"], p["Data5"])
+		excCode = firstNonEmpty(p["ExceptionCode"], p["param7"], p["Data7"])
+		offset = firstNonEmpty(p["Offset"], p["param8"], p["Data8"])
+		pidStr = firstNonEmpty(p["ProcessId"], p["param9"], p["Data9"])
+		appPath = firstNonEmpty(p["AppPath"], p["param11"], p["Data11"])
+		modPath = firstNonEmpty(p["ModulePath"], p["param12"], p["Data12"])
+		reportID = firstNonEmpty(p["ReportId"], p["param13"], p["Data13"])
+	}
 
 	if appName == "" && appPath == "" && modName == "" {
 		return true, false
@@ -406,7 +480,7 @@ func normalizeAppError1000(ev *model.Event, in Input) (handled, mapped bool) {
 	ev.ProcessPath = appPath
 	ev.ProcessName = normalize.ProcessName(firstNonEmpty(appPath, appName))
 	ev.FilePath = firstNonEmpty(appPath, modPath, appName)
-	ev.PID = normalize.Int64(hexOrDec(pidStr))
+	ev.PID = parseAppErrorHexPID(pidStr, pidIsHexArray)
 	ev.Extra["action"] = "application_error"
 	setExtra(ev, "faulting_application", appName)
 	setExtra(ev, "app_version", appVer)
@@ -415,6 +489,7 @@ func normalizeAppError1000(ev *model.Event, in Input) (handled, mapped bool) {
 	setExtra(ev, "exception_code", excCode)
 	setExtra(ev, "fault_offset", offset)
 	setExtra(ev, "faulting_module_path", modPath)
+	setExtra(ev, "report_id", reportID)
 	ev.Extra["evidence_meaning"] = "Windows Application Error (Event ID 1000) recorded an unhandled application crash with faulting module and exception code."
 	return true, true
 }
@@ -590,5 +665,84 @@ func normalizeUACFileVirtualizationEvent(ev *model.Event, in Input) (handled, ma
 	setExtra(ev, "desired_access", p["DesiredAccess"])
 	setExtra(ev, "irp_major_function", p["IrpMajorFunction"])
 	ev.Extra["evidence_meaning"] = "Windows UAC File Virtualization redirected an unelevated process file operation targeting a protected system directory."
+	return true, true
+}
+
+// ---------------- Microsoft-Windows-DNS-Client/Operational ----------------
+
+// extractDNSResultIPs parses semicolon-delimited Windows DNS Client QueryResults
+// (e.g. "type: 5 cdn.example.net;::ffff:203.0.113.10;203.0.113.11;") and
+// returns a deduplicated comma-separated list of resolved IPv4/IPv6 addresses.
+func extractDNSResultIPs(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	var ips []string
+	seen := make(map[string]struct{})
+	for _, tok := range strings.Split(raw, ";") {
+		cand := strings.TrimSpace(tok)
+		if cand == "" {
+			continue
+		}
+		if idx := strings.LastIndexByte(cand, ' '); idx >= 0 {
+			cand = strings.TrimSpace(cand[idx+1:])
+		}
+		if addr, err := netip.ParseAddr(cand); err == nil {
+			s := addr.Unmap().String()
+			if _, ok := seen[s]; !ok {
+				seen[s] = struct{}{}
+				ips = append(ips, s)
+			}
+		}
+	}
+	return strings.Join(ips, ",")
+}
+
+// normalizeDNSClientEvent maps Microsoft-Windows-DNS-Client/Operational
+// resolution telemetry (Event IDs 3006, 3008, 3010, 3018, 3020) onto
+// EventDNSQuery, preserving queried domains, DNS servers, query status, and
+// resolved IP addresses.
+func normalizeDNSClientEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	if !strings.EqualFold(in.Channel, channelDNSClientOp) {
+		return false, false
+	}
+	var action string
+	switch in.EventID {
+	case 3006:
+		action = "dns_query_started"
+	case 3008:
+		action = "dns_query_completed"
+	case 3010:
+		action = "dns_query_sent"
+	case 3018:
+		action = "dns_cache_lookup"
+	case 3020:
+		action = "dns_query_response"
+	default:
+		return false, false
+	}
+
+	p := in.Data
+	queryName := strings.TrimSuffix(strings.TrimSpace(p["QueryName"]), ".")
+	if queryName == "" {
+		return true, false
+	}
+	queryResults := strings.TrimSpace(p["QueryResults"])
+	resolvedIPs := extractDNSResultIPs(queryResults)
+	dnsServer := firstNonEmpty(p["ServerList"], p["DNSServerAddress"], p["DnsServerIpAddress"], p["Address"])
+
+	ev.EventType = model.EventDNSQuery
+	ev.NetworkDest = truncateExtra(queryName, wave2MaxFieldLen)
+	ev.Extra["category"] = "windows_dns_client"
+	ev.Extra["action"] = action
+	setExtra(ev, "query_name", truncateExtra(queryName, wave2MaxFieldLen))
+	setExtra(ev, "query_type", p["QueryType"])
+	setExtra(ev, "query_options", p["QueryOptions"])
+	setExtra(ev, "query_status", firstNonEmpty(p["QueryStatus"], p["Status"], p["ResponseStatus"]))
+	setExtra(ev, "query_results", truncateExtra(queryResults, wave2MaxFieldLen))
+	setExtra(ev, "resolved_ips", truncateExtra(resolvedIPs, wave2MaxFieldLen))
+	setExtra(ev, "dns_server", truncateExtra(dnsServer, wave2MaxFieldLen))
+	setExtra(ev, "network_index", firstNonEmpty(p["NetworkIndex"], p["InterfaceIndex"]))
+	ev.Extra["evidence_meaning"] = "Windows DNS Client Operational log recorded a host-level DNS resolution query or result."
 	return true, true
 }

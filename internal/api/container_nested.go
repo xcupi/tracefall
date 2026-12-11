@@ -526,14 +526,11 @@ func extractNestedZipSafe(zipPath, destDir string) (nestedZipExtractResult, erro
 			return res, fmt.Errorf("%w: %s: declared uncompressed size %d exceeds per-file limit %d",
 				archive.ErrLimitExceeded, f.Name, f.UncompressedSize64, maxNestedZipFileBytes)
 		}
-		if f.UncompressedSize64 >= uint64(nestedZipRatioMinBytes) {
-			comp := f.CompressedSize64
-			if comp == 0 {
-				comp = 1
-			}
-			if float64(f.UncompressedSize64)/float64(comp) > maxNestedZipRatio {
-				return res, fmt.Errorf("%w: %s: compression ratio too high", archive.ErrLimitExceeded, f.Name)
-			}
+		if archive.RatioSuspicious(f, archive.Limits{
+			MaxRatio:      maxNestedZipRatio,
+			RatioMinBytes: nestedZipRatioMinBytes,
+		}) {
+			return res, fmt.Errorf("%w: %s: compression ratio too high", archive.ErrLimitExceeded, f.Name)
 		}
 
 		rc, err := f.Open()

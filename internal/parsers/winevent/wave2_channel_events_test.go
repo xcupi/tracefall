@@ -376,3 +376,71 @@ func TestUACFileVirtualizationChannelEvents(t *testing.T) {
 		t.Errorf("unexpected mapping for unsupported UAC event ID 9999")
 	}
 }
+
+func TestNormalizeDNSClientOperational(t *testing.T) {
+	ev3008, ok := g02Direct(winevent.Input{
+		Channel:  "Microsoft-Windows-DNS-Client/Operational",
+		Provider: "Microsoft-Windows-DNS-Client",
+		EventID:  3008,
+		Data: map[string]string{
+			"QueryName":    "telemetry.corp.example.",
+			"QueryType":    "1",
+			"QueryOptions": "140737488355328",
+			"QueryStatus":  "0",
+			"QueryResults": "type: 5 edge.corp.example;::ffff:198.51.100.42;198.51.100.43;",
+			"ServerList":   "10.0.0.2",
+			"NetworkIndex": "4",
+		},
+	})
+	if !ok || ev3008.EventType != model.EventDNSQuery {
+		t.Fatalf("DNS Client 3008 not mapped: ok=%v ev=%+v", ok, ev3008)
+	}
+	if ev3008.NetworkDest != "telemetry.corp.example" {
+		t.Errorf("NetworkDest = %q, want telemetry.corp.example", ev3008.NetworkDest)
+	}
+	if ev3008.Extra["action"] != "dns_query_completed" || ev3008.Extra["resolved_ips"] != "198.51.100.42,198.51.100.43" {
+		t.Errorf("DNS Client 3008 extras unexpected: action=%q resolved_ips=%q", ev3008.Extra["action"], ev3008.Extra["resolved_ips"])
+	}
+	if ev3008.Extra["dns_server"] != "10.0.0.2" {
+		t.Errorf("dns_server = %q, want 10.0.0.2", ev3008.Extra["dns_server"])
+	}
+
+	ev3006, ok := g02Direct(winevent.Input{
+		Channel:  "Microsoft-Windows-DNS-Client/Operational",
+		Provider: "Microsoft-Windows-DNS-Client",
+		EventID:  3006,
+		Data: map[string]string{
+			"QueryName": "updates.corp.example",
+			"QueryType": "28",
+		},
+	})
+	if !ok || ev3006.EventType != model.EventDNSQuery || ev3006.Extra["action"] != "dns_query_started" {
+		t.Fatalf("DNS Client 3006 not mapped: ok=%v ev=%+v", ok, ev3006)
+	}
+}
+
+func TestNormalizeAppError1000StringArray(t *testing.T) {
+	ev, ok := g02Direct(winevent.Input{
+		Channel:  "Application",
+		Provider: "Application Error",
+		EventID:  1000,
+		Data: map[string]string{
+			"Data1": `CorpSync.exe, 4.2.1.0, 64551234, ntdll.dll, 10.0.19041.2788, 2f715b17, c0000005, 000000000004a1b2, f54, 01d980a1b2c3d4e5, C:\Program Files\CorpSync\CorpSync.exe, C:\Windows\SYSTEM32\ntdll.dll, 11111111-2222-3333-4444-555555555555`,
+		},
+	})
+	if !ok || ev.EventType != model.EventApplicationCrash {
+		t.Fatalf("AppError 1000 StringArray not mapped: ok=%v ev=%+v", ok, ev)
+	}
+	if ev.ProcessName != "corpsync.exe" {
+		t.Errorf("ProcessName = %q, want corpsync.exe", ev.ProcessName)
+	}
+	if ev.ProcessPath != `C:\Program Files\CorpSync\CorpSync.exe` {
+		t.Errorf("ProcessPath = %q", ev.ProcessPath)
+	}
+	if ev.PID != 0xf54 {
+		t.Errorf("PID = %d, want %d (0xf54)", ev.PID, 0xf54)
+	}
+	if ev.Extra["faulting_module"] != "ntdll.dll" || ev.Extra["exception_code"] != "c0000005" {
+		t.Errorf("faulting_module=%q exception_code=%q", ev.Extra["faulting_module"], ev.Extra["exception_code"])
+	}
+}

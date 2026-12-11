@@ -495,6 +495,12 @@ func TestDecodeItem_NetworkShare0xC3AndVariants(t *testing.T) {
 		`Network Places\filesrv01\shared\Q4`; got != want {
 		t.Errorf("nested UNC join = %q, want %q", got, want)
 	}
+	// Windows BagMRU stores a Network Server item followed by a Network Share
+	// item that repeats the server prefix; JoinPath deduplicates the hostname.
+	if got, want := shellbag.JoinPath([]string{"Network Places", `\\FILESRV01`, `\\filesrv01\shared`, "Q4"}),
+		`Network Places\FILESRV01\shared\Q4`; got != want {
+		t.Errorf("network server+share UNC join = %q, want %q", got, want)
+	}
 	if got, want := shellbag.JoinPath([]string{`\\filesrv01\shared`, "Q4"}),
 		`\\filesrv01\shared\Q4`; got != want {
 		t.Errorf("root UNC join = %q, want %q", got, want)

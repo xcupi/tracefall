@@ -732,6 +732,13 @@ func parseTraceV3Stream(
 	bytesScanned := int64(16) + int64(dataSize)
 	bytesScanned += skipOptionalZeroPadding(br, dataSize)
 
+	var (
+		extractedEvents []model.Event
+		extractedRaw    []model.RawEvidence
+		seenDedup       = make(map[string]struct{})
+		recordSeq       int
+	)
+
 	// Bounded scan of subsequent chunk headers up to maxTraceV3ScanBytes (64 MiB).
 	for bytesScanned < maxTraceV3ScanBytes {
 		if err := ctx.Err(); err != nil {
@@ -768,12 +775,31 @@ func parseTraceV3Stream(
 		}
 
 		if cSize > 0 {
-			copied, cerr := io.CopyN(io.Discard, br, int64(cSize))
-			bytesScanned += copied
-			if cerr != nil {
-				break
+			if cTag == traceV3TagChunkData && cSize <= maxTraceV3ChunkBytes && len(extractedEvents) < maxTraceV3ExtractedEvents {
+				chunkBuf := make([]byte, int(cSize))
+				rn, cerr := io.ReadFull(br, chunkBuf)
+				bytesScanned += int64(rn)
+				if cerr != nil {
+					break
+				}
+				bytesScanned += skipOptionalZeroPadding(br, cSize)
+				if decomp, ok := decompressTraceV3BV41(chunkBuf); ok {
+					evs, raws := extractTraceV3ChunkRecords(
+						decomp, meta, normRelPath, meta.ScannedChunks,
+						maxTraceV3ExtractedEvents-len(extractedEvents),
+						seenDedup, &recordSeq,
+					)
+					extractedEvents = append(extractedEvents, evs...)
+					extractedRaw = append(extractedRaw, raws...)
+				}
+			} else {
+				copied, cerr := io.CopyN(io.Discard, br, int64(cSize))
+				bytesScanned += copied
+				if cerr != nil {
+					break
+				}
+				bytesScanned += skipOptionalZeroPadding(br, cSize)
 			}
-			bytesScanned += skipOptionalZeroPadding(br, cSize)
 		}
 	}
 	meta.BytesScanned = bytesScanned
@@ -798,6 +824,9 @@ func parseTraceV3Stream(
 		"message":                 summaryMsg,
 		"claim_note":              traceV3ClaimNote,
 	}
+	if len(extractedEvents) > 0 {
+		extra["extracted_security_records"] = strconv.Itoa(len(extractedEvents))
+	}
 	setExtra(extra, "os_build", meta.OSBuild)
 	setExtra(extra, "hardware_model", meta.HardwareModel)
 	setExtra(extra, "timezone_path", meta.TimezonePath)
@@ -819,45 +848,61 @@ func parseTraceV3Stream(
 	}
 
 	rawObj := map[string]any{
-		"log_format":              "tracev3_header",
-		"file_path":               normRelPath,
-		"file_size":               fileSize,
-		"bytes_scanned":           meta.BytesScanned,
-		"header_data_size":        meta.HeaderDataSize,
-		"timebase_numer":          meta.TimebaseNumer,
-		"timebase_denom":          meta.TimebaseDenom,
-		"continuous_time":         meta.ContinuousTime,
-		"timezone_offset_minutes": meta.TZOffsetMinutes,
-		"dst_flag":                meta.DSTFlag,
-		"os_build":                meta.OSBuild,
-		"hardware_model":          meta.HardwareModel,
-		"timezone_path":           meta.TimezonePath,
-		"chunk_counts":            meta.ChunkCounts,
-		"scanned_chunks":          meta.ScannedChunks,
-		"scan_capped":             meta.ScanBudgetCapped,
-		"claim_note":              traceV3ClaimNote,
+		"log_format":                 "tracev3_header",
+		"file_path":                  normRelPath,
+		"file_size":                  fileSize,
+		"bytes_scanned":              meta.BytesScanned,
+		"header_data_size":           meta.HeaderDataSize,
+		"timebase_numer":             meta.TimebaseNumer,
+		"timebase_denom":             meta.TimebaseDenom,
+		"continuous_time":            meta.ContinuousTime,
+		"timezone_offset_minutes":    meta.TZOffsetMinutes,
+		"dst_flag":                   meta.DSTFlag,
+		"os_build":                   meta.OSBuild,
+		"hardware_model":             meta.HardwareModel,
+		"timezone_path":              meta.TimezonePath,
+		"chunk_counts":               meta.ChunkCounts,
+		"scanned_chunks":             meta.ScannedChunks,
+		"extracted_security_records": len(extractedEvents),
+		"scan_capped":                meta.ScanBudgetCapped,
+		"claim_note":                 traceV3ClaimNote,
 	}
 	if !meta.WallClockUTC.IsZero() {
 		rawObj["wall_clock_utc"] = meta.WallClockUTC.Format(time.RFC3339Nano)
 	}
 	rawBytes, _ := json.Marshal(rawObj)
 
-	batch := parsers.ParseResult{
-		Events: []model.Event{ev},
-		Raw: []model.RawEvidence{{
-			SourceReference: ref,
-			Raw:             clipUTF8(string(rawBytes), maxRawBytes),
-		}},
+	allEvents := make([]model.Event, 0, 1+len(extractedEvents))
+	allRaw := make([]model.RawEvidence, 0, 1+len(extractedRaw))
+	allEvents = append(allEvents, ev)
+	allRaw = append(allRaw, model.RawEvidence{
+		SourceReference: ref,
+		Raw:             clipUTF8(string(rawBytes), maxRawBytes),
+	})
+	allEvents = append(allEvents, extractedEvents...)
+	allRaw = append(allRaw, extractedRaw...)
+
+	for start := 0; start < len(allEvents); start += batchEvents {
+		end := start + batchEvents
+		if end > len(allEvents) {
+			end = len(allEvents)
+		}
+		batch := parsers.ParseResult{
+			Events: allEvents[start:end],
+			Raw:    allRaw[start:end],
+		}
+		if err := emit(batch); err != nil {
+			return cov, err
+		}
 	}
 
-	cov.RecordsRead = 1
-	if err := emit(batch); err != nil {
-		return cov, err
-	}
-	cov.Mapped = 1
-	*emittedCount = 1
-	if ev.Timestamp.IsZero() {
-		cov.Undated = 1
+	cov.RecordsRead = len(allEvents)
+	cov.Mapped = len(allEvents)
+	*emittedCount = len(allEvents)
+	for _, e := range allEvents {
+		if e.Timestamp.IsZero() {
+			cov.Undated++
+		}
 	}
 	return cov, nil
 }

@@ -1080,6 +1080,14 @@ func JoinPath(segments []string) string {
 			// separator when joining avoids triple backslashes while keeping
 			// a root-level UNC path intact.
 			s = strings.TrimLeft(s, `\`)
+			// Windows BagMRU stores a network server item ("\\HOST") followed by
+			// a network share item ("\\HOST\Share"). Deduplicate the overlapping
+			// server prefix so the path reads "Network Places\HOST\Share" rather
+			// than "Network Places\HOST\HOST\Share".
+			if prev := kept[len(kept)-1]; prev != "" && prev != UndecodedSegment &&
+				len(s) > len(prev)+1 && strings.EqualFold(s[:len(prev)], prev) && s[len(prev)] == '\\' {
+				s = strings.TrimLeft(s[len(prev)+1:], `\`)
+			}
 			if s == "" {
 				s = UndecodedSegment
 			}

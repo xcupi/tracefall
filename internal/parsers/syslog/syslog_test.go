@@ -379,3 +379,45 @@ func TestParse_KernelSecurityAllowListPreservesChatterExclusion(t *testing.T) {
 		t.Errorf("oom kill event = %+v", res.Events[4])
 	}
 }
+
+func TestMacOSSystemLog(t *testing.T) {
+	p := New()
+	if !p.Detect("private/var/log/system.log") || !p.Detect("system.log.0") {
+		t.Fatal("Detect did not match macOS system.log or system.log.0")
+	}
+
+	body := "" +
+		"Mar  7 04:23:56 localhost bootlog[0]: BOOT_TIME 1741350236 0\n" +
+		"Mar  7 04:24:36 workmac loginwindow[96]: USER_PROCESS: 96 console\n" +
+		"Mar  8 09:54:48 workmac sshd: alice [priv][643]: USER_PROCESS: 646 ttys000\n" +
+		"Mar  8 09:58:53 workmac sshd: alice [priv][643]: DEAD_PROCESS: 646 ttys000\n" +
+		"Mar  8 10:02:27 workmac sessionlogoutd[983]: DEAD_PROCESS: 96 console\n" +
+		"Mar  8 10:02:27 workmac shutdown[984]: SHUTDOWN_TIME: 1741420947 467762\n"
+
+	if !p.ConfirmContent([]byte(body)) {
+		t.Fatal("ConfirmContent rejected valid macOS system.log")
+	}
+	res := parseText(t, "system.log", body)
+	if len(res.Events) != 6 {
+		t.Fatalf("got %d events, want 6", len(res.Events))
+	}
+
+	if res.Events[0].EventType != model.EventSystemBoot || res.Events[0].Timestamp.Unix() != 1741350236 {
+		t.Errorf("bootlog event = %+v", res.Events[0])
+	}
+	if res.Events[1].EventType != model.EventLogonSuccess || res.Events[1].ProcessName != "loginwindow" || res.Events[1].Extra["tty"] != "console" {
+		t.Errorf("loginwindow event = %+v", res.Events[1])
+	}
+	if res.Events[2].EventType != model.EventLogonSuccess || res.Events[2].User != "alice" || res.Events[2].Extra["tty"] != "ttys000" {
+		t.Errorf("sshd USER_PROCESS event = %+v", res.Events[2])
+	}
+	if res.Events[3].EventType != model.EventLogoff || res.Events[3].User != "alice" {
+		t.Errorf("sshd DEAD_PROCESS event = %+v", res.Events[3])
+	}
+	if res.Events[4].EventType != model.EventLogoff || res.Events[4].ProcessName != "sessionlogoutd" {
+		t.Errorf("sessionlogoutd event = %+v", res.Events[4])
+	}
+	if res.Events[5].EventType != model.EventServiceMessage || res.Events[5].Extra["category"] != "system_shutdown" || res.Events[5].Timestamp.Unix() != 1741420947 {
+		t.Errorf("shutdown event = %+v", res.Events[5])
+	}
+}
