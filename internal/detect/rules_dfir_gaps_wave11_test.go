@@ -63,7 +63,7 @@ func TestStandaloneMaliciousScriptFPHygieneWave11(t *testing.T) {
 			CaseID:    "c1",
 			Host:      "host1",
 			EventType: model.EventScriptTriage,
-			FilePath:  `C:\Users\MrManj\AppData\Local\Microsoft\OneDrive\19.043.0304.0013\CollectSyncLogs.bat`,
+			FilePath:  `C:\Users\jdoe\AppData\Local\Microsoft\OneDrive\19.043.0304.0013\CollectSyncLogs.bat`,
 			Extra: map[string]string{
 				"script_kind":   "batch",
 				"indicators":    "obfuscated_batch",
@@ -74,7 +74,7 @@ func TestStandaloneMaliciousScriptFPHygieneWave11(t *testing.T) {
 			CaseID:    "c1",
 			Host:      "host1",
 			EventType: model.EventScriptTriage,
-			FilePath:  `C/[root]/Users/MrManj/AppData/Local/Microsoft/OneDrive/19.043.0304.0013/SaveApplicationEventLogs.wsf`,
+			FilePath:  `C/[root]/Users/jdoe/AppData/Local/Microsoft/OneDrive/19.043.0304.0013/SaveApplicationEventLogs.wsf`,
 			Extra: map[string]string{
 				"script_kind":   "wsf",
 				"indicators":    "wsh_shell_object",
@@ -160,14 +160,14 @@ func TestAndroidAPKConsumerFPHygieneWave11(t *testing.T) {
 				"dex_base64_urls_count": "0",
 			},
 		},
-		// Random banking trojan package -> MUST FIRE critical
+		// Unknown banking trojan package -> MUST FIRE critical
 		{
 			CaseID:    "c1",
 			Host:      "phone1",
 			EventType: evAndroidAPKTriage,
-			FilePath:  "app/bdlxtspya.heihqyeizynsrdfg.tpqlhhugp-xxx/base.apk",
+			FilePath:  "app/com.unknown.banker-xxx/base.apk",
 			Extra: map[string]string{
-				"package_name":          "bdlxtspya.heihqyeizynsrdfg.tpqlhhugp",
+				"package_name":          "com.unknown.banker",
 				"suspicious":            "true",
 				"suspicious_indicators": "accessibility_service,overlay_capability,sms_interception,high_dangerous_permission_count",
 				"dex_raw_ips_count":     "0",
