@@ -325,6 +325,11 @@ var registry = map[string]Technique{
 		Tactic: "Impact",
 		URL:    "https://attack.mitre.org/techniques/T1499/",
 	},
+	"T1499.003": {
+		ID: "T1499.003", Name: "Endpoint Denial of Service: Application Exhaustion Flood",
+		Tactic: "Impact",
+		URL:    "https://attack.mitre.org/techniques/T1499/003/",
+	},
 	"T1003": {
 		ID: "T1003", Name: "OS Credential Dumping",
 		Tactic: "Credential Access",

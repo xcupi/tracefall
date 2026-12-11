@@ -910,6 +910,11 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Extracts monitored process paths, command lines, and high-signal URL or command indicators from Rohitab API Monitor capture archives.",
 		note: "Pure-Go APMX container parser; capture metadata and call-buffer indicators remain undated when no independent UTC timestamp is recorded.",
 	},
+	model.ArtifactMAVLinkTelemetry: {
+		label: "MAVLink UAV Telemetry Log (.tlog)", family: FamilyLog, priority: PriorityMedium,
+		why:  "Decodes MAVLink v1/v2 UAV flight telemetry logs to recover flight windows, GPS waypoints, home/takeoff/landing coordinates, flight-mode changes, commands, and status alerts.",
+		note: "Pure-Go .tlog parser; GPS waypoints are sampled to keep timelines bounded while preserving full flight extrema and every status/command/mode event.",
+	},
 	model.ArtifactWindowsPCA: {
 		label: "Windows 11 Program Compatibility Assistant (PCA)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Records GUI-initiated executable launch timestamps (PcaAppLaunchDic.txt) and compatibility, abnormal-exit, installer-failure, and blocked-driver events (PcaGeneralDb0/1.txt) in UTC.",

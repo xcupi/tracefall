@@ -241,6 +241,7 @@ func (p Parser) mruEvents(h *regf.Hive, hiveType HiveType, host, user string) ([
 		collect(p.runMRUEvents(h, hiveType, host, user))
 		collect(p.typedPathsEvents(h, hiveType, host, user))
 		collect(p.openSaveEvents(h, hiveType, host, user))
+		collect(p.sevenZipHistoryEvents(h, hiveType, host, user))
 	}
 	collect(p.muiCacheEvents(h, hiveType, host, user))
 	return events, raws
@@ -474,6 +475,91 @@ func (p Parser) typedPathsEvents(h *regf.Hive, hiveType HiveType, host, user str
 		raws = append(raws, raw)
 	}
 	return events, raws
+}
+
+// sevenZipHistoryKeys enumerates 7-Zip per-user history keys/values storing
+// NUL-separated UTF-16LE paths for archive creation, extraction, and browsing.
+var sevenZipHistoryKeys = []struct {
+	keyPath   string
+	valueName string
+	kind      string
+}{
+	{`Software\7-Zip\Compression`, "ArcHistory", "compression_archive"},
+	{`Software\7-Zip\Extraction`, "PathHistory", "extraction_path"},
+	{`Software\7-Zip\FM`, "FolderHistory", "file_manager_folder"},
+	{`Software\7-Zip\FM`, "CopyHistory", "file_manager_copy"},
+}
+
+// sevenZipHistoryEvents extracts 7-Zip Compression/Extraction/FM history
+// entries from NTUSER.DAT (including dirty-log replayed hives).
+func (p Parser) sevenZipHistoryEvents(h *regf.Hive, hiveType HiveType, host, user string) ([]model.Event, []model.RawEvidence) {
+	var events []model.Event
+	var raws []model.RawEvidence
+	for _, spec := range sevenZipHistoryKeys {
+		k, err := h.OpenKey(spec.keyPath)
+		if err != nil {
+			continue
+		}
+		for _, v := range k.Values {
+			if !strings.EqualFold(v.Name, spec.valueName) {
+				continue
+			}
+			entries := decodeUTF16LENulList(v.Data)
+			for idx, entry := range entries {
+				ev, raw := mruEvent(mruSpec{
+					eventType:        model.EventRecentDocument,
+					artifactType:     model.ArtifactRecentDocs,
+					artifactClass:    "sevenzip_history",
+					keyPath:          rootedPath(hiveType, spec.keyPath),
+					valueName:        v.Name + "#" + strconv.Itoa(idx),
+					value:            entry,
+					filePath:         entry,
+					lastWrite:        k.LastWrite,
+					position:         strconv.Itoa(idx),
+					host:             host,
+					user:             user,
+					evidenceMeaning:  "7-Zip per-user registry history (" + spec.kind + ") recording an archive or folder path entered in the 7-Zip GUI.",
+					timestampMeaning: "7-Zip registry subkey last-write time; dates the most recent update to this history list.",
+					extra: map[string]string{
+						"application":      "7-Zip",
+						"sevenzip_history": spec.kind,
+						"sevenzip_entry":   entry,
+					},
+				})
+				events = append(events, ev)
+				raws = append(raws, raw)
+			}
+		}
+	}
+	return events, raws
+}
+
+func decodeUTF16LENulList(b []byte) []string {
+	if len(b) < 2 {
+		return nil
+	}
+	var out []string
+	var cur []rune
+	for i := 0; i+1 < len(b); i += 2 {
+		u := binary.LittleEndian.Uint16(b[i : i+2])
+		if u == 0 {
+			if len(cur) > 0 {
+				s := strings.TrimSpace(string(cur))
+				if s != "" {
+					out = append(out, s)
+				}
+				cur = cur[:0]
+			}
+			continue
+		}
+		cur = append(cur, rune(u))
+	}
+	if len(cur) > 0 {
+		if s := strings.TrimSpace(string(cur)); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // openSaveEvents reads the Open/Save common-dialog MRU.

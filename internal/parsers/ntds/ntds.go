@@ -32,6 +32,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -133,13 +134,26 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	var out parsers.ParseResult
 	cov := &model.ParseCoverage{}
 
+	// Map DNT -> group/principal display name for resolving link_table group memberships.
+	dntNames := make(map[int64]string)
+	eventDNT := make([]int64, 0, 256)
+
 	_, scanErr := dt.Scan(func(row ese.Row) error {
 		cov.RecordsRead++
 		if row.Defunct {
 			cov.Unmapped++
 			return nil
 		}
+		dntVal := getInt(row, cols.dnt)
 		sam := getText(row, cols.samAccountName)
+		cn := getText(row, cols.cn)
+		if dntVal > 0 {
+			if sam != "" {
+				dntNames[dntVal] = sam
+			} else if cn != "" {
+				dntNames[dntVal] = cn
+			}
+		}
 		if sam == "" {
 			cov.Unmapped++
 			return nil
@@ -150,10 +164,14 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 			return nil
 		}
 
-		dnt := getIntStr(row, cols.dnt)
-		cn := getText(row, cols.cn)
+		dnt := ""
+		if dntVal > 0 {
+			dnt = strconv.FormatInt(dntVal, 10)
+		}
 		uac := uint32(getInt(row, cols.uac))
 		adminCount := getInt(row, cols.adminCount)
+		primaryGroupID := getInt(row, cols.primaryGroupID)
+		description := getText(row, cols.description)
 
 		objectSID := decodeSIDColumn(row, cols.objectSID, cols.objectSIDIsATT)
 		spns := getMultiText(row, cols.spn, 16)
@@ -208,6 +226,15 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		if adminCount > 0 {
 			extra["admin_count"] = strconv.FormatInt(adminCount, 10)
 		}
+		if primaryGroupID > 0 {
+			extra["primary_group_id"] = strconv.FormatInt(primaryGroupID, 10)
+			if pgName := wellKnownPrimaryGroupName(primaryGroupID); pgName != "" {
+				extra["primary_group_name"] = pgName
+			}
+		}
+		if description != "" {
+			extra["description"] = clip(description, 512)
+		}
 		if len(spns) > 0 {
 			extra["spn_count"] = strconv.Itoa(len(spns))
 			extra["spn_list"] = clip(strings.Join(spns, "; "), 1024)
@@ -245,12 +272,76 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		rawBlob, _ := json.Marshal(extra)
 		out.Events = append(out.Events, ev)
 		out.Raw = append(out.Raw, model.RawEvidence{SourceReference: ref, Raw: string(rawBlob)})
+		eventDNT = append(eventDNT, dntVal)
 		cov.Mapped++
 		return nil
 	})
 	if scanErr != nil {
 		return parsers.ParseResult{}, fmt.Errorf("ntds: scanning datatable: %w", scanErr)
 	}
+
+	// Resolve Active Directory group memberships via link_table (member / link_base == 1).
+	if lt := findTable(db, "link_table"); lt != nil && len(dntNames) > 0 {
+		lcols := resolveLinkTableColumns(lt)
+		if lcols.linkDNT != "" && lcols.backlinkDNT != "" {
+			memberGroups := make(map[int64]map[string]struct{})
+			_, _ = lt.Scan(func(row ese.Row) error {
+				if row.Defunct {
+					return nil
+				}
+				if lcols.linkDelTime != "" && getInt(row, lcols.linkDelTime) != 0 {
+					return nil
+				}
+				if lcols.linkBase != "" && getInt(row, lcols.linkBase) != 1 {
+					return nil
+				}
+				grpDNT := getInt(row, lcols.linkDNT)
+				memDNT := getInt(row, lcols.backlinkDNT)
+				if grpDNT <= 0 || memDNT <= 0 {
+					return nil
+				}
+				grpName := dntNames[grpDNT]
+				if grpName == "" {
+					return nil
+				}
+				m := memberGroups[memDNT]
+				if m == nil {
+					m = make(map[string]struct{})
+					memberGroups[memDNT] = m
+				}
+				m[grpName] = struct{}{}
+				return nil
+			})
+			for i := range out.Events {
+				dntVal := eventDNT[i]
+				gset := make(map[string]struct{})
+				if pg := out.Events[i].Extra["primary_group_name"]; pg != "" {
+					gset[pg] = struct{}{}
+				}
+				for g := range memberGroups[dntVal] {
+					gset[g] = struct{}{}
+				}
+				if len(gset) == 0 {
+					continue
+				}
+				groups := make([]string, 0, len(gset))
+				priv := false
+				for g := range gset {
+					groups = append(groups, g)
+					if isPrivilegedADGroup(g) {
+						priv = true
+					}
+				}
+				sort.Strings(groups)
+				out.Events[i].Extra["ad_groups"] = clip(strings.Join(groups, ", "), 1024)
+				out.Events[i].Extra["ad_group_count"] = strconv.Itoa(len(groups))
+				out.Events[i].Extra["is_privileged_group_member"] = strconv.FormatBool(priv)
+				rawBlob, _ := json.Marshal(out.Events[i].Extra)
+				out.Raw[i].Raw = string(rawBlob)
+			}
+		}
+	}
+
 	if cov.LimitReached {
 		cov.Notes = append(cov.Notes, fmt.Sprintf("ntds: reached bounded ceiling of %d account records", maxEmittedAccts))
 	}
@@ -274,6 +365,68 @@ type ntdsCols struct {
 	whenCreated     string
 	whenChanged     string
 	lastLogonTS     string
+	primaryGroupID  string
+	description     string
+}
+
+type linkCols struct {
+	linkDNT     string
+	backlinkDNT string
+	linkBase    string
+	linkDelTime string
+}
+
+func resolveLinkTableColumns(t *ese.Table) linkCols {
+	find := func(names ...string) string {
+		for _, want := range names {
+			for _, col := range t.Columns {
+				if strings.EqualFold(col.Name, want) {
+					return col.Name
+				}
+			}
+		}
+		return ""
+	}
+	return linkCols{
+		linkDNT:     find("link_DNT"),
+		backlinkDNT: find("backlink_DNT"),
+		linkBase:    find("link_base"),
+		linkDelTime: find("link_deltime"),
+	}
+}
+
+func wellKnownPrimaryGroupName(rid int64) string {
+	switch rid {
+	case 512:
+		return "Domain Admins"
+	case 513:
+		return "Domain Users"
+	case 514:
+		return "Domain Guests"
+	case 515:
+		return "Domain Computers"
+	case 516:
+		return "Domain Controllers"
+	case 518:
+		return "Schema Admins"
+	case 519:
+		return "Enterprise Admins"
+	case 521:
+		return "Read-only Domain Controllers"
+	default:
+		return ""
+	}
+}
+
+func isPrivilegedADGroup(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "administrators", "domain admins", "enterprise admins", "schema admins",
+		"account operators", "backup operators", "server operators", "print operators",
+		"group policy creator owners", "dnsadmins", "key admins", "enterprise key admins":
+		return true
+	default:
+		return false
+	}
 }
 
 func resolveNTDSColumns(t *ese.Table) ntdsCols {
@@ -303,6 +456,8 @@ func resolveNTDSColumns(t *ese.Table) ntdsCols {
 	c.whenCreated = find("ATTl131074", "whenCreated")
 	c.whenChanged = find("ATTl131075", "whenChanged")
 	c.lastLogonTS = find("ATTq591520", "lastLogonTimestamp")
+	c.primaryGroupID = find("ATTj589922", "primaryGroupID")
+	c.description = find("ATTm13", "description")
 	return c
 }
 

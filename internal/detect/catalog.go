@@ -2476,6 +2476,28 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Broad port scans (>25 unestablished probe ports) and routine web traffic are excluded; a tight multi-port knock sequence immediately unlocking a concealed port is a high-signal network covert-access indicator (T1205.001).",
 		Techniques: []string{"T1205.001"},
 	},
+	"http2-rapid-reset-dos": {
+		Title:        "HTTP/2 Rapid Reset stream flood (CVE-2023-44487)",
+		Detects:      "HTTP/2 flows (cleartext h2c or SSLKEYLOGFILE/DSB-decrypted TLS 1.3) where a client sends >=50 RST_STREAM frames or >=20 RST_STREAM frames at a >=70% stream reset ratio, characteristic of HTTP/2 Rapid Reset application-layer DoS.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{">=100 reset streams or >=50 CANCEL (0x8) resets at >=75% reset ratio (severity high, confidence high)"},
+		Basis:      "Normal HTTP/2 browsing rarely cancels >70% of streams in rapid succession; high-volume HEADERS+RST_STREAM(CANCEL) bursts are the defining network signature of CVE-2023-44487 (T1499.003).",
+		Techniques: []string{"T1499.003"},
+	},
+	"wmi-fileless-class-storage": {
+		Title:        "WMI fileless custom class payload storage",
+		Detects:      "Non-standard static WMI class definitions in an offline OBJECTS.DATA repository whose default string properties store Base64-encoded (UTF-16LE/ASCII) or cleartext command/staging payloads.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Standard Windows/CIM/MSFT/Win32 system classes and XML schema URIs are excluded; embedding command or URL payloads inside custom WMI class properties is a high-signal fileless persistence indicator (T1546.003, T1027).",
+		Techniques: []string{"T1546.003", "T1027"},
+	},
+	"ntds-privileged-account-anomaly": {
+		Title:        "Non-built-in Active Directory account in privileged group",
+		Detects:      "Enabled non-built-in user accounts resolved via offline NTDS.dit link_table as members of high-privilege Active Directory groups (Administrators, Domain Admins, Enterprise Admins, Schema Admins, Operators, DnsAdmins, Key Admins).",
+		BaseSeverity: "medium", BaseConfidence: "high", MaxSeverity: "medium", MaxConfidence: "high",
+		Basis:      "Built-in Administrator, disabled accounts, computer accounts, and AD group objects are excluded; review non-standard user accounts holding Tier-0 or local administrator group memberships for unauthorized escalation (T1098).",
+		Techniques: []string{"T1098"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

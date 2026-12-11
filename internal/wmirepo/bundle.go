@@ -76,10 +76,12 @@ func ReadBundle(files map[string]File) (BundleResult, error) {
 	if err != nil {
 		return out, err
 	}
-	out.Snapshot, err = (SemanticReader{Keys: keys, ReadRecord: p.ReadRecord}).ReadSelected()
+	sr := SemanticReader{Keys: keys, ReadRecord: p.ReadRecord}
+	out.Snapshot, err = sr.ReadSelected()
 	if err != nil {
 		return out, err
 	}
+	out.Snapshot.CustomClassPayloads = sr.ScanCustomClassPayloads()
 	out.MappingName = chosen.Name
 	out.MappingGeneration = chosen.Data.Generation
 	buffer := make([]byte, 64<<10)

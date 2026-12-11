@@ -167,7 +167,8 @@ func (Parser) Detect(relPath string) bool {
 	dir := path.Dir(p)
 	base := path.Base(p)
 
-	if path.Base(dir) != ".fseventsd" {
+	parent := path.Base(dir)
+	if parent != ".fseventsd" && parent != "fseventsd" && parent != "fsevents" {
 		return false
 	}
 	if base == "" || base == "." || base == ".." {

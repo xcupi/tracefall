@@ -15,9 +15,10 @@ type ClassCoverage struct {
 	Indexed, Decoded           int
 }
 type Snapshot struct {
-	Objects      []Instance
-	Coverage     []ClassCoverage
-	NamespaceIDs []string
+	Objects             []Instance
+	CustomClassPayloads []CustomClassPayload
+	Coverage            []ClassCoverage
+	NamespaceIDs        []string
 }
 
 // SemanticReader uses only active literal index identities and mapped records.

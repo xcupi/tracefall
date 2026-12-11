@@ -198,6 +198,47 @@ func (Parser) ParseWithContext(abs string, ctx parsers.ParseContext) (parsers.Pa
 		})
 		result.Raw = append(result.Raw, model.RawEvidence{SourceReference: ref, Raw: string(raw)})
 	}
+	for _, cp := range decoded.Snapshot.CustomClassPayloads {
+		extra := map[string]string{
+			"wmi_class":             cp.Class,
+			"wmi_property_name":     cp.Property,
+			"wmi_property_default":  boundUTF8(cp.RawValue, maxScriptTextBytes),
+			"wmi_decoded_payload":   boundUTF8(cp.DecodedPayload, maxCommandLineBytes),
+			"wmi_payload_encoding":  cp.Encoding,
+			"wmi_fileless_storage":  "true",
+			"wmi_namespace_id":      cp.NamespaceID,
+			"wmi_native_key":        cp.NativeKey,
+			"wmi_repository_sha256": repositoryID,
+			"wmi_record_sha256":     cp.Record.SHA256,
+			"timestamp_basis":       "undated configuration snapshot; repository FILETIMEs retained only as metadata in raw evidence",
+			"wmi_semantics":         "static custom WMI class property payload; proves repository-resident storage, not execution timestamp",
+			"claim_note":            "point-in-time WMI repository custom class default property containing an encoded or suspicious execution payload",
+		}
+		cmd := boundUTF8(cp.DecodedPayload, maxCommandLineBytes)
+		if cmd == "" {
+			cmd = boundUTF8(cp.RawValue, maxCommandLineBytes)
+		}
+		ref := cp.NativeKey + ":" + cp.Property
+		raw, err := json.Marshal(struct {
+			CustomClassPayload wmirepo.CustomClassPayload
+			Members            []parsers.BundleFile
+			Files              []wmirepo.FileDigest
+			MappingName        string
+			MappingGeneration  uint32
+		}{cp, ctx.BundleFiles, decoded.Files, decoded.MappingName, decoded.MappingGeneration})
+		if err != nil {
+			return parsers.ParseResult{}, err
+		}
+		result.Events = append(result.Events, model.Event{
+			EventType:       model.EventWMISnapshot,
+			ArtifactType:    model.ArtifactWMIRepository,
+			Parser:          "wmirepository@1",
+			CommandLine:     cmd,
+			SourceReference: ref,
+			Extra:           extra,
+		})
+		result.Raw = append(result.Raw, model.RawEvidence{SourceReference: ref, Raw: string(raw)})
+	}
 	n := len(result.Events)
 	result.Coverage = &model.ParseCoverage{RecordsRead: n, Mapped: n, Undated: n, EmittedEvents: &n, Notes: []string{"Active indexed instances of seven selected standard classes only; no deleted carving, firing or OS execution evidence.", "Namespace literals are not resolved: all present active namespace IDs are enumerated and retained as hash IDs.", "Bounded consumer commands/scripts, filter queries, and binding references are projected onto EventWMISnapshot; full properties, SIDs, and raw FILETIME metadata remain in raw evidence."}}
 	unavailable := 0

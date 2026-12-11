@@ -35,6 +35,7 @@ import (
 	"tracefall/internal/parsers/androidbackup"
 	"tracefall/internal/parsers/androiddb"
 	"tracefall/internal/parsers/apimonitor"
+	"tracefall/internal/parsers/mavlink"
 	"tracefall/internal/parsers/appcompatsdb"
 	"tracefall/internal/parsers/appledmg"
 	"tracefall/internal/parsers/applesysdiagnose"
@@ -368,6 +369,7 @@ func Registry() []parsers.ArtifactParser {
 		k8smanifest.New(),
 		procmon.New(),
 		apimonitor.New(),
+		mavlink.New(),
 		// Enterprise/Cloud JSON-array and NDJSON telemetry exports (Okta System
 		// Log, JSON Windows Security/Sysmon, Defender Alerts, SharePoint Audit,
 		// DNS Resolver JSON, NetFlow JSON). Registered after dedicated JSON

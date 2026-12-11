@@ -1035,6 +1035,7 @@ const ARTIFACT_TYPE_LABELS = {
   k8s_manifest: "Kubernetes Cluster YAML Manifest Snapshot",
   procmon_pml: "Sysinternals Process Monitor Log (.PML)",
   api_monitor: "Rohitab API Monitor Capture (.apmx64/.apmx86)",
+  mavlink_telemetry: "MAVLink UAV Telemetry Log (.tlog)",
 };
 
 // artifactLabel names an artifact type for display.
@@ -1501,6 +1502,7 @@ const EVENT_CATEGORIES = {
   smb_share_config: "system",
   procmon_activity: "execution",
   api_monitor_call: "execution",
+  uav_telemetry_event: "system",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",

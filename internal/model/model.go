@@ -1084,6 +1084,9 @@ const (
 
 	// ArtifactAPIMonitor is a Rohitab API Monitor (.apmx64 / .apmx86) capture archive.
 	ArtifactAPIMonitor = "api_monitor"
+
+	// ArtifactMAVLinkTelemetry is a MAVLink UAV telemetry log (.tlog).
+	ArtifactMAVLinkTelemetry = "mavlink_telemetry"
 )
 
 // Event types recognized in Phase 1. EventType is the normalized,
@@ -2161,6 +2164,10 @@ const (
 	// EventAPIMonitorCall records a monitored process summary or extracted API
 	// call indicator parsed from a Rohitab API Monitor (.apmx64/.apmx86) capture.
 	EventAPIMonitorCall = "api_monitor_call"
+
+	// EventUAVTelemetry records a decoded MAVLink UAV flight summary, mode
+	// transition, status alert, command, or GPS waypoint from a .tlog stream.
+	EventUAVTelemetry = "uav_telemetry_event"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

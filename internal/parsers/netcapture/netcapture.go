@@ -951,11 +951,20 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			"authority":       h2.Authority,
 			"path":            h2.Path,
 			"user_agent":      h2.UserAgent,
+			"server_header":   h2.ServerHeader,
 			"status":          h2.Status,
 			"data_bytes":      strconv.FormatUint(h2.DataBytes, 10),
 			"decrypted":       strconv.FormatBool(h2.Decrypted),
+			"http2_reset":     strconv.FormatBool(h2.Reset),
+		}
+		if h2.Reset {
+			ex["http2_reset_error_code"] = strconv.FormatUint(uint64(h2.ResetErrorCode), 10)
+			ex["http2_reset_error"] = h2.ResetErrorName
 		}
 		summary := fmt.Sprintf("HTTP/2 stream=%d %s %s%s status=%s bytes=%d", h2.StreamID, h2.Method, h2.Authority, h2.Path, h2.Status, h2.DataBytes)
+		if h2.Reset {
+			summary += fmt.Sprintf(" rst=%s", h2.ResetErrorName)
+		}
 		b.add(model.Event{
 			Timestamp:       h2.Time.UTC(),
 			EventType:       model.EventNetworkHTTP2,
