@@ -2402,6 +2402,14 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "A CLSID shell key alone is never reported: every Windows installation carries hundreds of them, and the Recycle Bin's own handler is a legitimate system command, so the key proves nothing about intent. The rule acts only on the pair the scanner records -- a shell component's handler beside a download or an execution command -- which is why the base severity is high while confidence stays medium: the pair is specific, but a memory image cannot show that the key was written by a running program or that the command ever ran. Encoded strings and staging paths outside the system directories corroborate; a lone wscript, curl or regsvr32 line does not.",
 		Techniques: []string{"T1546.015"},
 	},
+	"removable-media-document-access": {
+		Title:        "Removable USB media document/archive access",
+		Detects:      "Correlates Windows MountedDevices USBSTOR removable drive-letter mappings with Jump List, LNK, or Shellbag access to document, archive, email, or database files on that same removable drive letter.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "medium",
+		Escalates:  []string{"Two or more distinct document or archive files accessed on the removable drive letter (severity to high)"},
+		Basis:      "A single file access on a mapped USBSTOR drive letter is medium severity; two or more distinct documents or archives on the removable volume elevate to high severity as a primary indicator of physical staging or exfiltration (T1052.001). Corroborate with USBSTOR arrival/removal timestamps and file-copy telemetry.",
+		Techniques: []string{"T1052.001"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

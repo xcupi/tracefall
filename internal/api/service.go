@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -165,6 +166,9 @@ type Service struct {
 	// database revisions while keeping Investigation detail's cache isolated.
 	listInvestigations *investigationModelCache
 	summaryCache       *caseSummaryCache
+	facetsCache        *eventFacetsCache
+	iocsCache          *caseIOCsCache
+	eventLinks         *eventLinksCache
 
 	parserStagingDir string
 	// seg holds the segmented-import policy and its in-memory live set. A
@@ -224,6 +228,10 @@ type Service struct {
 	// of the files it parses in memory until they are saved, so its memory
 	// grows with the collection, and a second import doubles it.
 	imports *gate.Gate
+	// parserWorkers bounds how many small ordinary files (<= 4 MiB) one import
+	// may parse concurrently in isolated workers while draining results in
+	// deterministic order. Large/streaming/container files stay serialized.
+	parserWorkers int
 	// reqCtx is the request this copy of the Service serves, so a heavy
 	// operation that is queued gives up when its client does. Nil outside a
 	// request (the pipeline), where there is nothing to cancel.
@@ -251,6 +259,16 @@ const DefaultImports = 1
 
 // SetImportLimit changes how many imports run at once. Call it before serving.
 func (s *Service) SetImportLimit(n int) { s.imports = gate.New(n) }
+
+// SetParserWorkers sets how many small ordinary files (<= 4 MiB) an import may
+// parse concurrently when files are already extracted on disk. Call it before
+// serving. Values <= 1 run strictly sequentially.
+func (s *Service) SetParserWorkers(n int) {
+	if n < 1 {
+		n = 1
+	}
+	s.parserWorkers = n
+}
 
 // ImportStats reports the import gate's counters.
 func (s *Service) ImportStats() gate.Stats { return s.imports.Stats() }
@@ -289,6 +307,9 @@ func NewService(s *store.Store, files *casefiles.Store) *Service {
 		investigationModels: &investigationModelCache{},
 		listInvestigations:  &investigationModelCache{},
 		summaryCache:        &caseSummaryCache{},
+		facetsCache:         &eventFacetsCache{},
+		iocsCache:           &caseIOCsCache{},
+		eventLinks:          &eventLinksCache{},
 		seg:                 newSegmentedImport(),
 
 		store: s, files: files, vt: &vtConfiguration{gate: make(chan struct{}, 1)},
@@ -296,12 +317,13 @@ func NewService(s *store.Store, files *casefiles.Store) *Service {
 		jobs: newImportJobs(), throttle: newLoginGuard(),
 		deletions: newDeletionTracker(), pipe: newPipelineManager(),
 		heavy: gate.New(DefaultHeavyOps), imports: gate.New(DefaultImports),
-		enrich:      newEnrichManager(),
-		narr:        newNarrativeManager(),
-		review:      newNarrativeManager(),
-		batches:     newBatchManager(),
-		llm:         newLLMConfiguration(),
-		memoryWatch: newMemoryWatchRuntime(),
+		parserWorkers: 1,
+		enrich:        newEnrichManager(),
+		narr:          newNarrativeManager(),
+		review:        newNarrativeManager(),
+		batches:       newBatchManager(),
+		llm:           newLLMConfiguration(),
+		memoryWatch:   newMemoryWatchRuntime(),
 	}
 }
 
@@ -1728,7 +1750,107 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 	const (
 		incrementalFlushFiles  = 120
 		incrementalFlushEvents = 30000
+		smallParallelMaxBytes  = 4 << 20
 	)
+	type smallParseJob struct {
+		origIdx int
+		id      string
+		sf      model.SourceFile
+		diskRel string
+		p       parsers.ArtifactParser
+		fileCtx parsers.ParseContext
+	}
+	type smallParseResult struct {
+		parsed ingest.ParsedFile
+		err    error
+	}
+	smallWorkers := s.parserWorkers
+	if smallWorkers < 1 {
+		smallWorkers = 1
+	}
+	if smallWorkers > 8 {
+		smallWorkers = 8
+	}
+	smallBatchCap := smallWorkers * 4
+	if smallBatchCap > 32 {
+		smallBatchCap = 32
+	}
+	var smallBatch []smallParseJob
+	smallBatchIDs := make(map[string]struct{}, smallBatchCap)
+
+	flushSmallBatch := func(remainingAfterBatch int) error {
+		if len(smallBatch) == 0 {
+			return nil
+		}
+		results := make([]smallParseResult, len(smallBatch))
+		jobIdxCh := make(chan int, len(smallBatch))
+		for k := range smallBatch {
+			jobIdxCh <- k
+		}
+		close(jobIdxCh)
+		nWorkers := smallWorkers
+		if nWorkers > len(smallBatch) {
+			nWorkers = len(smallBatch)
+		}
+		var wg sync.WaitGroup
+		for w := 0; w < nWorkers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for k := range jobIdxCh {
+					if prog.cancelled() || ctx.Err() != nil {
+						results[k].err = context.Canceled
+						continue
+					}
+					job := smallBatch[k]
+					results[k].parsed, results[k].err = ingest.ParseFileWithContextCancel(
+						ctx, caseID, collectionID, job.id, collection.EvidenceDirectory, job.diskRel, job.p, job.fileCtx,
+					)
+				}
+			}()
+		}
+		wg.Wait()
+
+		for k, job := range smallBatch {
+			res := results[k]
+			if res.err != nil {
+				if (errors.Is(res.err, context.Canceled) || errors.Is(res.err, context.DeadlineExceeded)) && (prog.cancelled() || ctx.Err() != nil) {
+					cancelled = true
+					unprocessed = (len(smallBatch) - k) + remainingAfterBatch
+					break
+				}
+				_ = s.store.MarkSourceFileFailed(job.id)
+				errs = append(errs, fmt.Sprintf("%s: %v", job.sf.Path, res.err))
+				failures = append(failures, parseFailure(job.sf, ParseStageParse, res.err))
+				prog.fileParsed(0, true)
+				continue
+			}
+			if prog.cancelled() || ctx.Err() != nil {
+				cancelled = true
+				unprocessed = (len(smallBatch) - k) + remainingAfterBatch
+				break
+			}
+			job.sf.ParseCoverage = res.parsed.Coverage
+			pending = append(pending, pendingImport{sourceFile: job.sf, events: res.parsed.Events, raw: res.parsed.Raw})
+			pendingEvents += len(res.parsed.Events)
+			prog.fileParsed(len(res.parsed.Events), false)
+			if len(pending) >= incrementalFlushFiles || pendingEvents >= incrementalFlushEvents {
+				if err := flushPending(); err != nil {
+					smallBatch = smallBatch[:0]
+					clear(smallBatchIDs)
+					return err
+				}
+				if cancelled {
+					unprocessed += (len(smallBatch) - (k + 1)) + remainingAfterBatch
+					break
+				}
+			}
+		}
+		smallBatch = smallBatch[:0]
+		clear(smallBatchIDs)
+		return nil
+	}
+
 	for i, id := range sourceFileIDs {
 		// SAFE POINT 1: between files, before this one is opened.
 		//
@@ -1738,8 +1860,18 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 		// than part way through a file) is what makes that true.
 		if prog.cancelled() || ctx.Err() != nil {
 			cancelled = true
-			unprocessed = len(sourceFileIDs) - i
+			unprocessed = len(smallBatch) + (len(sourceFileIDs) - i)
+			smallBatch = smallBatch[:0]
+			clear(smallBatchIDs)
 			break
+		}
+		if _, dup := smallBatchIDs[id]; dup {
+			if err := flushSmallBatch(len(sourceFileIDs) - i); err != nil {
+				return ImportResult{}, err
+			}
+			if cancelled {
+				break
+			}
 		}
 		sf, err := s.store.GetSourceFile(id)
 		if err != nil || sf.CaseID != caseID || sf.CollectionID != collectionID {
@@ -1862,20 +1994,30 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 		// or recorded with no content -- and "this Prefetch file is
 		// corrupt" is a false statement about a file that simply has
 		// nothing in it.
-		if info, statErr := os.Stat(absExtractedPath); statErr == nil && info.Size() == 0 {
-			_ = s.store.MarkSourceFileFailed(id)
-			failures = append(failures, ParseFailure{
-				SourceFileID: sf.ID, Path: sf.Path, Filename: sf.OriginalFilename,
-				ArtifactType: sf.ArtifactType, Parser: sf.Parser,
-				Stage:    ParseStageParse,
-				Category: ParseFailureEmpty,
-				Message:  "This file has no content. It was collected as a zero-length entry, so there is nothing to parse -- this is not damage and not an unsupported format.",
-			})
-			prog.fileParsed(0, true)
-			continue
+		fileSize := int64(-1)
+		if info, statErr := os.Stat(absExtractedPath); statErr == nil {
+			fileSize = info.Size()
+			if fileSize == 0 {
+				_ = s.store.MarkSourceFileFailed(id)
+				failures = append(failures, ParseFailure{
+					SourceFileID: sf.ID, Path: sf.Path, Filename: sf.OriginalFilename,
+					ArtifactType: sf.ArtifactType, Parser: sf.Parser,
+					Stage:    ParseStageParse,
+					Category: ParseFailureEmpty,
+					Message:  "This file has no content. It was collected as a zero-length entry, so there is nothing to parse -- this is not damage and not an unsupported format.",
+				})
+				prog.fileParsed(0, true)
+				continue
+			}
 		}
 
 		if isDiskADSOnly {
+			if err := flushSmallBatch(len(sourceFileIDs) - i); err != nil {
+				return ImportResult{}, err
+			}
+			if cancelled {
+				break
+			}
 			adsEv, adsRaw := buildDiskADSEvent(caseID, collectionID, sf, absExtractedPath)
 			pending = append(pending, pendingImport{
 				sourceFile:   sf,
@@ -1914,7 +2056,13 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 			}
 		}
 		if !isDiskADSPath {
-			if info, statErr := os.Stat(absExtractedPath); statErr == nil && s.wantsSegmented(info.Size(), p) {
+			if fileSize >= 0 && s.wantsSegmented(fileSize, p) {
+				if err := flushSmallBatch(len(sourceFileIDs) - i); err != nil {
+					return ImportResult{}, err
+				}
+				if cancelled {
+					break
+				}
 				// Too large for one transaction: admitted in bounded segments
 				// after the ordinary sources, once the collection's persisted
 				// hosts are known. See import_segmented.go.
@@ -1922,6 +2070,12 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 				continue
 			}
 			if _, streaming := p.(parsers.StreamingParser); streaming {
+				if err := flushSmallBatch(len(sourceFileIDs) - i); err != nil {
+					return ImportResult{}, err
+				}
+				if cancelled {
+					break
+				}
 				// Fresh budget for this source: it is released when the spool
 				// is closed after persistence, so no byte of one source is ever
 				// charged to the next one.
@@ -1964,6 +2118,39 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 				continue
 			}
 		}
+
+		// Small ordinary files already materialized on disk can run across up to
+		// smallWorkers isolated parser subprocesses while draining results in
+		// deterministic sourceFileIDs order. Large/container/bundle files stay
+		// strictly serialized below so peak memory remains unchanged.
+		if smallWorkers > 1 &&
+			collection.SourceType != model.SourceTypeAD1 &&
+			collection.SourceType != model.SourceTypeDiskImage &&
+			collection.SourceType != model.SourceTypeMemoryImage &&
+			!isDiskADSPath && nativeForSource == 0 && diskExtractor == nil && extractor == nil &&
+			sf.ArtifactType != model.ArtifactWMIRepository &&
+			sf.ArtifactType != model.ArtifactNetworkCapture &&
+			fileSize > 0 && fileSize <= smallParallelMaxBytes {
+			smallBatch = append(smallBatch, smallParseJob{
+				origIdx: i, id: id, sf: sf, diskRel: diskRel, p: p, fileCtx: fileCtx,
+			})
+			smallBatchIDs[id] = struct{}{}
+			if len(smallBatch) >= smallBatchCap {
+				if err := flushSmallBatch(len(sourceFileIDs) - (i + 1)); err != nil {
+					return ImportResult{}, err
+				}
+				if cancelled {
+					break
+				}
+			}
+			continue
+		}
+		if err := flushSmallBatch(len(sourceFileIDs) - i); err != nil {
+			return ImportResult{}, err
+		}
+		if cancelled {
+			break
+		}
 		parsed, err := ingest.ParseFileWithContextCancel(ctx, caseID, collectionID, id, collection.EvidenceDirectory, diskRel, p, fileCtx)
 		if err != nil {
 			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && (prog.cancelled() || ctx.Err() != nil) {
@@ -2003,6 +2190,16 @@ func (s *Service) importEvidence(caseID, collectionID string, sourceFileIDs []st
 				break
 			}
 		}
+	}
+
+	if !cancelled && len(smallBatch) > 0 {
+		if err := flushSmallBatch(0); err != nil {
+			return ImportResult{}, err
+		}
+	} else if len(smallBatch) > 0 {
+		unprocessed += len(smallBatch)
+		smallBatch = smallBatch[:0]
+		clear(smallBatchIDs)
 	}
 
 	// Phase 2 & 3: enrich and persist any remaining pending files.

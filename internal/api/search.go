@@ -288,15 +288,11 @@ func (s *Service) SearchCase(caseID, query string, limit int) (CaseSearchRespons
 		})
 	}
 
-	// 5. IOCs via existing deterministic IOC extractor (strictly caseID)
-	evByID, err := s.loadFindingAndCorrelatedEvents(caseID, findings, correlations)
+	// 5. IOCs via cached deterministic IOC extractor (strictly caseID)
+	iocRes, err := s.CaseIOCs(caseID)
 	if err != nil {
 		return CaseSearchResponse{}, fmt.Errorf("searching IOCs: %w", err)
 	}
-	iocRes := extractIOCsFromData(caseID, findings, correlations, func(id string) (model.Event, bool) {
-		e, ok := evByID[id]
-		return e, ok
-	})
 	matchedIOCs := make([]IOC, 0)
 	for _, ioc := range iocRes.IOCs {
 		if searchContainsFold(ioc.Value, folded) ||

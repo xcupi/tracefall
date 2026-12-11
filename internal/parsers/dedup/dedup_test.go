@@ -34,15 +34,15 @@ func TestDetectAndConfirmContent(t *testing.T) {
 	}
 
 	detectCases := map[string]bool{
-		`System Volume Information/Dedup/Settings/dedupConfig.00000001.xml`:                                            true,
-		`System Volume Information\Dedup\State\dedupStatistics.xml`:                                                    true,
-		`System Volume Information/Dedup/State/chunkStoreStatistics.xml`:                                               true,
-		`System Volume Information/Dedup/State/optimizationState.xml`:                                                  true,
+		`System Volume Information/Dedup/Settings/dedupConfig.00000001.xml`:                                                  true,
+		`System Volume Information\Dedup\State\dedupStatistics.xml`:                                                          true,
+		`System Volume Information/Dedup/State/chunkStoreStatistics.xml`:                                                     true,
+		`System Volume Information/Dedup/State/optimizationState.xml`:                                                        true,
 		`System Volume Information/Dedup/ChunkStore/{11223344-5566-7788-99aa-bbccddeeff00}.ddp/Stream/00010000.00000001.ccc`: true,
 		`System Volume Information/Dedup/ChunkStore/{11223344-5566-7788-99aa-bbccddeeff00}.ddp/Data/00020000.00000001.ccc`:   true,
-		`Windows/System32/config/SYSTEM`:                                                                               false,
-		`Users/alice/Documents/notes.xml`:                                                                              false,
-		`Users/alice/Documents/archive.ccc`:                                                                            false,
+		`Windows/System32/config/SYSTEM`:                                                                                     false,
+		`Users/alice/Documents/notes.xml`:                                                                                    false,
+		`Users/alice/Documents/archive.ccc`:                                                                                  false,
 	}
 	for rel, want := range detectCases {
 		if got := p.Detect(rel); got != want {
@@ -215,7 +215,7 @@ func buildSyntheticCCC(containerType uint32, chunks []struct {
 			smap := make([]byte, 32)
 			copy(smap[0:4], "Smap")
 			binary.LittleEndian.PutUint32(smap[4:8], 1)
-			binary.LittleEndian.PutUint32(smap[8:12], 4)  // 4 chunk references
+			binary.LittleEndian.PutUint32(smap[8:12], 4)   // 4 chunk references
 			binary.LittleEndian.PutUint32(smap[12:16], 16) // 16 bytes of map entries
 			buf.Write(smap)
 		} else {

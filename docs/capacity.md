@@ -12,7 +12,7 @@ scales roughly with its event count, not with these figures.
 |---|---|---|---|
 | Imports at once | `TRACEFALL_MAX_IMPORTS` | 1 | an import parses every selected file into memory before saving any |
 | Report builds and analyses at once | `TRACEFALL_MAX_HEAVY_OPS` | 2 | building a report or running analysis |
-| Parser workers at once | `TRACEFALL_PARSER_CONCURRENCY` | = imports | worker processes, each up to `TRACEFALL_PARSER_MEM_MB` (4096) |
+| Parser workers at once | `TRACEFALL_PARSER_CONCURRENCY` | min(NumCPU, 4) | worker processes for small ordinary files (<= 4 MiB); large/streaming files remain serialized per import, each worker capped by `TRACEFALL_PARSER_MEM_MB` (4096) |
 
 A request over a limit waits. It holds a goroutine, not memory, and leaves when
 its client does. An import that waits shows the phase "Waiting for another import

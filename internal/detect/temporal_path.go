@@ -288,6 +288,23 @@ func isRoutineBaselinePersistence(p model.Event) bool {
 		}
 		return false
 	}
+	inWindowsSystem32 := func(s string) bool {
+		if strings.HasPrefix(s, "%windir%/system32/") || strings.HasPrefix(s, "%systemroot%/system32/") || strings.HasPrefix(s, "system32/") {
+			return true
+		}
+		if len(s) >= 3 && s[0] >= 'a' && s[0] <= 'z' && s[1] == ':' {
+			return strings.HasPrefix(s[2:], "/windows/system32/")
+		}
+		return false
+	}
+	inDefenderPlatform := func(s string) bool {
+		if strings.Contains(s, "/programdata/microsoft/windows defender/platform/") ||
+			strings.Contains(s, "/program files/windows defender/") ||
+			strings.HasPrefix(s, "%programfiles%/windows defender/") {
+			return true
+		}
+		return false
+	}
 	base := norm
 	if idx := strings.LastIndexByte(norm, '/'); idx >= 0 {
 		base = norm[idx+1:]
@@ -297,8 +314,18 @@ func isRoutineBaselinePersistence(p model.Event) bool {
 		return inWindowsServicing(norm)
 	case "vmtoolsd.exe":
 		return inProgramFiles(norm) && strings.Contains(norm, "/vmware/vmware tools/vmtoolsd.exe")
+	case "vm3dservice.exe":
+		return inWindowsSystem32(norm) || (inProgramFiles(norm) && strings.Contains(norm, "/vmware/"))
 	case "updater.exe":
 		return inProgramFiles(norm) && (strings.Contains(norm, "/google/googleupdater/") || strings.Contains(norm, "/microsoft/edgeupdate/"))
+	case "microsoftedgeupdate.exe":
+		return inProgramFiles(norm) && strings.Contains(norm, "/microsoft/edgeupdate/")
+	case "msmpeng.exe", "mpdefendercoreservice.exe":
+		return inDefenderPlatform(norm)
+	case "securityhealthservice.exe":
+		return inWindowsSystem32(norm)
+	case "dllhost.exe":
+		return inWindowsSystem32(norm) && strings.HasPrefix(strings.ToLower(strings.TrimSpace(args)), "/processid:{")
 	default:
 		return false
 	}

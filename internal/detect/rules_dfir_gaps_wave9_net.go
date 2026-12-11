@@ -406,16 +406,16 @@ func (r networkDNSLowVolumeChunkedExfilRule) Evaluate(events []model.Event) []mo
 		encoding string
 	}
 	type exfilGroup struct {
-		caseID          string
-		src             string
-		base            string
-		encodedEvents   []model.Event
-		distinctSubs    map[string]bool
-		distinctLabels  map[string]bool
-		encodings       map[string]bool
-		nxEncodedCount  int
-		decodedLabels   map[string]int
-		chunksByPrefix  map[string]map[int]chunkEntry
+		caseID         string
+		src            string
+		base           string
+		encodedEvents  []model.Event
+		distinctSubs   map[string]bool
+		distinctLabels map[string]bool
+		encodings      map[string]bool
+		nxEncodedCount int
+		decodedLabels  map[string]int
+		chunksByPrefix map[string]map[int]chunkEntry
 	}
 
 	groups := make(map[string]*exfilGroup)

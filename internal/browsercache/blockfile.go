@@ -475,11 +475,14 @@ func (st entryStore) entry(body []byte, blockSize int, lim Limits) Entry {
 	// its address points into THIS file: following it elsewhere would
 	// attribute another file's contents to this one.
 	if raw, ok := st.streamInThisFile(0, body, blockSize); ok {
-		if block, found := locateHeaderBlock(raw, lim); found {
+		if block, tail, found := locateHeaderBlockWithTail(raw, lim); found {
 			e.StatusLine, e.StatusCode, e.Headers = parseHeaderBlock(block, lim)
 			e.ContentType = normalizeContentType(headerValue(e.Headers, "Content-Type"))
 			if n, ok := parseContentLength(headerValue(e.Headers, "Content-Length")); ok {
 				e.ContentLength, e.HasContentLength = n, true
+			}
+			if ip, port, ok := parseChromiumRemoteEndpoint(tail); ok {
+				e.RemoteIP, e.RemotePort = ip, port
 			}
 		}
 	} else if st.dataAddr[0] != 0 {

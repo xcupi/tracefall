@@ -28,10 +28,10 @@ const (
 	resValueTypeIntHex    = 0x11
 	resValueTypeIntBool   = 0x12
 
-	maxAXMLBytes     = 8 << 20 // 8 MiB safety cap for AndroidManifest.xml
-	maxAXMLStrings   = 100_000
-	maxAXMLChunks    = 100_000
-	maxAXMLAttrs     = 512
+	maxAXMLBytes   = 8 << 20 // 8 MiB safety cap for AndroidManifest.xml
+	maxAXMLStrings = 100_000
+	maxAXMLChunks  = 100_000
+	maxAXMLAttrs   = 512
 )
 
 // Standard Android framework attribute resource IDs used as fallback when an
@@ -49,18 +49,18 @@ var androidAttrResourceNames = map[uint32]string{
 var ErrInvalidAXML = errors.New("androidapk: invalid Android binary XML")
 
 type manifestInfo struct {
-	PackageName            string
-	VersionName            string
-	VersionCode            string
-	Permissions            []string
-	Services               []string
-	Activities             []string
-	Receivers              []string
-	ServicePermissions     []string
-	AccessibilityIntent    bool
-	BootCompletedReceiver  bool
-	SMSReceivedReceiver    bool
-	DeviceAdminReceiver    bool
+	PackageName           string
+	VersionName           string
+	VersionCode           string
+	Permissions           []string
+	Services              []string
+	Activities            []string
+	Receivers             []string
+	ServicePermissions    []string
+	AccessibilityIntent   bool
+	BootCompletedReceiver bool
+	SMSReceivedReceiver   bool
+	DeviceAdminReceiver   bool
 }
 
 // parseAXML decodes Android Binary XML (AXML) manifest chunks into manifestInfo.

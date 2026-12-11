@@ -435,6 +435,9 @@ func TestParse_BenignAndLegitimateSystemPackage_UTF8AXML(t *testing.T) {
 	if ev.Extra["suspicious"] != "false" {
 		t.Errorf("benign APK falsely flagged as suspicious: %+v", ev.Extra)
 	}
+	if len(ev.Extra["apk_sha256"]) != 64 || ev.Extra["sha256"] != ev.Extra["apk_sha256"] {
+		t.Errorf("expected 64-char hex apk_sha256 matching sha256, got apk_sha256=%q sha256=%q", ev.Extra["apk_sha256"], ev.Extra["sha256"])
+	}
 }
 
 func TestParse_TyposquatEditDistance2_And_HostileInputs(t *testing.T) {

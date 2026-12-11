@@ -246,8 +246,8 @@ func TestOOXMLExcel4XLM(t *testing.T) {
 </xm:macrosheet>`
 
 	xlsmBytes := buildZip(t, map[string][]byte{
-		"[Content_Types].xml":      []byte(`<Types/>`),
-		"xl/workbook.xml":          []byte(`<workbook><definedNames><definedName name="_xlnm.Auto_Open">Sheet1!$A$1</definedName></definedNames></workbook>`),
+		"[Content_Types].xml":       []byte(`<Types/>`),
+		"xl/workbook.xml":           []byte(`<workbook><definedNames><definedName name="_xlnm.Auto_Open">Sheet1!$A$1</definedName></definedNames></workbook>`),
 		"xl/macrosheets/sheet1.xml": []byte(xlmSheet),
 	})
 
@@ -448,7 +448,7 @@ func TestCleanBenignDocumentsEmitZeroEvents(t *testing.T) {
 	}
 
 	benignXlsx := buildZip(t, map[string][]byte{
-		"xl/workbook.xml":           []byte(`<workbook/>`),
+		"xl/workbook.xml":          []byte(`<workbook/>`),
 		"xl/worksheets/sheet1.xml": []byte(`<worksheet><sheetData><row r="1"><c r="A1"><v>42</v></c></row></sheetData></worksheet>`),
 	})
 	p2 := writeTempFile(t, "clean.xlsx", benignXlsx)
@@ -630,8 +630,8 @@ func TestOOXMLJPEGTrailingOverlayDetection(t *testing.T) {
 	stegoJPEG := append(append([]byte(nil), jpegBase.Bytes()...), overlay...)
 
 	docxStego := buildZip(t, map[string][]byte{
-		"[Content_Types].xml":  []byte(`<Types/>`),
-		"word/document.xml":    []byte(`<w:document/>`),
+		"[Content_Types].xml":   []byte(`<Types/>`),
+		"word/document.xml":     []byte(`<w:document/>`),
 		"word/media/image1.jpg": stegoJPEG,
 	})
 	pStego := writeTempFile(t, "stego_media.docx", docxStego)
@@ -667,8 +667,8 @@ func TestOOXMLJPEGTrailingOverlayDetection(t *testing.T) {
 	// 3. Negative: clean JPEG (0 trailing bytes) and small padding (512 bytes <= 1024) emit 0 events.
 	paddedSmall := append(append([]byte(nil), jpegBase.Bytes()...), make([]byte, 512)...)
 	docxClean := buildZip(t, map[string][]byte{
-		"[Content_Types].xml":  []byte(`<Types/>`),
-		"word/document.xml":    []byte(`<w:document/>`),
+		"[Content_Types].xml":   []byte(`<Types/>`),
+		"word/document.xml":     []byte(`<w:document/>`),
 		"word/media/clean1.jpg": jpegBase.Bytes(),
 		"word/media/clean2.jpg": paddedSmall,
 	})
@@ -820,9 +820,9 @@ func TestOLE2BIFF8XLMVariantsFormulaPtgStrAndMalformedBounds(t *testing.T) {
 	// 2. Truncated/malformed BIFF8 records must never panic.
 	var bad bytes.Buffer
 	writeBIFFRecord(&bad, biffRecBOF, buildBIFF8BOF(biffVersionBIFF8, 0x0005))
-	writeBIFFRecord(&bad, biffRecBOUNDSHEET, []byte{0x00, 0x01, 0x00, 0x00, 0x02})          // < 8 bytes
-	writeBIFFRecord(&bad, biffRecBOUNDSHEET, []byte{0, 0, 0, 0, 0x02, 0x01, 0xFF, 0x01})   // cch=255 past payload
-	writeBIFFRecord(&bad, biffRecNAME, []byte{0x20, 0x00, 0x00, 0x01})                     // < 15 bytes
+	writeBIFFRecord(&bad, biffRecBOUNDSHEET, []byte{0x00, 0x01, 0x00, 0x00, 0x02})       // < 8 bytes
+	writeBIFFRecord(&bad, biffRecBOUNDSHEET, []byte{0, 0, 0, 0, 0x02, 0x01, 0xFF, 0x01}) // cch=255 past payload
+	writeBIFFRecord(&bad, biffRecNAME, []byte{0x20, 0x00, 0x00, 0x01})                   // < 15 bytes
 	writeBIFFRecord(&bad, biffRecSST, []byte{0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0x00, 0x01})
 	// Trailing truncated record header claiming 0xFFFF bytes.
 	bad.Write([]byte{0x85, 0x00, 0xFF, 0xFF, 0x01, 0x02})

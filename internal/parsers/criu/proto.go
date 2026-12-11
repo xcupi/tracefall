@@ -321,9 +321,10 @@ func decodeInetSockets(frame []byte) []inetSocket {
 }
 
 // CRIU inet_sk_entry protobuf fields:
-//   1: id, 2: ino, 3: family (AF_INET=2, AF_INET6=10), 4: type, 5: proto (TCP=6, UDP=17),
-//   6: state, 7: src_port, 8: dst_port, 9: flags, 10: backlog,
-//   11: src_addr (repeated uint32), 12: dst_addr (repeated uint32)
+//
+//	1: id, 2: ino, 3: family (AF_INET=2, AF_INET6=10), 4: type, 5: proto (TCP=6, UDP=17),
+//	6: state, 7: src_port, 8: dst_port, 9: flags, 10: backlog,
+//	11: src_addr (repeated uint32), 12: dst_addr (repeated uint32)
 func walkInetSockets(buf []byte, depth int, out *[]inetSocket) {
 	if depth > 4 {
 		return

@@ -262,6 +262,15 @@ func (p Parser) result(e bc.Entry, absPath, evidencePath string) parsers.ParseRe
 	if e.StatusCode != 0 {
 		extra["http_status"] = strconv.Itoa(e.StatusCode)
 	}
+	if e.RemoteIP != "" {
+		extra["server_ip"] = e.RemoteIP
+		if e.RemotePort > 0 {
+			extra["remote_endpoint"] = fmt.Sprintf("%s:%d", e.RemoteIP, e.RemotePort)
+			extra["server_port"] = strconv.Itoa(e.RemotePort)
+		} else {
+			extra["remote_endpoint"] = e.RemoteIP
+		}
+	}
 	if e.ContentType != "" {
 		extra["content_type"] = e.ContentType
 	}
@@ -350,7 +359,8 @@ func (p Parser) result(e bc.Entry, absPath, evidencePath string) parsers.ParseRe
 			// the network category for correlation, exactly as browser
 			// history and Sysmon DNS events already do. It does NOT imply
 			// the user initiated the request.
-			NetworkDest: e.Host(),
+			NetworkDest:     e.Host(),
+			NetworkDestPort: e.RemotePort,
 			// No User and no ProcessName. A cache entry names neither the
 			// account that was signed in nor the process that fetched it,
 			// and deriving either from a path would be a guess.

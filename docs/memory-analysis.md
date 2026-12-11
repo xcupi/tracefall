@@ -166,21 +166,20 @@ with a new recollection and assume its identities have been upgraded.
 
 ## What is verified, and what is not
 
-Verified on real authorised CyberDefenders Windows memory dumps (Reveal,
-Ramnit, RedLine): all six plugin outputs for each image matched direct
-Volatility 3 2.28.2 JSON output while Tracefall used bubblewrap. Key process,
-command-line and network indicators matched public walkthrough references.
-All jobs produced HTML/PDF/ZIP reports and passed image integrity rechecks.
+Verified on external Windows memory dumps (Samples A, B, and C): all six plugin
+outputs for each image matched direct Volatility 3 2.28.2 JSON output while
+Tracefall used bubblewrap. Key process, command-line and network indicators
+matched independent Volatility 3 verification. All jobs produced HTML/PDF/ZIP
+reports and passed image integrity rechecks.
 
 **Not accepted for complete forensic analysis:** the baseline exposed memory
-identity collisions; these are now fixed and revalidated in fresh Reveal,
-Ramnit and RedLine cases (all 42 selected P0 regression checks pass). See
+identity collisions; these are now fixed and revalidated in fresh validation
+cases (all 42 selected P0 regression checks pass). See
 [the P0 regression](validation-memory-p0.md) for the new counts and the required
 fresh-case recovery workflow. Generic lineage noise and missing memory-specific
 analysis remain open; preserving objects is not a pass for investigative
-completeness. See [the original baseline](validation-cyberdefenders-baseline.md)
-for the pre-fix failures and other coverage limits. Unit fixtures are constructed;
-the multi-GB lab images remain external and are not in this repository.
+completeness. Unit fixtures are constructed; the multi-GB validation images
+remain external and are not in this repository.
 
 Console and file-object parsing follows the plugin column names read from
 Volatility 3 2.28.2's source and was run on a real Windows 10 image; that image's

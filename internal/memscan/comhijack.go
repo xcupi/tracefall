@@ -319,30 +319,109 @@ func (st *scanState) comCLSIDNear(start, end int64) (clsid, component string) {
 // case-insensitively with the given character step (1 for ASCII, 2 for
 // UTF-16LE where the high byte of each character is zero). It returns -1 when
 // there is no match.
+//
+// Uses SIMD-accelerated bytes.IndexByte on a case-invariant anchor byte in
+// needle (such as '{' or '\' in comKeyNeedle) so multi-gigabyte memory scans
+// avoid byte-by-byte inner loops.
 func indexFolded(b []byte, from int, needle string, step int) int {
 	n := len(needle)
+	if n == 0 {
+		if from < 0 {
+			return 0
+		}
+		if from > len(b) {
+			return -1
+		}
+		return from
+	}
 	if from < 0 {
 		from = 0
 	}
 	last := len(b) - n*step
-	for i := from; i <= last; i++ {
-		if lowerByte(b[i]) != needle[0] {
-			continue
+	if from > last {
+		return -1
+	}
+
+	// Pick the rightmost case-invariant byte (non-ASCII-letter) as a SIMD
+	// anchor; in comKeyNeedle (`classes\clsid\{`), this picks '{', which is
+	// rare in memory dumps and lets bytes.IndexByte run at AVX2 speed.
+	anchorIdx := -1
+	for k := n - 1; k >= 0; k-- {
+		c := needle[k]
+		if c < 'a' || c > 'z' {
+			anchorIdx = k
+			break
 		}
-		if step == 2 && b[i+1] != 0 {
-			continue
+	}
+
+	if anchorIdx >= 0 {
+		anchor := needle[anchorIdx]
+		anchorOff := anchorIdx * step
+		searchPos := from + anchorOff
+		limit := last + anchorOff
+		for searchPos <= limit {
+			rel := bytes.IndexByte(b[searchPos:limit+1], anchor)
+			if rel < 0 {
+				return -1
+			}
+			hit := searchPos + rel
+			cand := hit - anchorOff
+			if step == 1 || b[hit+1] == 0 {
+				ok := true
+				for k := 0; k < n; k++ {
+					if k == anchorIdx {
+						continue
+					}
+					j := cand + k*step
+					if lowerByte(b[j]) != needle[k] || (step == 2 && b[j+1] != 0) {
+						ok = false
+						break
+					}
+				}
+				if ok {
+					return cand
+				}
+			}
+			searchPos = hit + 1
 		}
-		ok := true
-		for k := 1; k < n; k++ {
-			j := i + k*step
-			if lowerByte(b[j]) != needle[k] || (step == 2 && b[j+1] != 0) {
-				ok = false
-				break
+		return -1
+	}
+
+	// Fallback for all-letter needles: search for lower/upper first byte via SIMD.
+	loByte := needle[0]
+	hiByte := loByte - ('a' - 'A')
+	for pos := from; pos <= last; {
+		sub := b[pos : last+1]
+		iLo := bytes.IndexByte(sub, loByte)
+		iHi := bytes.IndexByte(sub, hiByte)
+		var rel int
+		switch {
+		case iLo < 0 && iHi < 0:
+			return -1
+		case iLo < 0:
+			rel = iHi
+		case iHi < 0:
+			rel = iLo
+		case iLo < iHi:
+			rel = iLo
+		default:
+			rel = iHi
+		}
+		cand := pos + rel
+		if step == 1 || b[cand+1] == 0 {
+			ok := true
+			for k := 1; k < n; k++ {
+				j := cand + k*step
+				if lowerByte(b[j]) != needle[k] || (step == 2 && b[j+1] != 0) {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				return cand
 			}
 		}
-		if ok {
-			return i
-		}
+		pos = cand + 1
 	}
 	return -1
 }

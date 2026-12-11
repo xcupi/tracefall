@@ -77,8 +77,8 @@ type wsDirParser struct {
 	remaining     uint64
 	payloadOffset uint64
 
-	frameSample   []byte
-	b64AllValid   bool // tracks whether bytes beyond frameSample remain base64-alphabet/whitespace
+	frameSample []byte
+	b64AllValid bool // tracks whether bytes beyond frameSample remain base64-alphabet/whitespace
 
 	frames       uint64
 	bytes        uint64

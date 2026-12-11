@@ -17,11 +17,11 @@ const (
 	// regular user-data files sharing atime within a 3-second sliding window.
 	EventBodyfileMassAccessBurst = "bodyfile_mass_access_burst"
 
-	burstMinFiles            = 50
-	burstWindowMaxDeltaSec   = 3
-	burstToolWindowSec       = 15 * 60 // +/- 15 minutes
-	maxBurstPrefixesPerSec   = 32
-	maxBurstSummaryEvents    = 200
+	burstMinFiles          = 50
+	burstWindowMaxDeltaSec = 3
+	burstToolWindowSec     = 15 * 60 // +/- 15 minutes
+	maxBurstPrefixesPerSec = 32
+	maxBurstSummaryEvents  = 200
 )
 
 var (
@@ -35,32 +35,32 @@ var (
 	}
 
 	stagingToolExactPaths = map[string]bool{
-		"/usr/bin/zip":             true,
-		"/usr/bin/tar":             true,
-		"/bin/tar":                 true,
-		"/usr/bin/gzip":            true,
-		"/bin/gzip":                true,
-		"/usr/bin/7z":              true,
-		"/usr/bin/7za":             true,
-		"/usr/bin/7zz":             true,
-		"/usr/bin/curl":            true,
-		"/usr/bin/wget":            true,
-		"/usr/bin/scp":             true,
-		"/usr/bin/rsync":           true,
-		"/usr/bin/nc":              true,
-		"/bin/nc":                  true,
-		"/usr/bin/nc.openbsd":      true,
-		"/usr/bin/nc.traditional":  true,
-		"/usr/bin/ncat":            true,
-		"/usr/local/bin/zip":       true,
-		"/usr/local/bin/tar":       true,
-		"/usr/local/bin/gzip":      true,
-		"/usr/local/bin/7z":        true,
-		"/usr/local/bin/curl":      true,
-		"/usr/local/bin/wget":      true,
-		"/usr/local/bin/scp":       true,
-		"/usr/local/bin/rsync":     true,
-		"/usr/local/bin/nc":        true,
+		"/usr/bin/zip":            true,
+		"/usr/bin/tar":            true,
+		"/bin/tar":                true,
+		"/usr/bin/gzip":           true,
+		"/bin/gzip":               true,
+		"/usr/bin/7z":             true,
+		"/usr/bin/7za":            true,
+		"/usr/bin/7zz":            true,
+		"/usr/bin/curl":           true,
+		"/usr/bin/wget":           true,
+		"/usr/bin/scp":            true,
+		"/usr/bin/rsync":          true,
+		"/usr/bin/nc":             true,
+		"/bin/nc":                 true,
+		"/usr/bin/nc.openbsd":     true,
+		"/usr/bin/nc.traditional": true,
+		"/usr/bin/ncat":           true,
+		"/usr/local/bin/zip":      true,
+		"/usr/local/bin/tar":      true,
+		"/usr/local/bin/gzip":     true,
+		"/usr/local/bin/7z":       true,
+		"/usr/local/bin/curl":     true,
+		"/usr/local/bin/wget":     true,
+		"/usr/local/bin/scp":      true,
+		"/usr/local/bin/rsync":    true,
+		"/usr/local/bin/nc":       true,
 	}
 )
 

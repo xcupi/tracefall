@@ -321,7 +321,7 @@ func TestWave9_Part2_PowerShellAMSIETWPatch(t *testing.T) {
 		},
 		{
 			ID: "p6", CaseID: "c1", Host: "WKSTN-01", User: "alice", Timestamp: now,
-			EventType:   model.EventProcessCreate, ProcessName: "powershell.exe",
+			EventType: model.EventProcessCreate, ProcessName: "powershell.exe",
 			CommandLine: `powershell.exe -c "$p=GetProcAddress amsi.dll AmsiInitialize; VirtualProtect $p 6 0x40"`,
 		},
 		{

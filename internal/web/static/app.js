@@ -1013,6 +1013,7 @@ const ARTIFACT_TYPE_LABELS = {
   sqlite_wal: "SQLite Write-Ahead Log (-wal) Carved Records",
   ms_teams: "Microsoft Teams Desktop (Classic & New Teams)",
   slack_desktop: "Slack Desktop Client (Workspaces, Downloads & LevelDB)",
+  zoom_desktop: "Zoom Desktop Client (Config, Encrypted DB Inventory & XMPP)",
   onedrive: "Microsoft OneDrive Sync Client (Logs, INI, DB & ODL)",
   linux_shell_history: "Linux Shell & SSH Client Artifacts (Fish / SSH Config / Known Hosts)",
   linux_bpf_firewall: "Linux eBPF, Netfilter Firewall & LSOF Live Triage",
@@ -2070,14 +2071,14 @@ function renderDatePopover(prefix) {
         <label for="${prefix}-f-from-d">From</label>
         <div class="row" style="gap:var(--space-2)">
           <input type="date" id="${prefix}-f-from-d" class="filter-date-input" />
-          <input type="time" id="${prefix}-f-from-t" class="filter-time-input" step="1" />
+          <input type="time" id="${prefix}-f-from-t" class="filter-time-input" aria-label="From time" step="1" />
         </div>
       </div>
       <div class="filter-date-row">
         <label for="${prefix}-f-to-d">To</label>
         <div class="row" style="gap:var(--space-2)">
           <input type="date" id="${prefix}-f-to-d" class="filter-date-input" />
-          <input type="time" id="${prefix}-f-to-t" class="filter-time-input" step="1" />
+          <input type="time" id="${prefix}-f-to-t" class="filter-time-input" aria-label="To time" step="1" />
         </div>
       </div>
       <div class="filter-pop-actions">
@@ -4724,7 +4725,7 @@ const deletionProgress = {
     host.setAttribute("role", "alertdialog");
     host.setAttribute("aria-modal", "true");
     host.setAttribute("aria-labelledby", "deletion-title");
-    host.setAttribute("aria-describedby", "deletion-detail");
+    host.setAttribute("aria-describedby", "deletion-summary");
     host.innerHTML = `
       <div class="deletion-panel" id="deletion-panel">
         <div class="deletion-head">
@@ -4873,6 +4874,7 @@ const deletionProgress = {
     this.timer = null;
 
     const panel = this.host.querySelector(".deletion-panel");
+    this.host.setAttribute("aria-describedby", "deletion-detail");
     panel.classList.add("failed");
     panel.innerHTML = `
       <div class="deletion-head">
@@ -5667,11 +5669,14 @@ function renderOverviewTab(content, caseId) {
 async function renderOverviewAISynthesis(box, caseId) {
   if (!box) return;
   try {
-    const [nv, rv] = await Promise.all([
+    const [nvRes, rvRes] = await Promise.allSettled([
       api(`/cases/${caseId}/enrich/narrative`),
       api(`/cases/${caseId}/enrich/case-review`),
     ]);
     if (!box.isConnected) return;
+    const nv = nvRes.status === "fulfilled" ? nvRes.value : null;
+    const rv = rvRes.status === "fulfilled" ? rvRes.value : null;
+    if (!nv && !rv) throw (nvRes.reason || rvRes.reason || new Error("AI synthesis status unavailable"));
     const nvOk = nv?.latest && nv.latest.status === "ok" && (nv.latest.sentences || []).length > 0;
     const rvOk = rv?.latest && rv.latest.status === "ok" && (rv.latest.sentences || []).length > 0;
     if (!nvOk && !rvOk) {
@@ -5726,8 +5731,14 @@ async function renderOverviewAISynthesis(box, caseId) {
 // the page chrome (header, evidence, analysis panels) untouched -- see
 // switchTab.
 async function renderTabContent(caseId, tab, collections) {
-  const content = document.getElementById("tab-content");
-  if (!content) return;
+  const host = document.getElementById("tab-content");
+  if (!host) return;
+  // Mount an isolated slot per tab render so any stale async tab renderer that
+  // resolves after the user switches tabs sees content.isConnected === false
+  // and can never overwrite the newly active tab's DOM.
+  const content = document.createElement("div");
+  content.className = "tab-content-slot";
+  host.replaceChildren(content);
   try {
     switch (tab) {
       case "overview":
@@ -5761,8 +5772,9 @@ async function renderTabContent(caseId, tab, collections) {
         await renderTimelineTab(content, caseId, collections);
     }
   } catch (e) {
-    content.innerHTML = errorBox(e);
+    if (content.isConnected) content.innerHTML = errorBox(e);
   }
+  if (!content.isConnected) return;
   // Controls that live INSIDE the tab body -- "+ Add Evidence" is the
   // one that matters -- are created after the case chrome, so the lock
   // has to be re-applied once the body exists. Without this the button
@@ -6199,7 +6211,7 @@ function renderAddEvidenceForm(caseId, expanded) {
         <p class="muted small">Upload one or more disk images (raw/DD, E01, VHD, VHDX or VMDK), AD1 logical images, KAPE ZIP collections, or memory images for Volatility analysis. Disk readers support NTFS, FAT/exFAT and ext2/3/4. Formats are checked from their contents, not just their extension. By default, all uploaded evidence files are imported into this case, correlated together, analysed, and packaged into a forensic report automatically. Unsupported files, missing dependencies and parse failures are reported; a successful upload does not mean every artifact was analysed.</p>
         <div id="upload-dropzone" class="upload-dropzone">
           <div class="upload-dropzone-row">
-            <input type="file" id="upload-file" multiple accept=".zip,.ad1,.e01,.dd,.raw,.img,.001,.vhd,.vhdx,.vmdk,.vmem,.mem,.dmp,.dump,.lime,application/zip" />
+            <input type="file" id="upload-file" multiple aria-label="Evidence files to upload" accept=".zip,.ad1,.e01,.dd,.raw,.img,.001,.vhd,.vhdx,.vmdk,.vmem,.mem,.dmp,.dump,.lime,application/zip" />
             <button id="upload-btn">Upload Evidence</button>
           </div>
           <p class="muted small" style="margin:8px 0 0">Drop multiple evidence files here or select them together to correlate them within this case.</p>
@@ -6216,7 +6228,7 @@ function renderAddEvidenceForm(caseId, expanded) {
           <summary class="muted small" style="cursor:pointer">Advanced: ingest from a local path instead</summary>
           <p class="muted small">For evidence already on the Tracefall server, enter an allowed directory or image path. VHD/VHDX and VMDK images with companion files should be imported from a directory containing all required files. The server must allow access to that location.</p>
           <div class="row">
-            <div style="flex:1"><input id="ingest-path" placeholder="/path/to/evidence or /path/to/image.vhdx" /></div>
+            <div style="flex:1"><input id="ingest-path" aria-label="Local server evidence path" placeholder="/path/to/evidence or /path/to/image.vhdx" /></div>
             <button id="ingest-btn" class="secondary">Discover</button>
           </div>
           <div id="ingest-error"></div>
@@ -9768,9 +9780,10 @@ async function renderTimelineTab(content, caseId, collections) {
   try {
     facets = await api(`/cases/${caseId}/events/facets`);
   } catch (e) {
-    content.innerHTML = errorBox(e);
+    if (content.isConnected) content.innerHTML = errorBox(e);
     return;
   }
+  if (!content.isConnected) return;
 
   if (!facets.total_events) {
     content.innerHTML = `<p class="empty">No events yet. Add evidence and import it first.</p>
@@ -9789,6 +9802,7 @@ async function renderTimelineTab(content, caseId, collections) {
   } catch {
     techniqueIds = [];
   }
+  if (!content.isConnected) return;
 
   content.innerHTML = `
     <div class="row between tl-head">
@@ -9859,19 +9873,21 @@ async function renderTimelineTab(content, caseId, collections) {
 
   async function load() {
     const token = ++inFlight;
-    const body = document.getElementById("tl-body");
+    if (!content.isConnected) return;
+    const body = content.querySelector("#tl-body");
+    if (!body || !body.isConnected) return;
     body.setAttribute("aria-busy", "true");
     let page;
     try {
       page = await api(`/cases/${caseId}/events?${timelineQuery()}`);
     } catch (e) {
       // A slower earlier request must never overwrite a newer answer.
-      if (token !== inFlight) return;
+      if (token !== inFlight || !content.isConnected || !body.isConnected) return;
       body.removeAttribute("aria-busy");
       body.innerHTML = errorBox(e);
       return;
     }
-    if (token !== inFlight) return;
+    if (token !== inFlight || !content.isConnected || !body.isConnected) return;
     body.removeAttribute("aria-busy");
     renderTimelinePage(caseId, page);
   }
@@ -9892,6 +9908,7 @@ function renderTimelinePage(caseId, page) {
   const body = document.getElementById("tl-body");
   const pagerHost = document.getElementById("tl-pager");
   const meta = document.getElementById("tl-meta");
+  if (!body || !pagerHost || !body.isConnected) return;
 
   if (meta) {
     // The zone every timestamp below is rendered in, stated on the view
@@ -10537,11 +10554,21 @@ async function fetchEventsById(caseId, ids) {
 
 async function renderFindingsTab(content, caseId) {
   content.innerHTML = `<p class="empty">Loading findings...</p>`;
-  const [findings, correlations, statuses] = await Promise.all([
+  const [rawFindings, correlations, statuses] = await Promise.all([
     api(`/cases/${caseId}/findings`),
     api(`/cases/${caseId}/correlations`).catch(() => []),
     api(`/cases/${caseId}/analyst-status`).catch(() => []),
   ]);
+  if (!content.isConnected) return;
+  const sevRank = { critical: 4, high: 3, medium: 2, low: 1 };
+  const confRank = { high: 3, medium: 2, low: 1 };
+  const findings = [...rawFindings].sort((a, b) => {
+    const sr = (sevRank[b.severity] || 0) - (sevRank[a.severity] || 0);
+    if (sr !== 0) return sr;
+    const cr = (confRank[b.confidence] || 0) - (confRank[a.confidence] || 0);
+    if (cr !== 0) return cr;
+    return String(b.first_seen || "").localeCompare(String(a.first_seen || ""));
+  });
   const statusIdx = buildStatusIndex(statuses);
   if (findings.length === 0) {
     content.innerHTML = `<p class="empty">No findings yet. Run analysis first.</p>`;
@@ -10549,6 +10576,7 @@ async function renderFindingsTab(content, caseId) {
   }
   const eventsById = await fetchEventsById(caseId, findings.flatMap((f) => f.supporting_event_ids || []))
     .catch(() => ({}));
+  if (!content.isConnected) return;
   const eventCorrIdx = buildEventCorrelationIndex(correlations);
   // Host/user/collection options come from the findings' own supporting
   // events -- the same join findingMatchesFilters uses to match on them,

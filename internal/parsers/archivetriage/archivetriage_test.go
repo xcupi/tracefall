@@ -586,11 +586,11 @@ func TestZIP_AndroidHIDLDoubleColonAndTimestamps_NoADSFalsePositives(t *testing.
 		t.Error("false positive ADS finding on benign Android HIDL :: entry")
 	}
 	wantStreams := map[string]string{
-		"doc.pdf:payload.exe":                                                              ":payload.exe",
-		"readme.txt:hidden:$DATA":                                                          ":hidden:$DATA",
-		"notes.txt::$DATA":                                                                 "::$DATA",
-		"invoice.pdf:Zone.Identifier":                                                      ":Zone.Identifier",
-		"logs/2026-03-01T14:30:05Z.txt:payload.exe":                                        ":payload.exe",
+		"doc.pdf:payload.exe":                       ":payload.exe",
+		"readme.txt:hidden:$DATA":                   ":hidden:$DATA",
+		"notes.txt::$DATA":                          "::$DATA",
+		"invoice.pdf:Zone.Identifier":               ":Zone.Identifier",
+		"logs/2026-03-01T14:30:05Z.txt:payload.exe": ":payload.exe",
 		"lshal-debug/android.hardware.audio@7.0::IDevicesFactory_default.txt:hidden:$DATA": ":hidden:$DATA",
 	}
 	for entry, wantStream := range wantStreams {

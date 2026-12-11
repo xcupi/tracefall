@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"os"
+	"runtime"
 	"strconv"
 
 	"tracefall/internal/api"
@@ -38,9 +39,17 @@ func serverCapacityFromLookup(getenv func(string) string) serverCapacity {
 	if v := positiveEnvLookup(getenv, "TRACEFALL_MAX_HEAVY_OPS"); v > 0 {
 		c.HeavyOps = v
 	}
-	// Each import parses one file at a time, so by default the workers never
-	// outnumber the imports; raise it to allow more parses beside them.
-	c.ParserWorkers = c.Imports
+	// Allow up to min(NumCPU, 4) concurrent isolated parser workers for small
+	// ordinary files (<= 4 MiB) while large/streaming files remain serialized
+	// per import; TRACEFALL_PARSER_CONCURRENCY overrides the default.
+	defWorkers := runtime.NumCPU()
+	if defWorkers > 4 {
+		defWorkers = 4
+	}
+	if defWorkers < c.Imports {
+		defWorkers = c.Imports
+	}
+	c.ParserWorkers = defWorkers
 	if v := positiveEnvLookup(getenv, "TRACEFALL_PARSER_CONCURRENCY"); v > 0 {
 		c.ParserWorkers = v
 	}
@@ -58,6 +67,7 @@ func positiveEnvLookup(getenv func(string) string, name string) int {
 func (c serverCapacity) apply(svc *api.Service, logger *slog.Logger) {
 	svc.SetImportLimit(c.Imports)
 	svc.SetHeavyLimit(c.HeavyOps)
+	svc.SetParserWorkers(c.ParserWorkers)
 	logger.Info("server capacity",
 		"max_imports", c.Imports, "max_report_or_analysis", c.HeavyOps, "max_parser_workers", c.ParserWorkers)
 }

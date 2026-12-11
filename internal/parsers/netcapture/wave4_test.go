@@ -26,9 +26,9 @@ func testBERWrap(tag byte, content []byte) []byte {
 	return append(out, content...)
 }
 
-func testBERInt(v int) []byte    { return testBERWrap(0x02, []byte{byte(v)}) }
+func testBERInt(v int) []byte      { return testBERWrap(0x02, []byte{byte(v)}) }
 func testBEROctet(s string) []byte { return testBERWrap(0x04, []byte(s)) }
-func testBEREnum(v byte) []byte  { return testBERWrap(0x0A, []byte{v}) }
+func testBEREnum(v byte) []byte    { return testBERWrap(0x0A, []byte{v}) }
 func testBERBool(v bool) []byte {
 	if v {
 		return testBERWrap(0x01, []byte{0xff})

@@ -399,7 +399,7 @@ func (e Event) ComputeDedupHash() string {
 		parts = append(parts, e.SourceReference, e.Extra["firewall_vendor"], e.NetworkSource, e.NetworkDest, e.Extra["firewall_action"], e.Extra["alert_signature"])
 	case ArtifactSQLiteWAL:
 		parts = append(parts, e.SourceReference, e.Extra["wal_region"], e.Extra["wal_historical"], e.Extra["wal_page"], e.Extra["extracted_text"])
-	case ArtifactMSTeams, ArtifactSlackDesktop:
+	case ArtifactMSTeams, ArtifactSlackDesktop, ArtifactZoomDesktop:
 		parts = append(parts, e.SourceReference, e.Extra["app"], e.Extra["record_kind"], e.Extra["url"], e.Extra["filename"], e.Extra["sender"], e.Extra["workspace"])
 	case ArtifactOneDrive:
 		parts = append(parts, e.SourceReference, e.Extra["account_type"], e.Extra["user_email"], e.Extra["sync_action"], e.Extra["filename"], e.Extra["library_scope"])

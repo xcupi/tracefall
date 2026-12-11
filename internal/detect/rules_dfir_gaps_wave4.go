@@ -403,9 +403,13 @@ func isBenignBundledDiagnosticOrVendorScript(filePath, indicators string) bool {
 	}
 	// Standard Cmder/ConEmu/Git-for-Windows bundled vendor scripts (never suppress cmder/config/).
 	if strings.Contains(p, "/cmder/vendor/") &&
-		!strings.Contains(indLow, "bat_powershell_encoded") &&
-		!strings.Contains(indLow, "download") {
-		return true
+		!strings.Contains(indLow, "bat_powershell_encoded") {
+		if base == "chocolateyabout.cmd" && strings.Contains(p, "/conemu/addons/") {
+			return true
+		}
+		if !strings.Contains(indLow, "download") {
+			return true
+		}
 	}
 	return false
 }

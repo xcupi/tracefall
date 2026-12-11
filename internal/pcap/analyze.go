@@ -223,23 +223,23 @@ type HTTPTransaction struct {
 	CookiePayloadPreview  string // decoded Flask session JSON preview (<= 512 bytes)
 	CVEHint               string // vulnerability hint (e.g. CVE-2023-27524 for Apache Superset/Flask session forgery)
 
-	Status          int
-	ContentType     string
-	ContentEncoding string
-	Disposition     string // filename from Content-Disposition, if any
-	ServerDate      time.Time
-	BodySize        uint64
-	BodySHA256      string
+	Status              int
+	ContentType         string
+	ContentEncoding     string
+	Disposition         string // filename from Content-Disposition, if any
+	ServerDate          time.Time
+	BodySize            uint64
+	BodySHA256          string
 	Signature           string   // what the first bytes of the body are, by magic number
 	BodyIsText          bool     // true when the sniffed response prefix is printable UTF-8/ASCII text with no binary signature
 	ResponseBodyPreview string   // bounded printable preview (<= 512 bytes) for plaintext HTTP script downloads
 	RespBodyPreview     string   // bounded printable text/JSON/XML response body preview (<= 2048 bytes)
 	ScriptIndicators    []string // detected interpreter/staging tokens in plaintext HTTP script downloads
 	Complete            bool     // body fully reassembled; false after a gap or when the capture ended
-	Incomplete      string // why not
-	ResponseAbsent  bool   // request without a response
-	RequestAbsent   bool   // response without a request
-	Decrypted       bool   // true when extracted from TLS decrypted via SSLKEYLOGFILE / PCAPNG DSB
+	Incomplete          string   // why not
+	ResponseAbsent      bool     // request without a response
+	RequestAbsent       bool     // response without a request
+	Decrypted           bool     // true when extracted from TLS decrypted via SSLKEYLOGFILE / PCAPNG DSB
 }
 
 // ClockObservation is a clock value seen on the wire together with the
@@ -335,77 +335,77 @@ type convKey struct {
 }
 
 type flow struct {
-	conv              *Conversation
-	client            endpoint
-	server            endpoint
-	checked           bool // first client payload examined for RDP / TLS / HTTP
-	isHTTP            bool
-	httpBroken        bool
-	req, resp         *httpDir
-	reqs              []*pendingRequest
-	ws                *wsSessionState
-	finC, finS        bool
-	ended             bool
-	rdp               bool
+	conv               *Conversation
+	client             endpoint
+	server             endpoint
+	checked            bool // first client payload examined for RDP / TLS / HTTP
+	isHTTP             bool
+	httpBroken         bool
+	req, resp          *httpDir
+	reqs               []*pendingRequest
+	ws                 *wsSessionState
+	finC, finS         bool
+	ended              bool
+	rdp                bool
 	isSMB              bool
 	smbSeen            map[string]bool
 	smbLastUser        string
 	smbLastDomain      string
 	smbLastWorkstation string
-	isTLS             bool
-	tlsRec            *TLSRecord
-	tlsSrvBuf         []byte
-	tlsSrvDone        bool
-	tlsHasClientHello bool
-	tlsClientRand     [32]byte
-	tlsHasServerHello bool
-	tlsServerRand     [32]byte
-	tlsChosenCipher   uint16
-	tlsNegVer         uint16
-	tlsDec            *tlsDecryptState
-	isSSH             bool
-	isFTP             bool
-	ftpUser           string
-	ftpLastRecPlus1   int // 1-based index into a.an.FTP for the last client command on this flow
-	isSMTP            bool
-	smtpHelo          string
-	smtpInData        bool
-	smtpLineBuf       []byte
-	smtpPendingHdr    string
-	smtpCur           *SMTPRecord
-	isLDAP            bool
-	ldapBuf           []byte
-	isMySQL           bool
-	mysql             *mysqlState
-	isRedis           bool
-	redis             *redisState
-	isPJL             bool
-	pjl               *pjlState
-	isSIP             bool
-	sip               *sipState
-	isDNSTCP          bool
-	isKerberos        bool
-	rpcCtx            map[uint16]rpcBoundIface
-	rpcSeen           map[string]bool
-	isTDS             bool
-	tdsBuf            []byte
-	tdsMsgBuf         []byte
-	tdsMsgType        byte
-	tdsMsgTime        time.Time
-	isHTTP2           bool
-	h2ClientBuf       []byte
-	h2ServerBuf       []byte
-	revShell          *revShellState
-	socks5Greeted     bool
-	socks5Confirmed   bool
-	openWireProbes    int
-	recorded          bool // its session, if any, has been written to the conversation
-	hasSyn            bool
-	synSeq            uint32
-	first             time.Time
-	last              time.Time
-	pkts              uint64
-	bytes             uint64
+	isTLS              bool
+	tlsRec             *TLSRecord
+	tlsSrvBuf          []byte
+	tlsSrvDone         bool
+	tlsHasClientHello  bool
+	tlsClientRand      [32]byte
+	tlsHasServerHello  bool
+	tlsServerRand      [32]byte
+	tlsChosenCipher    uint16
+	tlsNegVer          uint16
+	tlsDec             *tlsDecryptState
+	isSSH              bool
+	isFTP              bool
+	ftpUser            string
+	ftpLastRecPlus1    int // 1-based index into a.an.FTP for the last client command on this flow
+	isSMTP             bool
+	smtpHelo           string
+	smtpInData         bool
+	smtpLineBuf        []byte
+	smtpPendingHdr     string
+	smtpCur            *SMTPRecord
+	isLDAP             bool
+	ldapBuf            []byte
+	isMySQL            bool
+	mysql              *mysqlState
+	isRedis            bool
+	redis              *redisState
+	isPJL              bool
+	pjl                *pjlState
+	isSIP              bool
+	sip                *sipState
+	isDNSTCP           bool
+	isKerberos         bool
+	rpcCtx             map[uint16]rpcBoundIface
+	rpcSeen            map[string]bool
+	isTDS              bool
+	tdsBuf             []byte
+	tdsMsgBuf          []byte
+	tdsMsgType         byte
+	tdsMsgTime         time.Time
+	isHTTP2            bool
+	h2ClientBuf        []byte
+	h2ServerBuf        []byte
+	revShell           *revShellState
+	socks5Greeted      bool
+	socks5Confirmed    bool
+	openWireProbes     int
+	recorded           bool // its session, if any, has been written to the conversation
+	hasSyn             bool
+	synSeq             uint32
+	first              time.Time
+	last               time.Time
+	pkts               uint64
+	bytes              uint64
 }
 
 type analyzer struct {

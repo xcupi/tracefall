@@ -951,6 +951,10 @@ const (
 	// (root-state.json, slack-downloads, and IndexedDB/LevelDB message/file records).
 	ArtifactSlackDesktop = "slack_desktop"
 
+	// ArtifactZoomDesktop covers Zoom Desktop client forensic metadata
+	// (Zoom.us.ini, encrypted SQLCipher database inventory, and XMPP client.config).
+	ArtifactZoomDesktop = "zoom_desktop"
+
 	// ArtifactOneDrive covers Microsoft OneDrive desktop sync client artifacts
 	// (SyncDiagnostics.log, Business/Personal *.ini sync scope configs,
 	// SyncEngineDatabase.db, and *.odl diagnostic logs).

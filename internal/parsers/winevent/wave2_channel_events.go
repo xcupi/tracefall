@@ -9,16 +9,17 @@ import (
 )
 
 const (
-	channelSetup                 = "Setup"
-	providerServicing            = "Microsoft-Windows-Servicing"
-	channelDedupOperational      = "Microsoft-Windows-Deduplication/Operational"
-	channelDedupDiagnostic       = "Microsoft-Windows-Deduplication/Diagnostic"
-	channelServerManagerDeploy   = "Microsoft-Windows-ServerManager-DeploymentProvider/Operational"
-	channelApplication           = "Application"
-	providerMsiInstaller         = "MsiInstaller"
-	providerApplicationError     = "Application Error"
-	providerWindowsErrorReport   = "Windows Error Reporting"
-	wave2MaxFieldLen             = 1024
+	channelSetup               = "Setup"
+	providerServicing          = "Microsoft-Windows-Servicing"
+	channelDedupOperational    = "Microsoft-Windows-Deduplication/Operational"
+	channelDedupDiagnostic     = "Microsoft-Windows-Deduplication/Diagnostic"
+	channelServerManagerDeploy = "Microsoft-Windows-ServerManager-DeploymentProvider/Operational"
+	channelWLANAutoConfigOp    = "Microsoft-Windows-WLAN-AutoConfig/Operational"
+	channelApplication         = "Application"
+	providerMsiInstaller       = "MsiInstaller"
+	providerApplicationError   = "Application Error"
+	providerWindowsErrorReport = "Windows Error Reporting"
+	wave2MaxFieldLen           = 1024
 )
 
 var (
@@ -39,6 +40,9 @@ func normalizeWave2ChannelEvent(ev *model.Event, in Input) (handled, mapped bool
 		return h, m
 	}
 	if h, m := normalizeServerManagerDeployEvent(ev, in); h {
+		return h, m
+	}
+	if h, m := normalizeWLANAutoConfigEvent(ev, in); h {
 		return h, m
 	}
 	if h, m := normalizeApplicationChannelEvent(ev, in); h {
@@ -382,4 +386,73 @@ func collectDataBlob(p map[string]string, desc string) string {
 		parts = append(parts, s)
 	}
 	return strings.Join(parts, " ")
+}
+
+// ---------------- Microsoft-Windows-WLAN-AutoConfig/Operational ----------------
+
+func normalizeWLANAutoConfigEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	if !strings.EqualFold(in.Channel, channelWLANAutoConfigOp) {
+		return false, false
+	}
+	var action string
+	switch in.EventID {
+	case 8001:
+		action = "wlan_connected"
+	case 8002:
+		action = "wlan_connection_failed"
+	case 8003:
+		action = "wlan_disconnected"
+	case 11000:
+		action = "wlan_association_started"
+	case 11001:
+		action = "wlan_association_succeeded"
+	case 11002:
+		action = "wlan_association_failed"
+	case 11004:
+		action = "wlan_security_started"
+	case 11005:
+		action = "wlan_security_succeeded"
+	case 11006:
+		action = "wlan_security_failed"
+	case 11010:
+		action = "wlan_security_8021x_started"
+	default:
+		return false, false
+	}
+
+	p := in.Data
+	ssid := strings.TrimSpace(p["SSID"])
+	profile := strings.TrimSpace(p["ProfileName"])
+	auth := firstNonEmpty(p["AuthenticationAlgorithm"], p["AuthAlgorithm"], p["Auth"])
+	cipher := firstNonEmpty(p["CipherAlgorithm"], p["Cipher"])
+	localMAC := firstNonEmpty(p["LocalMac"], p["LocalMAC"], p["LocalMacAddress"])
+	bssid := firstNonEmpty(p["BSSID"], p["MacAddress"], p["PeerMac"])
+
+	ev.EventType = model.EventNetworkConnection
+	ev.Extra["category"] = "windows_wlan"
+	ev.Extra["action"] = action
+	setExtra(ev, "ssid", truncateExtra(ssid, wave2MaxFieldLen))
+	setExtra(ev, "profile_name", truncateExtra(profile, wave2MaxFieldLen))
+	setExtra(ev, "auth_algorithm", truncateExtra(auth, wave2MaxFieldLen))
+	setExtra(ev, "cipher_algorithm", truncateExtra(cipher, wave2MaxFieldLen))
+	setExtra(ev, "local_mac", localMAC)
+	setExtra(ev, "bssid", bssid)
+	setExtra(ev, "interface_guid", p["InterfaceGuid"])
+	setExtra(ev, "interface_description", truncateExtra(p["InterfaceDescription"], wave2MaxFieldLen))
+	setExtra(ev, "connection_mode", truncateExtra(p["ConnectionMode"], wave2MaxFieldLen))
+	setExtra(ev, "bss_type", p["BSSType"])
+	setExtra(ev, "connection_id", p["ConnectionId"])
+	setExtra(ev, "phy_type", p["PHYType"])
+	setExtra(ev, "rssi", p["RSSI"])
+	setExtra(ev, "reason", truncateExtra(p["Reason"], wave2MaxFieldLen))
+	setExtra(ev, "reason_code", p["ReasonCode"])
+	setExtra(ev, "failure_reason", truncateExtra(p["FailureReason"], wave2MaxFieldLen))
+	if ssid != "" {
+		ev.NetworkDest = ssid
+	}
+	if localMAC != "" {
+		ev.NetworkSource = localMAC
+	}
+	ev.Extra["evidence_meaning"] = "Windows WLAN-AutoConfig Operational log recorded wireless network association, authentication, connection, or disconnection telemetry."
+	return true, true
 }

@@ -424,7 +424,82 @@ func (s *Scanner) ScanImage(ctx context.Context, img io.ReaderAt, size int64, sp
 // bytes this window OWNS (base+lo is the first owned byte); bytes outside
 // [lo,hi) are the lookbehind and read-ahead that make boundary tokens and
 // 64 KiB chunks whole, and are owned by a neighbouring window.
+//
+// Real memory dumps frequently contain sparse non-zero pages inside 4 MiB read
+// windows. Splitting a window into coalesced non-zero page spans (retaining a
+// safety margin at least as wide as the largest multi-token locality window and
+// EVTX chunk size) avoids scanning megabytes of zero padding across dozens of
+// YARA-Lite and token passes without altering any match or boundary ownership.
 func (st *scanState) scanWindow(b []byte, lo, hi int, base int64) {
+	const pageSize = 4096
+	// Margin must cover EVTX chunks (64 KiB) and the largest configured YARA span.
+	pad := evtxChunkSize
+	for i := range st.yaraRules {
+		if st.yaraRules[i].maxSpan > pad {
+			pad = st.yaraRules[i].maxSpan
+		}
+	}
+	// If the window is small enough that splitting saves nothing, scan directly.
+	if len(b) <= 3*pad {
+		st.scanSlice(b, lo, hi, base)
+		return
+	}
+
+	// Build coalesced non-zero page runs [runStart, runEnd).
+	runStart, runEnd := -1, -1
+	flush := func(rs, re int) {
+		if rs < 0 || re <= rs {
+			return
+		}
+		subLo := lo - rs
+		if subLo < 0 {
+			subLo = 0
+		}
+		subHi := hi - rs
+		if subHi > re-rs {
+			subHi = re - rs
+		}
+		if subLo >= subHi {
+			// Entire non-zero span sits outside this window's owned [lo, hi) range.
+			return
+		}
+		st.scanSlice(b[rs:re], subLo, subHi, base+int64(rs))
+	}
+
+	for off := 0; off < len(b); off += pageSize {
+		end := off + pageSize
+		if end > len(b) {
+			end = len(b)
+		}
+		if allZero(b[off:end]) {
+			continue
+		}
+		s := off - pad
+		if s < 0 {
+			s = 0
+		}
+		e := end + pad
+		if e > len(b) {
+			e = len(b)
+		}
+		if runStart < 0 {
+			runStart, runEnd = s, e
+		} else if s <= runEnd {
+			if e > runEnd {
+				runEnd = e
+			}
+		} else {
+			flush(runStart, runEnd)
+			if st.emitErr != nil {
+				return
+			}
+			runStart, runEnd = s, e
+		}
+	}
+	flush(runStart, runEnd)
+}
+
+func (st *scanState) scanSlice(b []byte, lo, hi int, base int64) {
 	st.scanCOMHijack(b, lo, hi, base)
 	st.scanASCIITokens(b, lo, hi, base)
 	st.scanWideTokens(b, lo, hi, base)

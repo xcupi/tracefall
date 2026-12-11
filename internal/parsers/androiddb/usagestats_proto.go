@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,7 @@ const (
 	protoFieldEndTimeOffset = 1
 	protoFieldStringPool    = 2
 	protoFieldUsageStats    = 20
+	protoFieldEventLog      = 22
 
 	// UsageStatsProto field numbers.
 	protoFieldPackage        = 1
@@ -41,6 +43,10 @@ const (
 	protoFieldTotalActive    = 4
 	protoFieldLastServiceOff = 8
 	protoFieldLastVisibleOff = 10
+
+	// EventProto (IntervalStatsProto.event_log) field numbers.
+	protoFieldEventTimeOffset = 5
+	protoFieldEventType       = 7
 
 	// maxUsageIntervalOffsetMs rejects corrupt offsets that would place an
 	// event years outside its interval.
@@ -71,12 +77,30 @@ type usageStatsPackage struct {
 	lastTimeVisibleOffsetMs int64
 }
 
+// usageStatsEvent is one decoded EventProto record from IntervalStatsProto.event_log.
+type usageStatsEvent struct {
+	packageName  string
+	packageIndex uint64
+	timeOffsetMs int64
+	eventType    int64
+}
+
+// usageEventRollup summarizes EventProto records per package inside one interval.
+type usageEventRollup struct {
+	count         int
+	firstOffsetMs int64
+	lastOffsetMs  int64
+	lastEventType int64
+}
+
 // usageStatsInterval is the decoded subset of IntervalStatsProto this parser
-// needs: the interval end offset, its 1-indexed string pool, and package rows.
+// needs: the interval end offset, its 1-indexed string pool, package rows, and
+// fine-grained EventProto log entries.
 type usageStatsInterval struct {
 	endTimeOffsetMs int64
 	pool            []string
 	packages        []usageStatsPackage
+	events          []usageStatsEvent
 }
 
 // parseAndroidUsageStatsPath recognizes
@@ -197,7 +221,42 @@ func (p *Parser) parseUsageStatsProto(absPath, evPath string) (parsers.ParseResu
 	begin := time.UnixMilli(beginMs).UTC()
 	beginUTC := begin.Format(time.RFC3339)
 
+	// Aggregate fine-grained EventProto records (field 22) by resolved package
+	// name so each package's usage summary also reflects its latest granular
+	// event (e.g., NOTIFICATION_SEEN, STANDBY_BUCKET_CHANGED, FOREGROUND_SERVICE).
+	rollups := make(map[string]*usageEventRollup)
+	for _, ev := range interval.events {
+		name := ev.packageName
+		if name == "" && ev.packageIndex > 0 && ev.packageIndex <= uint64(len(interval.pool)) {
+			name = interval.pool[ev.packageIndex-1]
+		}
+		if !looksLikeAndroidPackage(name) {
+			continue
+		}
+		if ev.timeOffsetMs <= 0 || ev.timeOffsetMs > maxUsageIntervalOffsetMs {
+			continue
+		}
+		ru := rollups[name]
+		if ru == nil {
+			ru = &usageEventRollup{
+				firstOffsetMs: ev.timeOffsetMs,
+				lastOffsetMs:  ev.timeOffsetMs,
+				lastEventType: ev.eventType,
+			}
+			rollups[name] = ru
+		}
+		ru.count++
+		if ev.timeOffsetMs < ru.firstOffsetMs {
+			ru.firstOffsetMs = ev.timeOffsetMs
+		}
+		if ev.timeOffsetMs >= ru.lastOffsetMs {
+			ru.lastOffsetMs = ev.timeOffsetMs
+			ru.lastEventType = ev.eventType
+		}
+	}
+
 	var res parsers.ParseResult
+	emittedPkgs := make(map[string]bool, len(interval.packages))
 	for _, up := range interval.packages {
 		if len(res.Events) >= maxEventsPerRun {
 			break
@@ -211,12 +270,14 @@ func (p *Parser) parseUsageStatsProto(absPath, evPath string) (parsers.ParseResu
 		if !looksLikeAndroidPackage(name) {
 			continue
 		}
-		// Skip rows with no recorded activity: an installed but unused package
-		// in the interval is not usage evidence.
+		ru := rollups[name]
+		// Skip rows with no recorded activity and no event_log entries: an
+		// installed but unused package in the interval is not usage evidence.
 		if up.lastTimeActiveOffsetMs == 0 && up.totalTimeActiveMs == 0 &&
-			up.lastTimeServiceOffsetMs == 0 && up.lastTimeVisibleOffsetMs == 0 {
+			up.lastTimeServiceOffsetMs == 0 && up.lastTimeVisibleOffsetMs == 0 && ru == nil {
 			continue
 		}
+		emittedPkgs[name] = true
 
 		extra := map[string]string{
 			"platform":             "android",
@@ -228,7 +289,7 @@ func (p *Parser) parseUsageStatsProto(absPath, evPath string) (parsers.ParseResu
 			"total_time_active_ms": strconv.FormatInt(up.totalTimeActiveMs, 10),
 			"timestamp_basis":      "UTC: interval begin epoch-ms from the file name + last_time_active_offset_ms (both encoded by UsageStatsService)",
 			"timestamp_meaning":    "UTC time of the package's last foreground activity inside this interval. It is the last time the app was active, not a session start or end.",
-			"evidence_meaning":     "Android UsageStatsService IntervalStatsProto summary for one package: last-time-active offset and cumulative active time within a daily/weekly/monthly/yearly interval. Values are aggregates, not individual launches.",
+			"evidence_meaning":     "Android UsageStatsService IntervalStatsProto summary for one package: last-time-active offset, cumulative active time, and EventProto activity bounds within a daily/weekly/monthly/yearly interval.",
 		}
 		if resolvedByIndex {
 			extra["package_index"] = strconv.FormatUint(up.packageIndex, 10)
@@ -254,10 +315,26 @@ func (p *Parser) parseUsageStatsProto(absPath, evPath string) (parsers.ParseResu
 		if off := up.lastTimeVisibleOffsetMs; off > 0 && off <= maxUsageIntervalOffsetMs {
 			extra["last_time_visible_utc"] = time.UnixMilli(beginMs + off).UTC().Format(time.RFC3339)
 		}
+		if ru != nil {
+			firstEv := time.UnixMilli(beginMs + ru.firstOffsetMs).UTC()
+			lastEv := time.UnixMilli(beginMs + ru.lastOffsetMs).UTC()
+			extra["event_log_count"] = strconv.Itoa(ru.count)
+			extra["first_event_time_utc"] = firstEv.Format(time.RFC3339)
+			extra["last_event_time_utc"] = lastEv.Format(time.RFC3339)
+			extra["last_event_type"] = usageEventTypeName(ru.lastEventType)
+			extra["last_event_type_code"] = strconv.FormatInt(ru.lastEventType, 10)
+			if ts.IsZero() {
+				ts = lastEv
+				extra["timestamp_basis"] = "UTC: interval begin epoch-ms + latest EventProto time_ms offset"
+			}
+		}
 
 		ref := fmt.Sprintf("usagestats:%s:%d:%s", intervalType, beginMs, name)
 		summary := fmt.Sprintf("Android UsageStats %s interval pkg=%s last_active=%s total_active_ms=%d",
 			intervalType, name, ts.Format(time.RFC3339), up.totalTimeActiveMs)
+		if ru != nil {
+			summary += fmt.Sprintf(" last_event=%s(%s) events=%d", extra["last_event_time_utc"], extra["last_event_type"], ru.count)
+		}
 
 		res.Events = append(res.Events, model.Event{
 			Timestamp:       ts,
@@ -272,6 +349,60 @@ func (p *Parser) parseUsageStatsProto(absPath, evPath string) (parsers.ParseResu
 			Extra:           extra,
 		})
 		res.Raw = append(res.Raw, model.RawEvidence{SourceReference: ref, Raw: summary})
+	}
+
+	// Also emit summary rows for packages that appeared only in event_log (field 22).
+	if len(rollups) > len(emittedPkgs) && len(res.Events) < maxEventsPerRun {
+		extraPkgs := make([]string, 0, len(rollups)-len(emittedPkgs))
+		for name := range rollups {
+			if !emittedPkgs[name] {
+				extraPkgs = append(extraPkgs, name)
+			}
+		}
+		sort.Strings(extraPkgs)
+		for _, name := range extraPkgs {
+			if len(res.Events) >= maxEventsPerRun {
+				break
+			}
+			ru := rollups[name]
+			firstEv := time.UnixMilli(beginMs + ru.firstOffsetMs).UTC()
+			lastEv := time.UnixMilli(beginMs + ru.lastOffsetMs).UTC()
+			extra := map[string]string{
+				"platform":             "android",
+				"app":                  "android_usagestats",
+				"record_kind":          "usage_stats_event_rollup",
+				"package_name":         name,
+				"interval_type":        intervalType,
+				"interval_begin_utc":   beginUTC,
+				"event_log_count":      strconv.Itoa(ru.count),
+				"first_event_time_utc": firstEv.Format(time.RFC3339),
+				"last_event_time_utc":  lastEv.Format(time.RFC3339),
+				"last_event_type":      usageEventTypeName(ru.lastEventType),
+				"last_event_type_code": strconv.FormatInt(ru.lastEventType, 10),
+				"timestamp_basis":      "UTC: interval begin epoch-ms + latest EventProto time_ms offset",
+				"timestamp_meaning":    "UTC time of the package's latest UsageStats EventProto entry inside this interval.",
+				"evidence_meaning":     "Android UsageStatsService EventProto per-package activity summary within a daily/weekly/monthly/yearly interval.",
+			}
+			if endOffset := interval.endTimeOffsetMs; endOffset > 0 && endOffset <= maxUsageIntervalOffsetMs {
+				extra["interval_end_utc"] = time.UnixMilli(beginMs + endOffset).UTC().Format(time.RFC3339)
+			}
+			ref := fmt.Sprintf("usagestats:%s:%d:%s", intervalType, beginMs, name)
+			summary := fmt.Sprintf("Android UsageStats %s event_log pkg=%s last_event=%s(%s) events=%d",
+				intervalType, name, extra["last_event_time_utc"], extra["last_event_type"], ru.count)
+			res.Events = append(res.Events, model.Event{
+				Timestamp:       lastEv,
+				ArtifactType:    model.ArtifactAndroidSystem,
+				EventType:       EventAndroidUsageStats,
+				ProcessName:     name,
+				FilePath:        evPath,
+				CommandLine:     summary,
+				SourceReference: ref,
+				Parser:          parserName,
+				Confidence:      0.9,
+				Extra:           extra,
+			})
+			res.Raw = append(res.Raw, model.RawEvidence{SourceReference: ref, Raw: summary})
+		}
 	}
 	return res, nil
 }
@@ -302,6 +433,10 @@ func decodeIntervalStats(data []byte) (usageStatsInterval, error) {
 				return err
 			}
 			out.packages = append(out.packages, up)
+		case num == protoFieldEventLog && wire == protoWireBytes:
+			if ev, err := decodeUsageEventProto(b); err == nil {
+				out.events = append(out.events, ev)
+			}
 		}
 		return nil
 	})
@@ -309,6 +444,73 @@ func decodeIntervalStats(data []byte) (usageStatsInterval, error) {
 		return usageStatsInterval{}, err
 	}
 	return out, nil
+}
+
+func decodeUsageEventProto(b []byte) (usageStatsEvent, error) {
+	var out usageStatsEvent
+	err := walkProto(b, false, func(num, wire int, v uint64, data []byte) error {
+		switch {
+		case num == protoFieldPackage && wire == protoWireBytes:
+			out.packageName = decodeProtoString(data)
+		case num == protoFieldPackageIndex && wire == protoWireVarint:
+			out.packageIndex = v
+		case num == protoFieldEventTimeOffset && wire == protoWireVarint:
+			iv, err := varintToInt64(v)
+			if err != nil {
+				return err
+			}
+			out.timeOffsetMs = iv
+		case num == protoFieldEventType && wire == protoWireVarint:
+			iv, err := varintToInt64(v)
+			if err != nil {
+				return err
+			}
+			out.eventType = iv
+		}
+		return nil
+	})
+	return out, err
+}
+
+func usageEventTypeName(t int64) string {
+	switch t {
+	case 1:
+		return "ACTIVITY_RESUMED"
+	case 2:
+		return "ACTIVITY_PAUSED"
+	case 5:
+		return "CONFIGURATION_CHANGE"
+	case 7:
+		return "USER_INTERACTION"
+	case 8:
+		return "SHORTCUT_INVOCATION"
+	case 10:
+		return "NOTIFICATION_INTERRUPTION"
+	case 11:
+		return "STANDBY_BUCKET_CHANGED"
+	case 12:
+		return "NOTIFICATION_SEEN"
+	case 15:
+		return "SCREEN_INTERACTIVE"
+	case 16:
+		return "SCREEN_NON_INTERACTIVE"
+	case 17:
+		return "KEYGUARD_SHOWN"
+	case 18:
+		return "KEYGUARD_HIDDEN"
+	case 19:
+		return "FOREGROUND_SERVICE_START"
+	case 20:
+		return "FOREGROUND_SERVICE_STOP"
+	case 23:
+		return "ACTIVITY_STOPPED"
+	case 26:
+		return "DEVICE_SHUTDOWN"
+	case 27:
+		return "DEVICE_STARTUP"
+	default:
+		return "EVENT_" + strconv.FormatInt(t, 10)
+	}
 }
 
 // decodeUsageStringPool decodes StringPool as a repeated field-2 string list.

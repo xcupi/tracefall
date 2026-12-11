@@ -79,7 +79,7 @@ func TestWave2Rules_AllElevenRulesTriggerAndRespectNegatives(t *testing.T) {
 	}
 
 	got := make(map[string]model.Finding)
-	for _, r := range sherlockGapWave2Rules() {
+	for _, r := range dfirGapWave2Rules() {
 		for _, f := range r.Evaluate(events) {
 			got[f.RuleID] = f
 		}
@@ -115,7 +115,7 @@ func TestWave2Rules_AllElevenRulesTriggerAndRespectNegatives(t *testing.T) {
 			NetworkDest: "10.0.0.5", Extra: map[string]string{"http_method": "POST", "http_host": "10.0.0.5:8080", "http_uri": "/api", "http_post_body": `{"type":"init_key"}`},
 		},
 	}
-	for _, r := range sherlockGapWave2Rules() {
+	for _, r := range dfirGapWave2Rules() {
 		if fs := r.Evaluate(benign); len(fs) > 0 {
 			t.Errorf("rule %q unexpectedly fired on benign events: %+v", r.ID(), fs)
 		}

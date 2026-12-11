@@ -235,6 +235,47 @@ func TestExtract_DirectoriesCreated(t *testing.T) {
 	}
 }
 
+func TestExtract_EncryptedArchiveRejectedWithClearError(t *testing.T) {
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	hdr := &zip.FileHeader{
+		Name:   "secret.evtx",
+		Method: zip.Deflate,
+		Flags:  0x1, // General Purpose Bit Flag 0: entry is encrypted
+	}
+	fw, err := w.CreateHeader(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write([]byte("ciphertext-placeholder")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Flip the encrypted bit directly in both local file header and central
+	// directory header, since archive/zip clears bit 0 on CreateHeader.
+	raw := buf.Bytes()
+	// Local file header signature PK\x03\x04 -> flags at +6
+	if idx := bytes.Index(raw, []byte{'P', 'K', 0x03, 0x04}); idx >= 0 {
+		raw[idx+6] |= 0x01
+	}
+	// Central directory header signature PK\x01\x02 -> flags at +8
+	if idx := bytes.Index(raw, []byte{'P', 'K', 0x01, 0x02}); idx >= 0 {
+		raw[idx+8] |= 0x01
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	_, err = Extract(zr, dest, DefaultLimits)
+	if !errors.Is(err, ErrEncryptedArchive) {
+		t.Fatalf("error = %v, want wrapping ErrEncryptedArchive", err)
+	}
+	assertDirEmpty(t, dest)
+}
+
 func assertDirEmpty(t *testing.T, dir string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)

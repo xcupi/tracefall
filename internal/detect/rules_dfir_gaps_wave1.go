@@ -19,7 +19,7 @@ const (
 	eventMemoryCarvedScript      = "memory_carved_script"
 )
 
-func sherlockGapWave1Rules() []Rule {
+func dfirGapWave1Rules() []Rule {
 	return []Rule{
 		linuxAPTHookPersistenceRule{},
 		gnomeTrackerSuspiciousStagingRule{},

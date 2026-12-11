@@ -115,14 +115,14 @@ func (p Parser) firewallRuleEvents(h *regf.Hive, hiveType HiveType, host string)
 			app := fields["app"]
 
 			extra := map[string]string{
-				"registry_hive":   string(hiveType),
-				"registry_key":    keyPath,
-				"action":          "registry_firewall_rule",
-				"rule_id":         v.Name,
-				"rule_name":       truncate(ruleName, 512),
-				"firewall_action": fwAction,
-				"direction":       dir,
-				"protocol":        proto,
+				"registry_hive":    string(hiveType),
+				"registry_key":     keyPath,
+				"action":           "registry_firewall_rule",
+				"rule_id":          v.Name,
+				"rule_name":        truncate(ruleName, 512),
+				"firewall_action":  fwAction,
+				"direction":        dir,
+				"protocol":         proto,
 				"evidence_meaning": "Windows Firewall rule configured in the SYSTEM registry hive under FirewallPolicy\\FirewallRules.",
 			}
 			if protoNum != "" {

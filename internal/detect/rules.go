@@ -122,8 +122,8 @@ func All() []Rule {
 	rules = append(rules, appleWave2Rules()...)
 	rules = append(rules, appleWave3Rules()...)
 	rules = append(rules, appleWave4Rules()...)
-	rules = append(rules, sherlockGapWave1Rules()...)
-	rules = append(rules, sherlockGapWave2Rules()...)
+	rules = append(rules, dfirGapWave1Rules()...)
+	rules = append(rules, dfirGapWave2Rules()...)
 	rules = append(rules, dfirGapWave3Rules()...)
 	rules = append(rules, dfirGapWave4Rules()...)
 	rules = append(rules, dfirGapWave5Rules()...)
@@ -134,6 +134,7 @@ func All() []Rule {
 	rules = append(rules, dfirGapWave9EndpointRules()...)
 	rules = append(rules, dfirGapWave10Rules()...)
 	rules = append(rules, dfirGapWave11Rules()...)
+	rules = append(rules, dfirGapWave12Rules()...)
 	return rules
 }
 
@@ -392,9 +393,53 @@ func isBenignEnterpriseTrayRunKey(valueData string) bool {
 		return inProgramFiles(norm) || inSystem32(norm)
 	case "vmtoolsd.exe":
 		return inProgramFiles(norm) && strings.Contains(norm, "/vmware/vmware tools/vmtoolsd.exe")
+	case "onedrivesetup.exe":
+		return inSystem32(norm) ||
+			strings.HasPrefix(norm, "%windir%/syswow64/") ||
+			strings.HasPrefix(norm, "%systemroot%/syswow64/") ||
+			(len(norm) >= 3 && norm[0] >= 'a' && norm[0] <= 'z' && norm[1] == ':' && strings.HasPrefix(norm[2:], "/windows/syswow64/"))
 	default:
 		return false
 	}
+}
+
+// isBenignWindowsFeedsRunKey suppresses the stock Windows News & Interests
+// RunOnce/Run value that sets HKCU\...\Feeds\ShellFeedsTaskbarViewMode.
+func isBenignWindowsFeedsRunKey(valName, valData string) bool {
+	if !strings.EqualFold(strings.TrimSpace(valName), "FeedsShellFeedsTaskbarViewMode") {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(valData))
+	if strings.ContainsAny(low, ";&|`<>^\r\n") {
+		return false
+	}
+	return strings.HasPrefix(low, "reg add ") &&
+		strings.Contains(low, `\microsoft\windows\currentversion\feeds`) &&
+		strings.Contains(low, "shellfeedstaskbarviewmode")
+}
+
+// isBenignUWPAppXDelegateHandler suppresses stock Windows UWP AppX file
+// association DelegateExecute CLSID keys under HKCU\Software\Classes\AppX*.
+func isBenignUWPAppXDelegateHandler(e model.Event) bool {
+	p := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(e.RegistryPath), "/", `\`))
+	valName := strings.TrimSpace(firstNonEmptyStr(e.Extra["value_name"], e.Extra["registry_value_name"]))
+	if !strings.Contains(p, `\software\classes\appx`) {
+		return false
+	}
+	isDelegate := strings.HasSuffix(p, `\shell\open\command\delegateexecute`) ||
+		(strings.HasSuffix(p, `\shell\open\command`) && strings.EqualFold(valName, "DelegateExecute"))
+	if !isDelegate {
+		return false
+	}
+	val := strings.TrimSpace(firstNonEmptyStr(e.FilePath, e.Extra["value_data"], e.Extra["registry_value_data"]))
+	if val == "" {
+		return true
+	}
+	// A bare CLSID GUID {8-4-4-4-12} with no command chaining is standard UWP delegation.
+	if len(val) == 38 && val[0] == '{' && val[37] == '}' && !strings.ContainsAny(val, " \t;&|`<>^\r\n") {
+		return true
+	}
+	return false
 }
 
 func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
@@ -407,7 +452,8 @@ func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
 			isBenignOneDriveAutoStartRunKey(valData) ||
 			isBenignTeamsAutoStartRunKey(valData) ||
 			isBenignEdgeUpdateAutoStartRunKey(valData) ||
-			isBenignEnterpriseTrayRunKey(valData) {
+			isBenignEnterpriseTrayRunKey(valData) ||
+			isBenignWindowsFeedsRunKey(valName, valData) {
 			continue
 		}
 		h := strings.ToLower(strings.TrimSpace(e.Host))
@@ -1428,7 +1474,7 @@ func (r registryPersistenceExtended) Evaluate(events []model.Event) []model.Find
 		// pointing strictly at stock svchost.exe -k <group> with no shell chaining,
 		// stock Defender service image paths, and standard Microsoft Office/OneDrive
 		// protocol handlers when pointing to verified binaries (not hijacked).
-		if isRoutinePerUserSessionService(e) || isStockDefenderServiceImagePath(e) || isBenignOfficeOneDriveProtocolHandler(e) {
+		if isRoutinePerUserSessionService(e) || isStockDefenderServiceImagePath(e) || isBenignOfficeOneDriveProtocolHandler(e) || isBenignUWPAppXDelegateHandler(e) {
 			continue
 		}
 		mechanism, techniques := persistenceMechanism(e)

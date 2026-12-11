@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -449,9 +451,13 @@ func (s *Service) SearchEvents(req EventSearchRequest) (EventSearchResponse, err
 		return out, err
 	}
 
-	totalInCase, err := s.store.CountEvents(req.Query.CaseID)
-	if err != nil {
-		return out, err
+	filtered := eventQueryConstrains(req.Query)
+	totalInCase := total
+	if filtered {
+		totalInCase, err = s.store.CountEvents(req.Query.CaseID)
+		if err != nil {
+			return out, err
+		}
 	}
 
 	rows, err := s.decorateEvents(req.Query.CaseID, events)
@@ -468,7 +474,7 @@ func (s *Service) SearchEvents(req EventSearchRequest) (EventSearchResponse, err
 	}
 	out.Range = req.Range
 	out.TotalInCase = totalInCase
-	out.Filtered = eventQueryConstrains(req.Query)
+	out.Filtered = filtered
 	return out, nil
 }
 
@@ -504,23 +510,96 @@ func eventQueryConstrains(q store.EventQuery) bool {
 // case's investigations to discover that would be pure waste -- which
 // matters, because the common case for a forensic timeline is a page of
 // perfectly ordinary events that no detection has ever looked at.
+func (s *Service) caseEventLinks(caseID string) (*eventLinksIndex, error) {
+	build := func() (*eventLinksIndex, error) {
+		findings, err := s.store.ListFindings(caseID)
+		if err != nil {
+			return nil, err
+		}
+		sort.Slice(findings, func(i, j int) bool {
+			if !findings[i].FirstSeen.Equal(findings[j].FirstSeen) {
+				return findings[i].FirstSeen.Before(findings[j].FirstSeen)
+			}
+			return findings[i].ID < findings[j].ID
+		})
+		correlations, err := s.store.ListCorrelations(caseID)
+		if err != nil {
+			return nil, err
+		}
+		sort.Slice(correlations, func(i, j int) bool {
+			if !correlations[i].FirstSeen.Equal(correlations[j].FirstSeen) {
+				return correlations[i].FirstSeen.Before(correlations[j].FirstSeen)
+			}
+			return correlations[i].ID < correlations[j].ID
+		})
+		idx := &eventLinksIndex{
+			findings:     make(map[string][]FindingRef, len(findings)*2),
+			correlations: make(map[string][]CorrelationRef, len(correlations)*4),
+		}
+		for _, f := range findings {
+			ref := FindingRef{
+				FindingID: f.ID, Title: f.Title, Severity: f.Severity,
+				Confidence: f.Confidence, RuleID: f.RuleID, Techniques: append([]string(nil), f.Techniques...),
+			}
+			seen := make(map[string]struct{}, len(f.SupportingEvents))
+			for _, eid := range f.SupportingEvents {
+				if eid == "" {
+					continue
+				}
+				if _, dup := seen[eid]; dup {
+					continue
+				}
+				seen[eid] = struct{}{}
+				idx.findings[eid] = append(idx.findings[eid], ref)
+			}
+		}
+		for _, c := range correlations {
+			ref := CorrelationRef{
+				CorrelationID: c.ID, Type: c.Type, Title: c.Title,
+			}
+			seen := make(map[string]struct{}, len(c.EventIDs))
+			for _, eid := range c.EventIDs {
+				if eid == "" {
+					continue
+				}
+				if _, dup := seen[eid]; dup {
+					continue
+				}
+				seen[eid] = struct{}{}
+				idx.correlations[eid] = append(idx.correlations[eid], ref)
+			}
+		}
+		return idx, nil
+	}
+	if s.eventLinks == nil {
+		return build()
+	}
+	ctx := s.reqCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return s.eventLinks.get(ctx, caseID, s.store.ChangeToken, build)
+}
+
 func (s *Service) decorateEvents(caseID string, events []model.Event) ([]TimelineEvent, error) {
-	ids := make([]string, 0, len(events))
-	for _, e := range events {
-		ids = append(ids, e.ID)
+	if len(events) == 0 {
+		return []TimelineEvent{}, nil
+	}
+	links, err := s.caseEventLinks(caseID)
+	if err != nil {
+		return nil, err
 	}
 
-	findingsByEvent, err := s.store.FindingsForEvents(caseID, ids)
-	if err != nil {
-		return nil, err
-	}
-	correlationsByEvent, err := s.store.CorrelationsForEvents(caseID, ids)
-	if err != nil {
-		return nil, err
+	pageHasFindings := false
+	for _, e := range events {
+		if len(links.findings[e.ID]) > 0 {
+			pageHasFindings = true
+			break
+		}
 	}
 
 	investigationsByFinding := map[string][]InvestigationRef{}
-	if len(findingsByEvent) > 0 {
+	if pageHasFindings {
 		investigations, err := s.Investigations(caseID)
 		if err != nil {
 			return nil, err
@@ -549,18 +628,16 @@ func (s *Service) decorateEvents(caseID string, events []model.Event) ([]Timelin
 			Investigations: []InvestigationRef{},
 			Correlations:   []CorrelationRef{},
 		}
-		for _, c := range correlationsByEvent[e.ID] {
-			row.Correlations = append(row.Correlations, CorrelationRef{
-				CorrelationID: c.ID, Type: c.Type, Title: c.Title,
-			})
+		if corrs := links.correlations[e.ID]; len(corrs) > 0 {
+			row.Correlations = append(row.Correlations, corrs...)
 		}
 		seenInv := map[string]bool{}
-		for _, f := range findingsByEvent[e.ID] {
+		for _, f := range links.findings[e.ID] {
 			row.Findings = append(row.Findings, FindingRef{
-				FindingID: f.ID, Title: f.Title, Severity: f.Severity,
-				Confidence: f.Confidence, RuleID: f.RuleID, Techniques: f.Techniques,
+				FindingID: f.FindingID, Title: f.Title, Severity: f.Severity,
+				Confidence: f.Confidence, RuleID: f.RuleID, Techniques: append([]string(nil), f.Techniques...),
 			})
-			for _, inv := range investigationsByFinding[f.ID] {
+			for _, inv := range investigationsByFinding[f.FindingID] {
 				if seenInv[inv.InvestigationID] {
 					continue
 				}
@@ -611,7 +688,19 @@ type FacetOption struct {
 func (s *Service) EventFacets(caseID string) (EventFacetsResponse, error) {
 	var out EventFacetsResponse
 
-	facets, err := s.store.EventFacets(caseID)
+	var facets store.EventFacets
+	var err error
+	if s.facetsCache != nil {
+		ctx := s.reqCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		facets, err = s.facetsCache.get(ctx, caseID, s.store.ChangeToken, func() (store.EventFacets, error) {
+			return s.store.EventFacets(caseID)
+		})
+	} else {
+		facets, err = s.store.EventFacets(caseID)
+	}
 	if err != nil {
 		return out, err
 	}

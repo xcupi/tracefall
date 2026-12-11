@@ -10,12 +10,12 @@ import (
 )
 
 const (
-	defaultMaxLDAPOps   = 512
-	maxLDAPBufBytes     = 64 << 10
-	maxLDAPFilterBytes  = 512
-	maxLDAPDNBytes      = 512
-	maxLDAPAttrCount    = 64
-	maxLDAPFilterDepth  = 16
+	defaultMaxLDAPOps  = 512
+	maxLDAPBufBytes    = 64 << 10
+	maxLDAPFilterBytes = 512
+	maxLDAPDNBytes     = 512
+	maxLDAPAttrCount   = 64
+	maxLDAPFilterDepth = 16
 )
 
 // LDAPRecord captures one client-to-server LDAPv3 operation (RFC 4511) decoded

@@ -12,7 +12,9 @@ package androidapk
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,27 +152,28 @@ type dexScanReport struct {
 }
 
 type triagePayload struct {
-	APKPath                string        `json:"apk_path"`
-	FileSize               int64         `json:"file_size"`
-	PackageName            string        `json:"package_name,omitempty"`
-	VersionName            string        `json:"version_name,omitempty"`
-	VersionCode            string        `json:"version_code,omitempty"`
-	ManifestParsed         bool          `json:"manifest_parsed"`
-	ManifestWarning        string        `json:"manifest_warning,omitempty"`
-	Permissions            []string      `json:"permissions,omitempty"`
-	DangerousPermissions   []string      `json:"dangerous_permissions,omitempty"`
-	Services               []string      `json:"services,omitempty"`
-	Activities             []string      `json:"activities,omitempty"`
-	Receivers              []string      `json:"receivers,omitempty"`
-	AccessibilityService   bool          `json:"has_accessibility_service"`
-	OverlayCapability      bool          `json:"has_overlay_capability"`
-	UpdateSpoofing         bool          `json:"has_update_spoofing"`
-	SMSInterception        bool          `json:"has_sms_interception"`
-	TyposquattedPackage    bool          `json:"typosquatted_system_package"`
-	TyposquattedTarget     string        `json:"typosquatted_target,omitempty"`
-	TyposquattedDistance   int           `json:"typosquatted_distance,omitempty"`
-	SuspiciousIndicators   []string      `json:"suspicious_indicators,omitempty"`
-	DEX                    dexScanReport `json:"dex"`
+	APKPath              string        `json:"apk_path"`
+	APKSHA256            string        `json:"apk_sha256,omitempty"`
+	FileSize             int64         `json:"file_size"`
+	PackageName          string        `json:"package_name,omitempty"`
+	VersionName          string        `json:"version_name,omitempty"`
+	VersionCode          string        `json:"version_code,omitempty"`
+	ManifestParsed       bool          `json:"manifest_parsed"`
+	ManifestWarning      string        `json:"manifest_warning,omitempty"`
+	Permissions          []string      `json:"permissions,omitempty"`
+	DangerousPermissions []string      `json:"dangerous_permissions,omitempty"`
+	Services             []string      `json:"services,omitempty"`
+	Activities           []string      `json:"activities,omitempty"`
+	Receivers            []string      `json:"receivers,omitempty"`
+	AccessibilityService bool          `json:"has_accessibility_service"`
+	OverlayCapability    bool          `json:"has_overlay_capability"`
+	UpdateSpoofing       bool          `json:"has_update_spoofing"`
+	SMSInterception      bool          `json:"has_sms_interception"`
+	TyposquattedPackage  bool          `json:"typosquatted_system_package"`
+	TyposquattedTarget   string        `json:"typosquatted_target,omitempty"`
+	TyposquattedDistance int           `json:"typosquatted_distance,omitempty"`
+	SuspiciousIndicators []string      `json:"suspicious_indicators,omitempty"`
+	DEX                  dexScanReport `json:"dex"`
 }
 
 // ParseWithContext performs read-only static triage of an Android APK archive.
@@ -200,6 +203,13 @@ func (p *Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (par
 	report := triagePayload{
 		APKPath:  logicalPath,
 		FileSize: st.Size(),
+	}
+	if f, ferr := os.Open(absPath); ferr == nil {
+		h := sha256.New()
+		if _, cerr := io.Copy(h, io.LimitReader(f, maxAPKFileBytes)); cerr == nil {
+			report.APKSHA256 = hex.EncodeToString(h.Sum(nil))
+		}
+		_ = f.Close()
 	}
 
 	var manifestModTime time.Time
@@ -288,6 +298,10 @@ func (p *Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (par
 	}
 	if report.PackageName != "" {
 		extra["package_name"] = report.PackageName
+	}
+	if report.APKSHA256 != "" {
+		extra["apk_sha256"] = report.APKSHA256
+		extra["sha256"] = report.APKSHA256
 	}
 	if report.VersionName != "" {
 		extra["version_name"] = report.VersionName

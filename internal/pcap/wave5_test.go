@@ -30,7 +30,7 @@ func buildSMB2SessionSetupAuthWithMsgID(msgID uint64, domain, user, workstation 
 func buildRawNTLMSSPType1() []byte {
 	b := make([]byte, 32)
 	copy(b[0:8], ntlmsspMagic)
-	binary.LittleEndian.PutUint32(b[8:12], 1)          // Type 1 Negotiate
+	binary.LittleEndian.PutUint32(b[8:12], 1)           // Type 1 Negotiate
 	binary.LittleEndian.PutUint32(b[12:16], 0x00000001) // NTLMSSP_NEGOTIATE_UNICODE
 	return b
 }

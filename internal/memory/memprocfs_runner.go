@@ -296,7 +296,7 @@ func RunMemProcFSTriage(ctx context.Context, cfg MemProcFSConfig, imagePath, out
 	cmd := exec.CommandContext(runCtx, bin, args...)
 	cmd.Stdout = &procLog
 	cmd.Stderr = &procLog
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 	cmd.Cancel = func() error {
 		return signalProcessGroup(cmd, syscall.SIGTERM)
 	}
@@ -679,20 +679,6 @@ func stopMemProcFS(cmd *exec.Cmd, waitCh <-chan error) error {
 	case <-killTimer.C:
 		return errors.New("timed out waiting for memprocfs process to exit after SIGKILL")
 	}
-}
-
-func signalProcessGroup(cmd *exec.Cmd, sig syscall.Signal) error {
-	if cmd == nil || cmd.Process == nil {
-		return nil
-	}
-	pid := cmd.Process.Pid
-	if pid <= 0 {
-		return nil
-	}
-	if err := syscall.Kill(-pid, sig); err == nil {
-		return nil
-	}
-	return cmd.Process.Signal(sig)
 }
 
 func removeMountDir(mountDir string) error {

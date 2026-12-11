@@ -402,6 +402,11 @@ var registry = map[string]Technique{
 		Tactic: "Exfiltration",
 		URL:    "https://attack.mitre.org/techniques/T1048/003/",
 	},
+	"T1052.001": {
+		ID: "T1052.001", Name: "Exfiltration Over Physical Medium: Exfiltration Over USB",
+		Tactic: "Exfiltration",
+		URL:    "https://attack.mitre.org/techniques/T1052/001/",
+	},
 	"T1055": {
 		ID: "T1055", Name: "Process Injection",
 		Tactic: "Defense Evasion, Privilege Escalation",

@@ -376,3 +376,72 @@ func TestAndroidDB_UsageStatsProto_NegativeSignedOffsets(t *testing.T) {
 		t.Fatalf("missing expected packages: old=%v active=%v", sawOld, sawActive)
 	}
 }
+
+func buildTestUsageEvent(pkgIdx uint64, timeOff uint64, evType uint64) []byte {
+	var b []byte
+	if pkgIdx != 0 {
+		b = append(b, pbTestVarint(2, pkgIdx)...)
+	}
+	if timeOff != 0 {
+		b = append(b, pbTestVarint(5, timeOff)...)
+	}
+	if evType != 0 {
+		b = append(b, pbTestVarint(7, evType)...)
+	}
+	return b
+}
+
+func TestAndroidDB_UsageStatsProto_EventLogRollup(t *testing.T) {
+	const begin = int64(1720708706580)
+	pool := buildTestStringPool("com.example.existing", "com.example.eventonly")
+
+	msg := buildTestInterval(86_400_000, pool,
+		buildTestUsageStats("", 1, 10_000, 5_000, 0, 0),
+	)
+	// Field 22 (event_log): two events for existing pkg (idx=1) and one for event-only pkg (idx=2).
+	msg = append(msg, pbTestBytes(22, buildTestUsageEvent(1, 20_000, 1))...) // ACTIVITY_RESUMED
+	msg = append(msg, pbTestBytes(22, buildTestUsageEvent(1, 35_000, 2))...) // ACTIVITY_PAUSED
+	msg = append(msg, pbTestBytes(22, buildTestUsageEvent(2, 50_000, 1))...) // ACTIVITY_RESUMED (no UsageStats entry)
+
+	dir := t.TempDir()
+	p := filepathForTest(t, dir, "1720708706580")
+	if err := writeBytes(p, msg); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := New().ParseWithContext(p, parsers.ParseContext{EvidencePath: "system/usagestats/0/daily/1720708706580"})
+	if err != nil {
+		t.Fatalf("ParseWithContext: %v", err)
+	}
+	if len(res.Events) != 2 {
+		t.Fatalf("events = %d, want 2: %+v", len(res.Events), res.Events)
+	}
+	byPkg := map[string]model.Event{}
+	for _, ev := range res.Events {
+		byPkg[ev.Extra["package_name"]] = ev
+	}
+
+	ex := byPkg["com.example.existing"]
+	if ex.Extra["event_log_count"] != "2" {
+		t.Errorf("existing event_log_count = %q, want 2", ex.Extra["event_log_count"])
+	}
+	wantLast := time.UnixMilli(begin + 35_000).UTC().Format(time.RFC3339)
+	if ex.Extra["last_event_time_utc"] != wantLast {
+		t.Errorf("existing last_event_time_utc = %q, want %q", ex.Extra["last_event_time_utc"], wantLast)
+	}
+	if ex.Extra["last_event_type"] != "ACTIVITY_PAUSED" || ex.Extra["last_event_type_code"] != "2" {
+		t.Errorf("existing last_event_type = %q (%q)", ex.Extra["last_event_type"], ex.Extra["last_event_type_code"])
+	}
+
+	evOnly, ok := byPkg["com.example.eventonly"]
+	if !ok {
+		t.Fatalf("event-only package missing from results")
+	}
+	wantEvOnly := time.UnixMilli(begin + 50_000).UTC().Format(time.RFC3339)
+	if evOnly.Extra["last_event_time_utc"] != wantEvOnly || evOnly.Extra["last_event_type"] != "ACTIVITY_RESUMED" {
+		t.Errorf("event-only rollup unexpected: %+v", evOnly.Extra)
+	}
+	if !evOnly.Timestamp.Equal(time.UnixMilli(begin + 50_000).UTC()) {
+		t.Errorf("event-only timestamp = %v, want %v", evOnly.Timestamp, time.UnixMilli(begin+50_000).UTC())
+	}
+}

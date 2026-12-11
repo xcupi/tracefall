@@ -253,3 +253,48 @@ func TestApplicationChannel_QuickAssist_Msi_Crash(t *testing.T) {
 		t.Fatalf("unexpected WER 1001: ok=%v ev=%+v", ok, ev1001)
 	}
 }
+
+func TestWLANAutoConfigChannelEvents(t *testing.T) {
+	ev8001, ok := g02Direct(winevent.Input{
+		Channel:  "Microsoft-Windows-WLAN-AutoConfig/Operational",
+		Provider: "Microsoft-Windows-WLAN-AutoConfig",
+		EventID:  8001,
+		Data: map[string]string{
+			"SSID":                 "CorpWiFi-5G",
+			"ProfileName":          "CorpWiFi-5G",
+			"InterfaceDescription": "Intel(R) Wi-Fi 6 AX201",
+			"InterfaceGuid":        "{11111111-2222-3333-4444-555555555555}",
+			"ConnectionMode":       "Automatic connection with a profile",
+		},
+	})
+	if !ok || ev8001.EventType != model.EventNetworkConnection {
+		t.Fatalf("WLAN 8001 not mapped: ok=%v ev=%+v", ok, ev8001)
+	}
+	if ev8001.Extra["ssid"] != "CorpWiFi-5G" || ev8001.Extra["action"] != "wlan_connected" || ev8001.NetworkDest != "CorpWiFi-5G" {
+		t.Errorf("WLAN 8001 fields unexpected: dest=%q extra=%+v", ev8001.NetworkDest, ev8001.Extra)
+	}
+
+	ev11005, ok := g02Direct(winevent.Input{
+		Channel:  "Microsoft-Windows-WLAN-AutoConfig/Operational",
+		Provider: "Microsoft-Windows-WLAN-AutoConfig",
+		EventID:  11005,
+		Data: map[string]string{
+			"SSID":          "Guest-Net",
+			"LocalMAC":      "AA:BB:CC:DD:EE:FF",
+			"AuthAlgorithm": "WPA2-Personal",
+			"Cipher":        "CCMP",
+		},
+	})
+	if !ok || ev11005.Extra["auth_algorithm"] != "WPA2-Personal" || ev11005.Extra["cipher_algorithm"] != "CCMP" || ev11005.Extra["local_mac"] != "AA:BB:CC:DD:EE:FF" {
+		t.Fatalf("WLAN 11005 fields unexpected: ok=%v ev=%+v", ok, ev11005)
+	}
+
+	if _, ok := g02Direct(winevent.Input{
+		Channel:  "Microsoft-Windows-WLAN-AutoConfig/Operational",
+		Provider: "Microsoft-Windows-WLAN-AutoConfig",
+		EventID:  99999,
+		Data:     map[string]string{"SSID": "Ignored"},
+	}); ok {
+		t.Errorf("unexpected mapping for unsupported WLAN event ID 99999")
+	}
+}

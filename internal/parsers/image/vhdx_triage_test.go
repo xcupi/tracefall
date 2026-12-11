@@ -344,13 +344,13 @@ func TestDiskImageParser_DynamicVHDX_GPT_NTFS_InventoryAndExtract(t *testing.T) 
 	// Verify key DFIR artifacts inside the VHDX NTFS volume were surfaced.
 	wantArtifacts := map[string]string{
 		"$mft": "ntfs_mft",
-		"windows/system32/winevt/logs/security.evtx":                           "evtx",
-		"windows/system32/winevt/logs/microsoft-windows-sysmon%4operational.evtx": "evtx",
-		"users/alice/ntuser.dat":                                               "registry_hive",
-		"windows/system32/config/system":                                       "registry_hive",
-		"windows/system32/config/software":                                     "registry_hive",
-		"windows/prefetch/edge.exe-11111111.pf":                                "prefetch",
-		"windows/prefetch/update.exe-0badf00d.pf":                              "prefetch",
+		"windows/system32/winevt/logs/security.evtx":                                                  "evtx",
+		"windows/system32/winevt/logs/microsoft-windows-sysmon%4operational.evtx":                     "evtx",
+		"users/alice/ntuser.dat":                                                                      "registry_hive",
+		"windows/system32/config/system":                                                              "registry_hive",
+		"windows/system32/config/software":                                                            "registry_hive",
+		"windows/prefetch/edge.exe-11111111.pf":                                                       "prefetch",
+		"windows/prefetch/update.exe-0badf00d.pf":                                                     "prefetch",
 		"users/alice/appdata/roaming/microsoft/windows/powershell/psreadline/consolehost_history.txt": "powershell_history",
 		"ads.txt": "ntfs_ads",
 	}

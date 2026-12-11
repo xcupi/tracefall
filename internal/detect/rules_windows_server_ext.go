@@ -305,6 +305,8 @@ var routineTimestompPathFragments = []string{
 	`\program files\windowsapps\`,
 	`\appdata\local\packages\`,
 	`\programdata\microsoft\windows defender\`,
+	`\programdata\microsoft\identitycrl\`,
+	`\programdata\microsoft\crypto\`,
 	`\$recycle.bin\`,
 }
 

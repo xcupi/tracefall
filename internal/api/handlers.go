@@ -1225,7 +1225,7 @@ func (h *handlers) fail(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrUploadTooLarge), errors.Is(err, archive.ErrLimitExceeded):
 		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
-	case errors.Is(err, archive.ErrInvalidArchive), errors.Is(err, archive.ErrUnsafeEntry):
+	case errors.Is(err, archive.ErrInvalidArchive), errors.Is(err, archive.ErrUnsafeEntry), errors.Is(err, archive.ErrEncryptedArchive):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrUnsupportedEvidence), errors.Is(err, ErrInvalidAD1), errors.Is(err, ErrInvalidDiskImage), errors.Is(err, ad1.ErrLimitExceeded):
 		writeError(w, http.StatusBadRequest, err.Error())

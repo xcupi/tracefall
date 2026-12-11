@@ -33,18 +33,18 @@ var systemBinaryWatchedPrefixes = []string{
 }
 
 type systemAnomalyCandidate struct {
-	lineNo    int
-	filePath  string
-	mode      string
-	uid       int64
-	gid       int64
-	sizeStr   string
-	ts        time.Time
-	mtime     time.Time
-	hasM      bool
-	crtime    time.Time
-	hasB      bool
-	reasons   []string
+	lineNo     int
+	filePath   string
+	mode       string
+	uid        int64
+	gid        int64
+	sizeStr    string
+	ts         time.Time
+	mtime      time.Time
+	hasM       bool
+	crtime     time.Time
+	hasB       bool
+	reasons    []string
 	isLesspipe bool
 }
 

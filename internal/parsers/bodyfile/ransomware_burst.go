@@ -19,14 +19,14 @@ const (
 	// multiple directories.
 	EventLinuxBodyfileRansomwareBurst = "linux_bodyfile_ransomware_burst"
 
-	ransomwareMinExtFiles       = 20
-	ransomwareExtWindowSec      = 300 // 5-minute burst window
-	ransomwareMinNoteDirs       = 3
-	ransomwareNoteWindowSec     = 300 // 5-minute note-drop window
-	ransomwareNoteCorrelateSec  = 600 // +/- 10 min correlation with ext burst
-	maxRansomwareDirsPerBucket  = 64
-	maxRansomwareTrackedExts    = 512
-	maxRansomwareSummaryEvents  = 100
+	ransomwareMinExtFiles      = 20
+	ransomwareExtWindowSec     = 300 // 5-minute burst window
+	ransomwareMinNoteDirs      = 3
+	ransomwareNoteWindowSec    = 300 // 5-minute note-drop window
+	ransomwareNoteCorrelateSec = 600 // +/- 10 min correlation with ext burst
+	maxRansomwareDirsPerBucket = 64
+	maxRansomwareTrackedExts   = 512
+	maxRansomwareSummaryEvents = 100
 )
 
 var (

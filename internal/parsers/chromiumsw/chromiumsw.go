@@ -34,15 +34,15 @@ import (
 const (
 	parserName = "chromiumsw@1"
 
-	maxStorageKeys       = 64
-	maxStorageKeyLen     = 128
-	maxRawBytes          = 16 << 10
-	maxFieldLen          = 1024
-	minHighEntropyLen    = 48
-	minShannonEntropy    = 5.2
-	minBase64Entropy     = 4.5
-	minBase64Distinct    = 16
-	minHexDistinct       = 10
+	maxStorageKeys    = 64
+	maxStorageKeyLen  = 128
+	maxRawBytes       = 16 << 10
+	maxFieldLen       = 1024
+	minHighEntropyLen = 48
+	minShannonEntropy = 5.2
+	minBase64Entropy  = 4.5
+	minBase64Distinct = 16
+	minHexDistinct    = 10
 )
 
 var (

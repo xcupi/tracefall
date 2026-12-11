@@ -2,8 +2,8 @@
 
 ## Scope and implementation
 
-Fixes the event-identity defect measured in
-[the real-lab baseline](validation-cyberdefenders-baseline.md). This work does
+Fixes the event-identity defect measured in the initial Windows memory
+validation baseline. This work does
 not tune detection, implement Linux/Android parsing, or repair report layout.
 
 `internal/model/dedup.go` extends identity **only for `memory_analysis`**:
@@ -48,7 +48,7 @@ Targeted commands exercised:
     make build
 
 A separate probe recomputed the old saved hashes of **141 actual non-memory
-events** from Insider and The Crime: all remained identical.
+events** from external disk and mobile validation datasets: all remained identical.
 
 Full `go vet ./... && go test -timeout 30m ./...` passed with **exit 0**;
 `internal/api` completed in **766.328 seconds** on the clean run. `make build`
@@ -64,23 +64,23 @@ test threshold or browser-cache implementation was changed.
 
 ## Actual image re-ingestion, fresh cases
 
-Reran the actual built binary's server pipeline against the original Reveal,
-Ramnit and RedLine memory files, using new case IDs and a separate database/data
+Reran the actual built binary's server pipeline against the three external
+Windows memory images (Samples A, B, and C), using new case IDs and a separate database/data
 directory. Baseline cases/reports were not overwritten. Volatility 3 2.28.2 ran
 inside bubblewrap with the previously prepared symbols.
 
 | Dataset | Old timeline events | New timeline events | malfind regions raw/new | Nonempty service names raw/new | Distinct endpoint/state tuples raw/new |
 |---|---:|---:|---:|---:|---:|
-| Reveal | 637 | 853 | 12/12 | 654/654 | 59/59 |
-| Ramnit | 731 | 871 | 11/11 | 651/651 | 69/69 |
-| RedLine | 431 | 816 | 3/3 | 599/599 | 84/84 |
+| Memory Sample A | 637 | 853 | 12/12 | 654/654 | 59/59 |
+| Memory Sample B | 731 | 871 | 11/11 | 651/651 | 69/69 |
+| Memory Sample C | 431 | 816 | 3/3 | 599/599 | 84/84 |
 
 Socket tuple comparison covers PID, protocol, local address/port, remote
 address/port and state; tuple totals deliberately do not count repeated rows or
 separate creation times as separate endpoint/state tuples. Service-name totals
 are not service-event totals: differing configuration/state may produce multiple
 observations for the same name (e.g. 618 service events with 599 nonempty names
-in RedLine).
+in Memory Sample C).
 
 **42 selected checks passed, zero failed** across the three images:
 
@@ -95,12 +95,12 @@ in RedLine).
 - each generated report ZIP passed the real `verify-report` command;
 - SHA-256 of each original memory file remained unchanged.
 
-HTML/PDF/ZIP reports were regenerated. Reveal PDF page 3 was visually inspected;
+HTML/PDF/ZIP reports were regenerated. Memory Sample A PDF page 3 was visually inspected;
 the plugin table and snapshot/heuristic caveats are legible. The pre-existing
 inventory metric labels and Run ID layout are not fixed by this change.
 
 Findings remain **32 / 32 / 20** and correlations **85 / 124 / 73** for
-Reveal/Ramnit/RedLine respectively. More faithful evidence is not proof of better
+Samples A / B / C respectively. More faithful evidence is not proof of better
 detection; generic lineage noise and missing memory-specific reasoning remain P1.
 This bounded regression does not establish full forensic correctness or coverage.
 

@@ -50,10 +50,10 @@ var maxGzipDiskImageBytes int64 = 2 << 30 // 2 GiB
 
 // Nested .zip safety bounds (variables so unit tests can exercise caps cheaply).
 var (
-	maxNestedZipEntries    = 5000
-	maxNestedZipBytes      int64 = 512 << 20 // 512 MiB total uncompressed cap
-	maxNestedZipFileBytes  int64 = 256 << 20 // 256 MiB per-file uncompressed cap
-	maxNestedZipRatio      = 300.0
+	maxNestedZipEntries          = 50_000
+	maxNestedZipBytes      int64 = 4 << 30 // 4 GiB total uncompressed cap
+	maxNestedZipFileBytes  int64 = 1 << 30 // 1 GiB per-file uncompressed cap
+	maxNestedZipRatio            = 300.0
 	nestedZipRatioMinBytes int64 = 10 << 20 // 10 MiB threshold for ratio check
 )
 

@@ -282,29 +282,29 @@ type byteRange struct {
 }
 
 type decompressBudget struct {
-	remaining     int
-	streamsDone   int
-	limitReached  bool
-	maxPerStream  int
+	remaining    int
+	streamsDone  int
+	limitReached bool
+	maxPerStream int
 }
 
 type embeddedFileRecord struct {
-	index        int
-	objNum       int
-	filename     string
-	ext          string
-	sha256       string
-	size         int
-	magic        string
-	filter       string
-	truncated    bool
+	index     int
+	objNum    int
+	filename  string
+	ext       string
+	sha256    string
+	size      int
+	magic     string
+	filter    string
+	truncated bool
 }
 
 type pdfTriageState struct {
-	pdfVersion     string
-	fileSHA256     string
-	fileSize       int64
-	truncated      bool
+	pdfVersion string
+	fileSHA256 string
+	fileSize   int64
+	truncated  bool
 
 	// Metadata from Info dictionary
 	title        string
@@ -325,8 +325,8 @@ type pdfTriageState struct {
 	jsSnippets           []string
 	jsPreview            string
 
-	embeddedFiles         []embeddedFileRecord
-	embeddedLimitReached  bool
+	embeddedFiles          []embeddedFileRecord
+	embeddedLimitReached   bool
 	decompressLimitReached bool
 }
 

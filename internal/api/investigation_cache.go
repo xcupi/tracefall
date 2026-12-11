@@ -122,6 +122,169 @@ func (c *caseSummaryCache) get(ctx context.Context, caseID string, revision func
 	return out, nil
 }
 
+type eventFacetsCache struct {
+	mu     sync.Mutex
+	caseID string
+	token  store.ChangeToken
+	facets store.EventFacets
+	valid  bool
+}
+
+func cloneEventFacets(f store.EventFacets) store.EventFacets {
+	f.ArtifactTypes = append([]string(nil), f.ArtifactTypes...)
+	f.EventTypes = append([]string(nil), f.EventTypes...)
+	f.Hosts = append([]string(nil), f.Hosts...)
+	f.Users = append([]string(nil), f.Users...)
+	f.Processes = append([]string(nil), f.Processes...)
+	f.Collections = append([]string(nil), f.Collections...)
+	return f
+}
+
+func (c *eventFacetsCache) get(ctx context.Context, caseID string, revision func(context.Context) (store.ChangeToken, error), build func() (store.EventFacets, error)) (store.EventFacets, error) {
+	if err := ctx.Err(); err != nil {
+		return store.EventFacets{}, err
+	}
+	token, err := revision(ctx)
+	if err != nil {
+		return store.EventFacets{}, err
+	}
+	c.mu.Lock()
+	if c.valid && c.caseID == caseID && c.token == token {
+		out := cloneEventFacets(c.facets)
+		c.mu.Unlock()
+		return out, ctx.Err()
+	}
+	c.mu.Unlock()
+
+	out, err := build()
+	if err != nil {
+		return store.EventFacets{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return store.EventFacets{}, err
+	}
+	after, err := revision(ctx)
+	if err != nil {
+		return store.EventFacets{}, err
+	}
+	if after == token {
+		snap := cloneEventFacets(out)
+		c.mu.Lock()
+		c.caseID, c.token, c.facets, c.valid = caseID, token, snap, true
+		c.mu.Unlock()
+	}
+	return out, nil
+}
+
+type caseIOCsCache struct {
+	mu     sync.Mutex
+	caseID string
+	token  store.ChangeToken
+	resp   CaseIOCsResponse
+	valid  bool
+}
+
+func cloneCaseIOCs(r CaseIOCsResponse) CaseIOCsResponse {
+	r.Counts = cloneIntMap(r.Counts)
+	if r.IOCs != nil {
+		dst := make([]IOC, len(r.IOCs))
+		for i, item := range r.IOCs {
+			item.FindingIDs = append([]string(nil), item.FindingIDs...)
+			item.FindingTitles = append([]string(nil), item.FindingTitles...)
+			dst[i] = item
+		}
+		r.IOCs = dst
+	}
+	return r
+}
+
+func (c *caseIOCsCache) get(ctx context.Context, caseID string, revision func(context.Context) (store.ChangeToken, error), build func() (CaseIOCsResponse, error)) (CaseIOCsResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return CaseIOCsResponse{}, err
+	}
+	token, err := revision(ctx)
+	if err != nil {
+		return CaseIOCsResponse{}, err
+	}
+	c.mu.Lock()
+	if c.valid && c.caseID == caseID && c.token == token {
+		out := cloneCaseIOCs(c.resp)
+		c.mu.Unlock()
+		return out, ctx.Err()
+	}
+	c.mu.Unlock()
+
+	out, err := build()
+	if err != nil {
+		return CaseIOCsResponse{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return CaseIOCsResponse{}, err
+	}
+	after, err := revision(ctx)
+	if err != nil {
+		return CaseIOCsResponse{}, err
+	}
+	if after == token {
+		snap := cloneCaseIOCs(out)
+		c.mu.Lock()
+		c.caseID, c.token, c.resp, c.valid = caseID, token, snap, true
+		c.mu.Unlock()
+	}
+	return out, nil
+}
+
+// eventLinksIndex is an immutable per-case reverse lookup from event ID to the
+// findings and correlations that cite it. Caching this index avoids running
+// SQLite json_each() over multi-megabyte correlation event_ids_json arrays on
+// every timeline page request.
+type eventLinksIndex struct {
+	findings     map[string][]FindingRef
+	correlations map[string][]CorrelationRef
+}
+
+type eventLinksCache struct {
+	mu     sync.Mutex
+	caseID string
+	token  store.ChangeToken
+	idx    *eventLinksIndex
+}
+
+func (c *eventLinksCache) get(ctx context.Context, caseID string, revision func(context.Context) (store.ChangeToken, error), build func() (*eventLinksIndex, error)) (*eventLinksIndex, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	token, err := revision(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if c.idx != nil && c.caseID == caseID && c.token == token {
+		idx := c.idx
+		c.mu.Unlock()
+		return idx, ctx.Err()
+	}
+	c.mu.Unlock()
+
+	idx, err := build()
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	after, err := revision(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if after == token {
+		c.mu.Lock()
+		c.caseID, c.token, c.idx = caseID, token, idx
+		c.mu.Unlock()
+	}
+	return idx, nil
+}
+
 func (c *investigationModelCache) get(ctx context.Context, caseID string, revision func(context.Context) (store.ChangeToken, error), build func() ([]model.Investigation, error)) ([]model.Investigation, error) {
 	for {
 		if err := ctx.Err(); err != nil {

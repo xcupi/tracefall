@@ -591,13 +591,13 @@ func TestParse_ExceptionAccessViolationWithContextAndStack(t *testing.T) {
 	// Build a stack page containing QWORD return addresses, consecutive duplicate,
 	// non-module stack values, and frames across multiple loaded modules.
 	stackBytes := make([]byte, 256)
-	binary.LittleEndian.PutUint64(stackBytes[0:8], 0x00000000deadbeef)       // non-module value
-	binary.LittleEndian.PutUint64(stackBytes[8:16], engineBase+0x1234)       // frame 1
-	binary.LittleEndian.PutUint64(stackBytes[16:24], engineBase+0x1234)      // consecutive dup -> deduplicated
-	binary.LittleEndian.PutUint64(stackBytes[24:32], 0x000001a000001000)     // heap pointer -> ignored
-	binary.LittleEndian.PutUint64(stackBytes[32:40], appBase+0x5500)         // frame 2
-	binary.LittleEndian.PutUint64(stackBytes[40:48], ntdllBase+0x7abc0)      // frame 3
-	binary.LittleEndian.PutUint64(stackBytes[48:56], engineBase+0x1234)      // non-consecutive repeat -> kept as frame 4
+	binary.LittleEndian.PutUint64(stackBytes[0:8], 0x00000000deadbeef)   // non-module value
+	binary.LittleEndian.PutUint64(stackBytes[8:16], engineBase+0x1234)   // frame 1
+	binary.LittleEndian.PutUint64(stackBytes[16:24], engineBase+0x1234)  // consecutive dup -> deduplicated
+	binary.LittleEndian.PutUint64(stackBytes[24:32], 0x000001a000001000) // heap pointer -> ignored
+	binary.LittleEndian.PutUint64(stackBytes[32:40], appBase+0x5500)     // frame 2
+	binary.LittleEndian.PutUint64(stackBytes[40:48], ntdllBase+0x7abc0)  // frame 3
+	binary.LittleEndian.PutUint64(stackBytes[48:56], engineBase+0x1234)  // non-consecutive repeat -> kept as frame 4
 
 	// Unrelated heap memory descriptor that should not be read into the stack window.
 	unrelatedHeap := make([]byte, 128)

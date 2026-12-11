@@ -40,15 +40,15 @@ import (
 const (
 	parserName = "officedoc@1"
 
-	maxFileBytes        = 32 << 20 // 32 MiB bounded file read
-	maxZipEntryBytes    = 8 << 20  // 8 MiB per ZIP entry
-	maxZipTotalBytes    = 16 << 20 // 16 MiB total ZIP decompression budget
-	maxOLELegacyScan    = 4 << 20  // 4 MiB per legacy OLE2 body stream
-	maxDecodedPreview   = 512
-	maxFieldLen         = 1024
-	maxRawBytes         = 16 << 10
-	maxURLs             = 32
-	maxOLEEntries       = 4096
+	maxFileBytes      = 32 << 20 // 32 MiB bounded file read
+	maxZipEntryBytes  = 8 << 20  // 8 MiB per ZIP entry
+	maxZipTotalBytes  = 16 << 20 // 16 MiB total ZIP decompression budget
+	maxOLELegacyScan  = 4 << 20  // 4 MiB per legacy OLE2 body stream
+	maxDecodedPreview = 512
+	maxFieldLen       = 1024
+	maxRawBytes       = 16 << 10
+	maxURLs           = 32
+	maxOLEEntries     = 4096
 )
 
 var (

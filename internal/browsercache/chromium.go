@@ -3,6 +3,7 @@ package browsercache
 import (
 	"encoding/binary"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 )
@@ -130,12 +131,15 @@ func parseChromiumSimpleBytes(data []byte, entryID string, lim Limits) (Entry, e
 	// "HTTP/1.x <code> ..." followed by NUL-separated "Name: value" pairs
 	// is not something that occurs by accident.
 	if body := data[minInt(keyOffset+keyLen, len(data)):]; len(body) > 0 {
-		if raw, found := locateHeaderBlock(body, lim); found {
+		if raw, tail, found := locateHeaderBlockWithTail(body, lim); found {
 			status, code, headers := parseHeaderBlock(raw, lim)
 			e.StatusLine, e.StatusCode, e.Headers = status, code, headers
 			e.ContentType = normalizeContentType(headerValue(headers, "Content-Type"))
 			if n, ok := parseContentLength(headerValue(headers, "Content-Length")); ok {
 				e.ContentLength, e.HasContentLength = n, true
+			}
+			if ip, port, ok := parseChromiumRemoteEndpoint(tail); ok {
+				e.RemoteIP, e.RemotePort = ip, port
 			}
 		}
 	}
@@ -229,6 +233,15 @@ func readSimpleEOFs(data []byte, from int) (int64, []string) {
 // Bounded: it looks only for an "HTTP/1." or "HTTP/2" status line and
 // reads to the terminating double NUL, capped by MaxHeaderBytes.
 func locateHeaderBlock(body []byte, lim Limits) (string, bool) {
+	raw, _, ok := locateHeaderBlockWithTail(body, lim)
+	return raw, ok
+}
+
+// locateHeaderBlockWithTail returns both the HTTP response header block and
+// the trailing pickled metadata bytes immediately following the terminating
+// double NUL (bounded to 512 bytes for Chromium HttpResponseInfo endpoint
+// extraction).
+func locateHeaderBlockWithTail(body []byte, lim Limits) (string, []byte, bool) {
 	limit := len(body)
 	if limit > lim.MaxHeaderBytes*4 {
 		limit = lim.MaxHeaderBytes * 4
@@ -246,16 +259,82 @@ func locateHeaderBlock(body []byte, lim Limits) (string, bool) {
 		// The block ends at a double NUL; a single trailing NUL ends the
 		// last header.
 		end := strings.Index(string(rest), "\x00\x00")
+		var tail []byte
 		if end < 0 {
 			end = len(rest)
+		} else if after := idx + end + 2; after < len(body) {
+			tailEnd := after + 512
+			if tailEnd > len(body) {
+				tailEnd = len(body)
+			}
+			tail = body[after:tailEnd]
 		}
 		raw := safeStringKeepNul(rest[:end], lim.MaxHeaderBytes)
 		if statusCodeOf(strings.SplitN(raw, "\x00", 2)[0]) == 0 {
 			continue // not actually a status line
 		}
-		return raw, true
+		return raw, tail, true
 	}
-	return "", false
+	return "", nil, false
+}
+
+// parseChromiumRemoteEndpoint extracts the server IP address and TCP port
+// serialized by Chromium's HttpResponseInfo::Persist right after the HTTP
+// response header block. Chromium writes a base::Pickle length-prefixed ASCII
+// IP string (uint32 len + bytes + 4-byte alignment padding) followed by a
+// uint32 port (1..65535). Both fields must validate cleanly as a literal IP
+// and valid TCP port.
+func parseChromiumRemoteEndpoint(tail []byte) (string, int, bool) {
+	if len(tail) < 12 {
+		return "", 0, false
+	}
+	// Scan bounded prefix for Pickle WriteString(ip) + WriteInt(port).
+	// Optional cert/vary fields can appear before remote_endpoint in HTTPS
+	// responses, so scan up to 512 bytes conservatively.
+	limit := len(tail) - 12
+	for off := 0; off <= limit; off++ {
+		n := binary.LittleEndian.Uint32(tail[off : off+4])
+		if n < 7 || n > 45 { // min IPv4 "1.1.1.1" (7), max IPv6 (45)
+			continue
+		}
+		strStart := off + 4
+		strEnd := strStart + int(n)
+		if strEnd > len(tail) {
+			continue
+		}
+		// Base::Pickle aligns string payload to a 4-byte boundary.
+		padded := (int(n) + 3) &^ 3
+		portOff := strStart + padded
+		if portOff+4 > len(tail) {
+			continue
+		}
+		// Padding bytes between string end and 4-byte alignment must be NUL.
+		padOK := true
+		for p := strEnd; p < portOff; p++ {
+			if tail[p] != 0 {
+				padOK = false
+				break
+			}
+		}
+		if !padOK {
+			continue
+		}
+		cand := string(tail[strStart:strEnd])
+		// Require literal IPv4 (dots) or IPv6 (colons) with printable ASCII only.
+		if !strings.ContainsAny(cand, ".:") {
+			continue
+		}
+		ip := net.ParseIP(cand)
+		if ip == nil {
+			continue
+		}
+		port := binary.LittleEndian.Uint32(tail[portOff : portOff+4])
+		if port < 1 || port > 65535 {
+			continue
+		}
+		return ip.String(), int(port), true
+	}
+	return "", 0, false
 }
 
 // safeStringKeepNul bounds a byte run while preserving the NUL

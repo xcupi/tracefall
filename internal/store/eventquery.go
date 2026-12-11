@@ -494,41 +494,69 @@ func (s *Store) SearchEvents(q EventQuery) ([]model.Event, int, error) {
 
 	where, args := eventWhere(q)
 
-	var total int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM events WHERE `+srcVisible("source_file_id")+` AND (`+where+`)`, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("store: counting events: %w", err)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: begin event search: %w", err)
+	}
+	defer tx.Rollback()
+
+	importing, err := hasImportingSourcesTx(tx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: checking importing sources: %w", err)
 	}
 
-	sql := `SELECT ` + eventCols + ` FROM events WHERE ` + srcVisible("source_file_id") + ` AND (` + where + `) ` + q.Sort.orderClause()
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	sqlStr := `SELECT ` + eventCols + ` FROM events WHERE (` + where + `)` + srcVisibleAndIf(importing, "source_file_id") + ` ` + q.Sort.orderClause()
 	pageArgs := args
 	if q.Limit > 0 {
-		sql += ` LIMIT ? OFFSET ?`
-		offset := q.Offset
-		if offset < 0 {
-			offset = 0
-		}
+		sqlStr += ` LIMIT ? OFFSET ?`
 		// Copy before appending: args is still referenced by the count
-		// query above in some call orders, and appending to a shared
+		// query below when a page is full, and appending to a shared
 		// backing array is exactly the kind of aliasing bug that would
 		// only show up under load.
 		pageArgs = append(append([]any{}, args...), q.Limit, offset)
 	}
 
-	rows, err := s.db.Query(sql, pageArgs...)
+	rows, err := tx.Query(sqlStr, pageArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: searching events: %w", err)
 	}
-	defer rows.Close()
 
 	out := []model.Event{}
 	for rows.Next() {
 		e, err := scanEvent(rows)
 		if err != nil {
+			rows.Close()
 			return nil, 0, err
 		}
 		out = append(out, e)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, 0, err
+	}
+	rows.Close()
+
+	// When the page returned fewer rows than requested (and either we got at
+	// least one row or started at offset 0), the total match count is already
+	// known without a second full-table scan. Unbounded queries (Limit <= 0)
+	// already fetched every matching row.
+	if q.Limit <= 0 {
+		return out, len(out), nil
+	}
+	if len(out) < q.Limit && (len(out) > 0 || offset == 0) {
+		return out, offset + len(out), nil
+	}
+
+	var total int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM events WHERE (`+where+`)`+srcVisibleAndIf(importing, "source_file_id"), args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("store: counting events: %w", err)
+	}
+	return out, total, nil
 }
 
 // EventFacets are the distinct values a case's events actually carry,
@@ -585,9 +613,20 @@ func (s *Store) EventFacets(caseID string) (EventFacets, error) {
 		return out, fmt.Errorf("store: event facets require a case")
 	}
 
+	tx, err := s.db.Begin()
+	if err != nil {
+		return out, fmt.Errorf("store: begin event facets: %w", err)
+	}
+	defer tx.Rollback()
+
+	importing, err := hasImportingSourcesTx(tx)
+	if err != nil {
+		return out, fmt.Errorf("store: checking importing sources: %w", err)
+	}
+
 	// facetColumns is a package constant, never request input.
-	rows, err := s.db.Query(
-		`SELECT DISTINCT `+strings.Join(facetColumns, ", ")+` FROM events WHERE case_id = ? AND `+srcVisible("source_file_id"), caseID)
+	rows, err := tx.Query(
+		`SELECT DISTINCT `+strings.Join(facetColumns, ", ")+` FROM events WHERE case_id = ?`+srcVisibleAndIf(importing, "source_file_id"), caseID)
 	if err != nil {
 		return out, fmt.Errorf("store: event facets: %w", err)
 	}
@@ -643,8 +682,8 @@ func (s *Store) EventFacets(caseID string) (EventFacets, error) {
 	// encoding of "this artifact records no time" (see
 	// model.Event.Timestamp) and is not a point on any calendar. Letting
 	// it through would tell the analyst their evidence starts in year 1.
-	row := s.db.QueryRow(
-		`SELECT MIN(timestamp), MAX(timestamp) FROM events WHERE case_id = ? AND timestamp > ? AND `+srcVisible("source_file_id"),
+	row := tx.QueryRow(
+		`SELECT MIN(timestamp), MAX(timestamp) FROM events WHERE case_id = ? AND timestamp > ?`+srcVisibleAndIf(importing, "source_file_id"),
 		caseID, fmtTime(time.Time{}))
 	var lo, hi *string
 	if err := row.Scan(&lo, &hi); err != nil {
@@ -663,8 +702,17 @@ func (s *Store) EventFacets(caseID string) (EventFacets, error) {
 // of them. Used where only the size matters (empty-state decisions,
 // scale warnings) and loading rows to call len() would be waste.
 func (s *Store) CountEvents(caseID string) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	importing, err := hasImportingSourcesTx(tx)
+	if err != nil {
+		return 0, err
+	}
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM events WHERE case_id = ? AND `+srcVisible("source_file_id"), caseID).Scan(&n)
+	err = tx.QueryRow(`SELECT COUNT(*) FROM events WHERE case_id = ?`+srcVisibleAndIf(importing, "source_file_id"), caseID).Scan(&n)
 	return n, err
 }
 
@@ -775,6 +823,19 @@ func scanFindingWithLead(row interface{ Scan(...any) error }, lead *string) (mod
 // question being asked.
 func (s *Store) EventsByIDs(ids []string) ([]model.Event, error) {
 	ids = nonEmptyStrings(ids)
+	if len(ids) == 0 {
+		return []model.Event{}, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("store: begin events by id: %w", err)
+	}
+	defer tx.Rollback()
+	importing, err := hasImportingSourcesTx(tx)
+	if err != nil {
+		return nil, fmt.Errorf("store: checking importing sources: %w", err)
+	}
+
 	out := make([]model.Event, 0, len(ids))
 	const chunk = 500
 	for start := 0; start < len(ids); start += chunk {
@@ -787,8 +848,8 @@ func (s *Store) EventsByIDs(ids []string) ([]model.Event, error) {
 		for _, id := range batch {
 			args = append(args, id)
 		}
-		rows, err := s.db.Query(
-			`SELECT `+eventCols+` FROM events WHERE id IN (`+placeholders(len(batch))+`) AND `+srcVisible("source_file_id"), args...)
+		rows, err := tx.Query(
+			`SELECT `+eventCols+` FROM events WHERE id IN (`+placeholders(len(batch))+`)`+srcVisibleAndIf(importing, "source_file_id"), args...)
 		if err != nil {
 			return nil, fmt.Errorf("store: loading events by id: %w", err)
 		}

@@ -52,6 +52,37 @@ func srcVisibleOrOwn(col string) string {
 	return col + " NOT IN (SELECT id FROM source_files WHERE import_status = " + importingSQL + " AND id <> ?)"
 }
 
+// hasImportingSourcesTx reports whether any source_files row currently has
+// import_status='importing', checked via covering partial index
+// idx_source_files_importing in O(1). When false inside a read transaction,
+// callers pass importing=false to srcVisibleAndIf so SQLite stays on covering
+// indexes (idx_events_case, idx_events_case_ts_id) instead of fetching full
+// table rows. Fails closed (returns true) on any query error.
+func hasImportingSourcesTx(q interface {
+	QueryRow(string, ...any) *sql.Row
+}) (bool, error) {
+	var dummy int
+	err := q.QueryRow(`SELECT 1 FROM source_files WHERE import_status = ` + importingSQL + ` LIMIT 1`).Scan(&dummy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// srcVisibleAndIf returns " AND " + srcVisible(col) when importing is true,
+// and "" when importing is false (proven inside the same read transaction via
+// hasImportingSourcesTx). Kept inline in SQL statements so the static
+// visibility guard verifies every reader carries an explicit visibility check.
+func srcVisibleAndIf(importing bool, col string) string {
+	if !importing {
+		return ""
+	}
+	return ` AND ` + srcVisible(col)
+}
+
 // SegmentCheckpoint describes one committed segment. Index starts at 0 and must
 // be contiguous. ByteOffset/Position let a parser resume at the next record
 // (opaque to the store). Records is the number of parsed events the segment

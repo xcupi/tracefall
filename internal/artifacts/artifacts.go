@@ -756,6 +756,11 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Records connected Slack workspaces (root-state.json), local file downloads (slack-downloads), and LevelDB messages or external Slack Connect attachments.",
 		note: "Covers AppData\\Roaming\\Slack storage and IndexedDB/LevelDB streams; Slack tokens (xox*) are redacted at read time.",
 	},
+	model.ArtifactZoomDesktop: {
+		label: "Zoom Desktop Client (Config, Encrypted DB Inventory & XMPP)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Inventories Zoom Desktop configuration (Zoom.us.ini), DPAPI OS-key scheme markers, encrypted SQLCipher database metadata, and per-account XMPP client.config without extracting secrets.",
+		note: "Metadata-only forensic triage for AppData\\Roaming\\Zoom\\data; DPAPI blobs, tokens, and encrypted SQLCipher contents are never decrypted or emitted.",
+	},
 	model.ArtifactOneDrive: {
 		label: "Microsoft OneDrive Sync Client (Logs, INI, DB & ODL)", family: FamilyFileSystem, priority: PriorityHigh,
 		why:  "Reveals Personal vs Business account binding, synced library scopes, upload/download volume telemetry, and synced file inventory for cloud exfiltration investigations.",

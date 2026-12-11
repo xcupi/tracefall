@@ -462,7 +462,7 @@ func detectMSSQLAttackPatterns(procName, stmt string) (patterns []string, xpCmd 
 
 // extractXPCmdshellCommand extracts the exact shell command argument passed to
 // xp_cmdshell in either a SQLBatch (e.g., `EXEC xp_cmdshell 'dir C:\'`,
-// `EXEC master..xp_cmdshell N'whoami'`, nested `EXEC('xp_cmdshell ''id''') AT`)
+// `EXEC master..xp_cmdshell N'whoami'`, nested `EXEC('xp_cmdshell ”id”') AT`)
 // or an RPC call targeting xp_cmdshell directly.
 func extractXPCmdshellCommand(procName, stmt string) string {
 	// 1. SQL text containing `xp_cmdshell '...'` / `xp_cmdshell N'...'` / nested `xp_cmdshell ''...''`.

@@ -13,6 +13,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -239,23 +240,33 @@ func (s *Service) CaseIOCs(caseID string) (CaseIOCsResponse, error) {
 	if _, err := s.GetCase(caseID); err != nil {
 		return CaseIOCsResponse{}, err
 	}
-	findings, err := s.store.ListFindings(caseID)
-	if err != nil {
-		return CaseIOCsResponse{}, fmt.Errorf("loading findings: %w", err)
+	compute := func() (CaseIOCsResponse, error) {
+		findings, err := s.store.ListFindings(caseID)
+		if err != nil {
+			return CaseIOCsResponse{}, fmt.Errorf("loading findings: %w", err)
+		}
+		correlations, err := s.store.ListCorrelations(caseID)
+		if err != nil {
+			return CaseIOCsResponse{}, fmt.Errorf("loading correlations: %w", err)
+		}
+		evByID, err := s.loadFindingAndCorrelatedEvents(caseID, findings, correlations)
+		if err != nil {
+			return CaseIOCsResponse{}, err
+		}
+		lookup := func(id string) (model.Event, bool) {
+			e, ok := evByID[id]
+			return e, ok
+		}
+		return extractIOCsFromData(caseID, findings, correlations, lookup), nil
 	}
-	correlations, err := s.store.ListCorrelations(caseID)
-	if err != nil {
-		return CaseIOCsResponse{}, fmt.Errorf("loading correlations: %w", err)
+	if s.iocsCache == nil {
+		return compute()
 	}
-	evByID, err := s.loadFindingAndCorrelatedEvents(caseID, findings, correlations)
-	if err != nil {
-		return CaseIOCsResponse{}, err
+	ctx := s.reqCtx
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	lookup := func(id string) (model.Event, bool) {
-		e, ok := evByID[id]
-		return e, ok
-	}
-	return extractIOCsFromData(caseID, findings, correlations, lookup), nil
+	return s.iocsCache.get(ctx, caseID, s.store.ChangeToken, compute)
 }
 
 // loadFindingAndCorrelatedEvents fetches only events cited by caseID's findings

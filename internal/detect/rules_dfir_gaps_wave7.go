@@ -53,30 +53,30 @@ func (browserExtensionOrphanedOrSuspiciousSWRule) Inputs() model.EventFilter {
 
 func (r browserExtensionOrphanedOrSuspiciousSWRule) Evaluate(events []model.Event) []model.Finding {
 	type extBundle struct {
-		extID            string
-		hasInstalled     bool
+		extID             string
+		hasInstalled      bool
 		installedSideload bool
-		swDBEvents       []model.Event
-		settingsEvents   []model.Event
-		policy3rdParty   []model.Event
-		policyForce      []model.Event
-		prefMACEvents    []model.Event
-		linkedSWScripts  []model.Event
-		scriptURLs       map[string]bool
-		resourceIDs      map[string]bool
-		storesSeen       map[string]bool
-		sensitiveKeys    bool
-		highEntropyVals  bool
-		nonStoreForceURL string
-		policyValNames   map[string]bool
+		swDBEvents        []model.Event
+		settingsEvents    []model.Event
+		policy3rdParty    []model.Event
+		policyForce       []model.Event
+		prefMACEvents     []model.Event
+		linkedSWScripts   []model.Event
+		scriptURLs        map[string]bool
+		resourceIDs       map[string]bool
+		storesSeen        map[string]bool
+		sensitiveKeys     bool
+		highEntropyVals   bool
+		nonStoreForceURL  string
+		policyValNames    map[string]bool
 	}
 	type scopeData struct {
-		caseID              string
-		host                string
-		installedManifests  int
-		bundles             map[string]*extBundle
-		swScriptsByResID    map[string][]model.Event
-		allSWScripts        []model.Event
+		caseID             string
+		host               string
+		installedManifests int
+		bundles            map[string]*extBundle
+		swScriptsByResID   map[string][]model.Event
+		allSWScripts       []model.Event
 	}
 
 	scopes := make(map[string]*scopeData)

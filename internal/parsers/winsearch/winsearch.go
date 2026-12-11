@@ -442,20 +442,23 @@ func queryWin11PropertyStore(db *sql.DB, tbl, sourceName string) (parsers.ParseR
 		return parsers.ParseResult{}, fmt.Errorf("%w: PropertyStore lacks ItemUrl/ItemPathDisplay", ErrNotSearchIndex)
 	}
 
+	quoteIdent := func(ident string) string {
+		return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
+	}
 	sel := func(col, fallback string) string {
 		if col == "" {
 			return fallback
 		}
-		return fmt.Sprintf(`COALESCE("%s", %s)`, col, fallback)
+		return fmt.Sprintf(`COALESCE(%s, %s)`, quoteIdent(col), fallback)
 	}
-	q := fmt.Sprintf(`SELECT %s, %s, %s, %s, %s, %s FROM "%s" LIMIT %d`,
+	q := fmt.Sprintf(`SELECT %s, %s, %s, %s, %s, %s FROM %s LIMIT %d`,
 		sel(cWork, "0"),
 		sel(cURL, "''"),
 		sel(cDisp, "''"),
 		sel(cMod, "0"),
 		sel(cSize, "0"),
 		sel(cSum, "''"),
-		tbl, maxEmittedRows+1)
+		quoteIdent(tbl), maxEmittedRows+1)
 
 	rows, err := db.Query(q)
 	if err != nil {

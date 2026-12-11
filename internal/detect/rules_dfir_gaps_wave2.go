@@ -27,7 +27,7 @@ const (
 	evAndroidAPKTriage     = "android_apk_triage"
 )
 
-func sherlockGapWave2Rules() []Rule {
+func dfirGapWave2Rules() []Rule {
 	return []Rule{
 		criuDeletedBinaryRule{},
 		criuCryptominerOrC2Rule{},
@@ -631,57 +631,57 @@ func (androidAPKMaliciousIndicatorsRule) Inputs() model.EventFilter {
 }
 
 var knownAndroidSystemPackages = map[string]bool{
-	"android":                                   true,
-	"com.google.android.apps.messaging":         true,
-	"com.google.android.gms":                    true,
-	"com.google.android.gsf":                    true,
-	"com.google.android.gsf.login":              true,
-	"com.android.vending":                       true,
-	"com.android.phone":                         true,
-	"com.android.systemui":                      true,
-	"com.android.settings":                      true,
-	"com.android.mms":                           true,
-	"com.android.mms.service":                   true,
-	"com.android.dialer":                        true,
-	"com.android.contacts":                      true,
-	"com.android.chrome":                        true,
-	"com.android.packageinstaller":              true,
-	"com.android.permissioncontroller":          true,
-	"com.android.shell":                         true,
-	"com.android.bluetooth":                     true,
-	"com.android.nfc":                           true,
-	"com.android.telecom":                       true,
-	"com.android.server.telecom":                true,
-	"com.android.cellbroadcastreceiver":         true,
-	"com.android.emergency":                     true,
-	"com.android.stk":                           true,
-	"com.android.inputmethod.latin":             true,
-	"com.android.launcher3":                     true,
-	"com.google.android.dialer":                 true,
-	"com.google.android.contacts":               true,
-	"com.google.android.packageinstaller":       true,
-	"com.google.android.permissioncontroller":   true,
-	"com.google.android.setupwizard":            true,
-	"com.google.android.apps.nexuslauncher":     true,
-	"com.google.android.apps.wellbeing":         true,
-	"com.google.android.apps.safetyhub":         true,
+	"android":                                     true,
+	"com.google.android.apps.messaging":           true,
+	"com.google.android.gms":                      true,
+	"com.google.android.gsf":                      true,
+	"com.google.android.gsf.login":                true,
+	"com.android.vending":                         true,
+	"com.android.phone":                           true,
+	"com.android.systemui":                        true,
+	"com.android.settings":                        true,
+	"com.android.mms":                             true,
+	"com.android.mms.service":                     true,
+	"com.android.dialer":                          true,
+	"com.android.contacts":                        true,
+	"com.android.chrome":                          true,
+	"com.android.packageinstaller":                true,
+	"com.android.permissioncontroller":            true,
+	"com.android.shell":                           true,
+	"com.android.bluetooth":                       true,
+	"com.android.nfc":                             true,
+	"com.android.telecom":                         true,
+	"com.android.server.telecom":                  true,
+	"com.android.cellbroadcastreceiver":           true,
+	"com.android.emergency":                       true,
+	"com.android.stk":                             true,
+	"com.android.inputmethod.latin":               true,
+	"com.android.launcher3":                       true,
+	"com.google.android.dialer":                   true,
+	"com.google.android.contacts":                 true,
+	"com.google.android.packageinstaller":         true,
+	"com.google.android.permissioncontroller":     true,
+	"com.google.android.setupwizard":              true,
+	"com.google.android.apps.nexuslauncher":       true,
+	"com.google.android.apps.wellbeing":           true,
+	"com.google.android.apps.safetyhub":           true,
 	"com.google.android.apps.carrier.carrierwifi": true,
-	"com.google.android.apps.turbo":             true,
-	"com.google.android.apps.photos":            true,
-	"com.google.android.apps.maps":              true,
-	"com.google.android.apps.docs":              true,
-	"com.google.android.gm":                     true,
-	"com.google.android.googlequicksearchbox":   true,
-	"com.google.android.inputmethod.latin":      true,
-	"com.google.android.webview":                true,
-	"com.google.android.carrierservices":        true,
-	"com.google.android.ims":                    true,
-	"com.google.android.tts":                    true,
-	"com.google.android.configupdater":          true,
-	"com.google.android.networkstack":           true,
-	"com.google.android.ext.services":           true,
-	"com.google.android.ext.shared":             true,
-	"com.google.android.marvin.talkback":        true,
+	"com.google.android.apps.turbo":               true,
+	"com.google.android.apps.photos":              true,
+	"com.google.android.apps.maps":                true,
+	"com.google.android.apps.docs":                true,
+	"com.google.android.gm":                       true,
+	"com.google.android.googlequicksearchbox":     true,
+	"com.google.android.inputmethod.latin":        true,
+	"com.google.android.webview":                  true,
+	"com.google.android.carrierservices":          true,
+	"com.google.android.ims":                      true,
+	"com.google.android.tts":                      true,
+	"com.google.android.configupdater":            true,
+	"com.google.android.networkstack":             true,
+	"com.google.android.ext.services":             true,
+	"com.google.android.ext.shared":               true,
+	"com.google.android.marvin.talkback":          true,
 }
 
 var knownAndroidSystemPackagePrefixes = []string{
@@ -889,10 +889,12 @@ func (pcapHTTPRawIPC2BeaconRule) Inputs() model.EventFilter {
 
 func (r pcapHTTPRawIPC2BeaconRule) Evaluate(events []model.Event) []model.Finding {
 	type endpointGroup struct {
-		events      []model.Event
-		keyExchange bool
-		uniqueURIs  map[string]bool
-		postCount   int
+		events          []model.Event
+		keyExchange     bool
+		uniqueURIs      map[string]bool
+		staticAssetURIs map[string]bool
+		postCount       int
+		destIP          string
 	}
 	groups := make(map[string]*endpointGroup)
 	hostGroups := make(map[string]*endpointGroup)
@@ -918,12 +920,19 @@ func (r pcapHTTPRawIPC2BeaconRule) Evaluate(events []model.Event) []model.Findin
 			hk := fmt.Sprintf("%s:%d", orDash(e.NetworkDest), e.NetworkDestPort)
 			hg := hostGroups[hk]
 			if hg == nil {
-				hg = &endpointGroup{uniqueURIs: make(map[string]bool)}
+				hg = &endpointGroup{
+					uniqueURIs:      make(map[string]bool),
+					staticAssetURIs: make(map[string]bool),
+					destIP:          stripPort(e.NetworkDest),
+				}
 				hostGroups[hk] = hg
 			}
 			hg.events = append(hg.events, e)
 			if uri != "" {
 				hg.uniqueURIs[uri] = true
+				if isWebStaticAssetURI(uri) {
+					hg.staticAssetURIs[uri] = true
+				}
 			}
 			if method == "POST" {
 				hg.postCount++
@@ -991,6 +1000,13 @@ func (r pcapHTTPRawIPC2BeaconRule) Evaluate(events []model.Event) []model.Findin
 		if len(hg.events) < 10 || len(hg.uniqueURIs) < 5 || hg.postCount < 2 {
 			continue
 		}
+		// Internal/private web apps on dev/app ports (e.g. :3000, :8080) serve
+		// static frontend assets (.css/.js/.png/.svg/.ico/.woff2) with mostly
+		// GET traffic. Suppress routine internal web-app browsing to avoid FPs
+		// while preserving detection on external raw-IP beacons and non-asset C2.
+		if !isExternalIP(hg.destIP) && len(hg.staticAssetURIs) >= 2 && hg.postCount*2 < len(hg.events) {
+			continue
+		}
 		sample := hg.events
 		if len(sample) > 20 {
 			sample = sample[:20]
@@ -1028,4 +1044,17 @@ func isExternalIP(s string) bool {
 		return false
 	}
 	return true
+}
+
+func isWebStaticAssetURI(uri string) bool {
+	u := strings.ToLower(strings.TrimSpace(uri))
+	if q := strings.IndexByte(u, '?'); q >= 0 {
+		u = u[:q]
+	}
+	for _, ext := range []string{".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map", ".webp"} {
+		if strings.HasSuffix(u, ext) {
+			return true
+		}
+	}
+	return strings.HasPrefix(u, "/static/") || strings.HasPrefix(u, "/assets/") || strings.HasPrefix(u, "/images/") || strings.HasPrefix(u, "/fonts/")
 }

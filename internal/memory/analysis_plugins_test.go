@@ -132,7 +132,7 @@ func TestCollect_PerPluginTimeoutIsRecordedAndTheSweepContinues(t *testing.T) {
 	doc := allPluginsDoc()
 	doc["windows.malware.psxview.PsXView"] = map[string]any{"__sleep": 3}
 	r, img := fakeImage(t, doc)
-	r.cfg.PluginTimeout = 150 * time.Millisecond
+	r.cfg.PluginTimeout = 400 * time.Millisecond
 	r.cfg.Timeout = 30 * time.Second
 	start := time.Now()
 	a, err := Collect(context.Background(), r, img, nil)

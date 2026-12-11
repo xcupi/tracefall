@@ -50,7 +50,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -441,12 +440,9 @@ func (r *Runner) run(ctx context.Context, t runTarget, args []string, stdoutLimi
 	if err != nil {
 		return nil, RunInfo{}, err
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
+		return killProcessGroup(cmd)
 	}
 	cmd.WaitDelay = 3 * time.Second
 

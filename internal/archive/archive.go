@@ -51,6 +51,10 @@ var (
 	// ErrInvalidArchive means the input isn't a well-formed zip file at
 	// all (wrong format, truncated, corrupt central directory, ...).
 	ErrInvalidArchive = errors.New("not a valid zip archive")
+	// ErrEncryptedArchive means one or more zip entries are encrypted
+	// (general purpose bit flag bit 0 set: ZipCrypto or WinZip AES) and
+	// must be decrypted before upload.
+	ErrEncryptedArchive = errors.New("archive is password-protected/encrypted")
 )
 
 // Limits bounds resource usage during extraction. All fields are
@@ -65,13 +69,13 @@ type Limits struct {
 	RatioMinBytes int64   // only enforce MaxRatio for files at least this large (avoids false positives on tiny well-compressed files)
 }
 
-// DefaultLimits are conservative but generous enough for a real KAPE
-// collection (which can contain hundreds of thousands of small
-// artifact files plus some large raw ones).
+// DefaultLimits are conservative enough to defeat zip bombs while still
+// accommodating real enterprise collections that bundle multi-gigabyte memory
+// dumps, disk images, or mobile filesystem archives alongside triage files.
 var DefaultLimits = Limits{
 	MaxFiles:      200_000,
-	MaxFileBytes:  1 << 30, // 1 GiB
-	MaxTotalBytes: 8 << 30, // 8 GiB
+	MaxFileBytes:  16 << 30, // 16 GiB
+	MaxTotalBytes: 32 << 30, // 32 GiB
 	MaxRatio:      300,
 	RatioMinBytes: 10 << 20, // 10 MiB
 }
@@ -130,6 +134,14 @@ func Extract(zr *zip.Reader, destDir string, limits Limits) (Result, error) {
 				return Result{}, fmt.Errorf("creating directory %s: %w", f.Name, err)
 			}
 			continue
+		}
+
+		// Bit 0 of the ZIP General Purpose Bit Flag indicates encryption
+		// (ZipCrypto or WinZip AES). Fail with a clear operator message
+		// instead of letting flate report "corrupt input" or "unsupported
+		// compression algorithm".
+		if f.Flags&0x1 != 0 {
+			return Result{}, fmt.Errorf("%w: entry %s is encrypted; decrypt the archive before ingesting", ErrEncryptedArchive, f.Name)
 		}
 
 		if f.UncompressedSize64 > uint64(limits.MaxFileBytes) {

@@ -232,6 +232,11 @@ type Entry struct {
 	StatusCode  int
 	Headers     []Header
 	ContentType string
+	// RemoteIP and RemotePort record the server endpoint stored in Chromium's
+	// serialized HttpResponseInfo metadata when present (useful for DNS
+	// spoofing, ARP poisoning, and origin server attribution).
+	RemoteIP   string
+	RemotePort int
 	// ContentLength is the value the RESPONSE declared. StoredBytes is
 	// what the cache actually holds. They can legitimately differ.
 	ContentLength    int64

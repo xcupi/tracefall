@@ -25,21 +25,21 @@ import (
 )
 
 const (
-	maxHeaderBytes          = 64 << 10
-	maxPendingReqs          = 64
-	maxReorderSegs          = 256
-	maxReorderBytes         = 4 << 20
-	maxHeaderValue          = 2048
-	maxCookieHeaderBytes    = 8192
-	maxAuthHeaderBytes      = 8192
-	maxBasicAuthTokenBytes  = 512
-	maxReqBodyPreview       = 1024
-	maxReqBodyInspect       = 32 << 10
-	largePOSTBodyThreshold  = 64 << 10
-	maxRespBodyPreview      = 512
-	maxRespTextPreview      = 2048
-	maxRespScriptInspect    = 32768
-	maxObjInspectBytes      = 8192
+	maxHeaderBytes            = 64 << 10
+	maxPendingReqs            = 64
+	maxReorderSegs            = 256
+	maxReorderBytes           = 4 << 20
+	maxHeaderValue            = 2048
+	maxCookieHeaderBytes      = 8192
+	maxAuthHeaderBytes        = 8192
+	maxBasicAuthTokenBytes    = 512
+	maxReqBodyPreview         = 1024
+	maxReqBodyInspect         = 32 << 10
+	largePOSTBodyThreshold    = 64 << 10
+	maxRespBodyPreview        = 512
+	maxRespTextPreview        = 2048
+	maxRespScriptInspect      = 32768
+	maxObjInspectBytes        = 8192
 	maxFlaskDecompressed      = 16 << 10
 	maxCookiePayloadPreview   = 512
 	maxMultipartParts         = 32
@@ -68,18 +68,18 @@ type msg struct {
 	start time.Time // capture time of the first packet of the message
 
 	// request
-	method, uri, host, ua, ref          string
-	cookie                              string
+	method, uri, host, ua, ref            string
+	cookie                                string
 	ntlmUser, ntlmDomain, ntlmWorkstation string
 	basicAuthUser                         string
 	basicAuthPresent                      bool
 	upgrade, origin                       string
-	secWebSocketKey            string
-	capturePreview             bool
-	reqBodyBuf                 []byte
-	multipartBoundary          string
-	multipartBodyBuf           []byte
-	multipartEmitted           bool
+	secWebSocketKey                       string
+	capturePreview                        bool
+	reqBodyBuf                            []byte
+	multipartBoundary                     string
+	multipartBodyBuf                      []byte
+	multipartEmitted                      bool
 
 	// response
 	status               int

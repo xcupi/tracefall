@@ -172,7 +172,7 @@ func makeTDSAllHeaders22() []byte {
 	_ = binary.Write(&b, binary.LittleEndian, uint32(22))
 	_ = binary.Write(&b, binary.LittleEndian, uint32(18))
 	_ = binary.Write(&b, binary.LittleEndian, uint16(0x0002))
-	b.Write(make([]byte, 8)) // TransactionDescriptor
+	b.Write(make([]byte, 8))                             // TransactionDescriptor
 	_ = binary.Write(&b, binary.LittleEndian, uint32(1)) // OutstandingRequestCount
 	return b.Bytes()
 }

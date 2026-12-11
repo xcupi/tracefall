@@ -46,11 +46,9 @@ const (
 	maxEncryptedHeaderPrintable = 0.60
 )
 
-// ArtifactZoomDesktop is the artifact type Zoom Desktop inventory events carry.
-// It is intentionally package-local: model.Artifact* covers artifacts that the
-// artifact catalog renders, and Zoom inventory is emitted as collab session
-// records (record_kind distinguishes config/database/profile rows).
-const ArtifactZoomDesktop = "zoom_desktop"
+// ArtifactZoomDesktop aliases model.ArtifactZoomDesktop for Zoom Desktop
+// forensic inventory events.
+const ArtifactZoomDesktop = model.ArtifactZoomDesktop
 
 // Parser implements parsers.ArtifactParser, parsers.ContextualParser, and
 // parsers.ContentConfirmer.

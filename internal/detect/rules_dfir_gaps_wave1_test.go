@@ -7,7 +7,7 @@ import (
 	"tracefall/internal/model"
 )
 
-func TestSherlockGapWave1Rules(t *testing.T) {
+func TestDFIRGapWave1Rules(t *testing.T) {
 	now := time.Date(2026, 4, 7, 17, 20, 0, 0, time.UTC)
 
 	t.Run("linux_apt_hook_persistence", func(t *testing.T) {

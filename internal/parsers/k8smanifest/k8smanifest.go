@@ -682,15 +682,15 @@ func extractWorkloadAttributes(podSpec map[string]any, extra map[string]string, 
 	}
 
 	var (
-		privileged      bool
-		allowPrivEsc    bool
-		runAsRoot       bool
-		caps            = newOrderedSet(maxJoinedItems)
-		images          = newOrderedSet(maxJoinedItems)
-		containerNames  = newOrderedSet(maxJoinedItems)
-		envNames        = newOrderedSet(maxJoinedItems)
-		hostPaths       = newOrderedSet(maxJoinedItems)
-		cmdParts        []string
+		privileged     bool
+		allowPrivEsc   bool
+		runAsRoot      bool
+		caps           = newOrderedSet(maxJoinedItems)
+		images         = newOrderedSet(maxJoinedItems)
+		containerNames = newOrderedSet(maxJoinedItems)
+		envNames       = newOrderedSet(maxJoinedItems)
+		hostPaths      = newOrderedSet(maxJoinedItems)
+		cmdParts       []string
 	)
 
 	if podSC := asMap(podSpec["securityContext"]); podSC != nil {

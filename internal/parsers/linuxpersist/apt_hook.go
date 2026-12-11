@@ -14,13 +14,13 @@ import (
 // canonicalAPTHookDirectives maps lowercased APT/DPkg hook directive paths
 // (with trailing "::" stripped) to their canonical directive names.
 var canonicalAPTHookDirectives = map[string]string{
-	"dpkg::post-invoke":                 "DPkg::Post-Invoke",
-	"dpkg::pre-invoke":                  "DPkg::Pre-Invoke",
-	"dpkg::post-invoke-success":         "DPkg::Post-Invoke-Success",
-	"dpkg::pre-install-pkgs":            "DPkg::Pre-Install-Pkgs",
-	"apt::update::post-invoke":          "APT::Update::Post-Invoke",
-	"apt::update::post-invoke-success":  "APT::Update::Post-Invoke-Success",
-	"apt::update::pre-invoke":           "APT::Update::Pre-Invoke",
+	"dpkg::post-invoke":                "DPkg::Post-Invoke",
+	"dpkg::pre-invoke":                 "DPkg::Pre-Invoke",
+	"dpkg::post-invoke-success":        "DPkg::Post-Invoke-Success",
+	"dpkg::pre-install-pkgs":           "DPkg::Pre-Install-Pkgs",
+	"apt::update::post-invoke":         "APT::Update::Post-Invoke",
+	"apt::update::post-invoke-success": "APT::Update::Post-Invoke-Success",
+	"apt::update::pre-invoke":          "APT::Update::Pre-Invoke",
 }
 
 var (

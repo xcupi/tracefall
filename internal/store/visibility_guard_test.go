@@ -39,7 +39,7 @@ var guardAllowlist = map[string]string{
 }
 
 func guardPredicateNames() map[string]bool {
-	return map[string]bool{"srcVisible": true, "srcVisibleOrOwn": true}
+	return map[string]bool{"srcVisible": true, "srcVisibleOrOwn": true, "srcVisibleAndIf": true}
 }
 
 type guardStatement struct {

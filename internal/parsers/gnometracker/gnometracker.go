@@ -573,8 +573,8 @@ func scanRawStream(f *os.File, fileSize int64, region string, acc *uriAccumulato
 }
 
 var (
-	fileURIPrefix    = []byte("file:///")
-	adjacentMarkers  = [][]byte{
+	fileURIPrefix   = []byte("file:///")
+	adjacentMarkers = [][]byte{
 		[]byte("file:///"),
 		[]byte("http://"),
 		[]byte("https://"),
