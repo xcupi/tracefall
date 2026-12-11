@@ -96,6 +96,8 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 
 type procInfo struct {
 	slot        string
+	pid         int64
+	imageBase   uint64
 	imagePath   string
 	processName string
 	commandLine string
@@ -173,6 +175,13 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		}
 	}
 
+	monModules := map[string][]string{}
+	if monFile, ok := byName["log/monitoring.txt"]; ok {
+		if b, rerr := readZipEntryBounded(monFile, 4<<20); rerr == nil {
+			monModules = parseMonitoringLog(b)
+		}
+	}
+
 	slots := make([]string, 0, len(procSlotsSet))
 	for s := range procSlotsSet {
 		slots = append(slots, s)
@@ -216,11 +225,21 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 				if info.description != "" {
 					extra["description"] = info.description
 				}
+				if info.imageBase > 0 {
+					extra["image_base"] = fmt.Sprintf("0x%x", info.imageBase)
+				}
+				if mods := monModules[strings.ToLower(info.processName)]; len(mods) > 0 {
+					extra["monitored_modules_count"] = strconv.Itoa(len(mods))
+					if nonSys := filterNonSystemModules(mods, 10); len(nonSys) > 0 {
+						extra["non_system_modules"] = strings.Join(nonSys, "; ")
+					}
+				}
 				ev := model.Event{
 					EventType:       model.EventAPIMonitorCall,
 					Provider:        "Rohitab-APIMonitor",
 					ProcessName:     info.processName,
 					ProcessPath:     info.imagePath,
+					PID:             info.pid,
 					CommandLine:     info.commandLine,
 					ArtifactType:    model.ArtifactAPIMonitor,
 					SourceReference: ref,
@@ -233,6 +252,8 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 				cov.Undated++
 				rawJSON, _ := json.Marshal(map[string]any{
 					"slot":         slot,
+					"pid":          info.pid,
+					"image_base":   extra["image_base"],
 					"image_path":   info.imagePath,
 					"command_line": info.commandLine,
 					"description":  info.description,
@@ -323,6 +344,9 @@ func readZipEntryBounded(zf *zip.File, maxBytes int64) ([]byte, error) {
 }
 
 func parseProcessInfo(slot string, b []byte) procInfo {
+	if structured, ok := tryParseStructuredProcessInfo(slot, b); ok {
+		return structured
+	}
 	info := procInfo{slot: slot}
 	strs := extractUTF16Strings(b, 4, 256)
 	seenMod := map[string]bool{}
@@ -354,6 +378,182 @@ func parseProcessInfo(slot string, b []byte) procInfo {
 	}
 	info.moduleCount = len(seenMod)
 	return info
+}
+
+// tryParseStructuredProcessInfo decodes the Rohitab API Monitor v2 binary
+// process/<slot>/info header:
+//   - offset  0: uint32 version (1..4)
+//   - offset  4: uint32 slotID
+//   - offset  8: uint32 processID (PID)
+//   - offset 12: uint64 imageBase
+//   - offset 20: three consecutive length-prefixed UTF-16LE strings:
+//     (uint32 charCount + UTF-16LE chars) for imagePath, commandLine, description.
+func tryParseStructuredProcessInfo(slot string, b []byte) (procInfo, bool) {
+	if len(b) < 32 {
+		return procInfo{}, false
+	}
+	ver := binary.LittleEndian.Uint32(b[0:4])
+	slotID := binary.LittleEndian.Uint32(b[4:8])
+	pid := binary.LittleEndian.Uint32(b[8:12])
+	imageBase := binary.LittleEndian.Uint64(b[12:20])
+	if ver == 0 || ver > 4 || pid == 0 {
+		return procInfo{}, false
+	}
+	if wantSlot, err := strconv.Atoi(slot); err == nil && uint32(wantSlot) != slotID {
+		return procInfo{}, false
+	}
+
+	readLenPrefixedUTF16 := func(off int) (string, int, bool) {
+		if off+4 > len(b) {
+			return "", off, false
+		}
+		n := int(binary.LittleEndian.Uint32(b[off : off+4]))
+		off += 4
+		if n < 0 || n > 4096 || off+n*2 > len(b) {
+			return "", off, false
+		}
+		if n == 0 {
+			return "", off, true
+		}
+		u := make([]uint16, n)
+		for i := 0; i < n; i++ {
+			u[i] = binary.LittleEndian.Uint16(b[off+i*2 : off+i*2+2])
+		}
+		return strings.TrimRight(string(utf16.Decode(u)), "\x00"), off + n*2, true
+	}
+
+	off := 20
+	imgPath, off, ok := readLenPrefixedUTF16(off)
+	if !ok || imgPath == "" {
+		return procInfo{}, false
+	}
+	loImg := strings.ToLower(strings.TrimSpace(imgPath))
+	if !strings.Contains(loImg, `\`) && !strings.Contains(loImg, "/") && !strings.HasSuffix(loImg, ".exe") {
+		return procInfo{}, false
+	}
+	cmdLine, off, ok := readLenPrefixedUTF16(off)
+	if !ok {
+		return procInfo{}, false
+	}
+	desc, off, ok := readLenPrefixedUTF16(off)
+	if !ok {
+		return procInfo{}, false
+	}
+
+	seenMod := map[string]bool{}
+	if off < len(b) {
+		for _, s := range extractUTF16Strings(b[off:], 4, 512) {
+			lo := strings.ToLower(strings.TrimSpace(s))
+			if strings.HasSuffix(lo, ".dll") || strings.HasSuffix(lo, ".exe") {
+				seenMod[lo] = true
+			}
+		}
+	}
+
+	imgPath = strings.TrimSpace(imgPath)
+	cmdLine = truncateText(strings.TrimSpace(cmdLine), maxIndicatorLength)
+	if cmdLine == "" {
+		cmdLine = imgPath
+	}
+	return procInfo{
+		slot:        slot,
+		pid:         int64(pid),
+		imageBase:   imageBase,
+		imagePath:   imgPath,
+		processName: normalize.ProcessName(imgPath),
+		commandLine: cmdLine,
+		description: truncateText(strings.TrimSpace(desc), 128),
+		moduleCount: len(seenMod),
+	}, true
+}
+
+var reMonitoringModuleLine = regexp.MustCompile(`(?i)^([^:\r\n]+?):\s*Monitoring Module\s+0x[0-9a-f]+\s*->\s*(.+?)\.?\s*$`)
+
+// parseMonitoringLog parses Rohitab API Monitor's log/monitoring.txt (UTF-16LE
+// or UTF-8) and maps lowercase process names to deduplicated loaded module paths.
+func parseMonitoringLog(b []byte) map[string][]string {
+	text := decodeMonitoringText(b)
+	if text == "" {
+		return nil
+	}
+	out := map[string][]string{}
+	seen := map[string]map[string]bool{}
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(strings.TrimPrefix(rawLine, "\ufeff"))
+		if line == "" {
+			continue
+		}
+		m := reMonitoringModuleLine.FindStringSubmatch(line)
+		if len(m) != 3 {
+			continue
+		}
+		proc := strings.ToLower(strings.TrimSpace(m[1]))
+		modPath := strings.TrimSpace(m[2])
+		if proc == "" || modPath == "" {
+			continue
+		}
+		if seen[proc] == nil {
+			seen[proc] = map[string]bool{}
+		}
+		loMod := strings.ToLower(modPath)
+		if seen[proc][loMod] {
+			continue
+		}
+		seen[proc][loMod] = true
+		out[proc] = append(out[proc], modPath)
+	}
+	return out
+}
+
+func decodeMonitoringText(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	isUTF16LE := len(b) >= 2 && b[0] == 0xff && b[1] == 0xfe
+	if !isUTF16LE && len(b) >= 8 {
+		zeros := 0
+		sample := b
+		if len(sample) > 64 {
+			sample = sample[:64]
+		}
+		for i := 1; i < len(sample); i += 2 {
+			if sample[i] == 0 {
+				zeros++
+			}
+		}
+		isUTF16LE = zeros >= len(sample)/4
+	}
+	if isUTF16LE {
+		start := 0
+		if len(b) >= 2 && b[0] == 0xff && b[1] == 0xfe {
+			start = 2
+		}
+		n := (len(b) - start) / 2
+		u := make([]uint16, n)
+		for i := 0; i < n; i++ {
+			u[i] = binary.LittleEndian.Uint16(b[start+i*2 : start+i*2+2])
+		}
+		return string(utf16.Decode(u))
+	}
+	return string(b)
+}
+
+func filterNonSystemModules(mods []string, limit int) []string {
+	var out []string
+	for _, m := range mods {
+		lo := strings.ToLower(strings.ReplaceAll(m, "/", `\`))
+		if strings.Contains(lo, `\windows\system32\`) ||
+			strings.Contains(lo, `\windows\syswow64\`) ||
+			strings.Contains(lo, `\windows\winsxs\`) ||
+			strings.Contains(lo, `\windows\microsoft.net\`) {
+			continue
+		}
+		out = append(out, m)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
 }
 
 type bufferIndicator struct {

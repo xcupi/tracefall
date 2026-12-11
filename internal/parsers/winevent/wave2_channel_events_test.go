@@ -1,6 +1,7 @@
 package winevent_test
 
 import (
+	"strings"
 	"testing"
 
 	"tracefall/internal/model"
@@ -296,5 +297,51 @@ func TestWLANAutoConfigChannelEvents(t *testing.T) {
 		Data:     map[string]string{"SSID": "Ignored"},
 	}); ok {
 		t.Errorf("unexpected mapping for unsupported WLAN event ID 99999")
+	}
+}
+
+func TestUACFileVirtualizationChannelEvents(t *testing.T) {
+	ev4000, ok := g02Direct(winevent.Input{
+		Channel:  "Microsoft-Windows-UAC-FileVirtualization/Operational",
+		Provider: "Microsoft-Windows-UAC-FileVirtualization",
+		EventID:  4000,
+		Data: map[string]string{
+			"Sid":                    "S-1-5-21-1000-2000-3000-1105",
+			"FileNameBuffer":         `\Device\HarddiskVolume4\ProgramData\Vendor\data.bin.locked`,
+			"ProcessImageNameBuffer": `\Device\HarddiskVolume4\Windows\System32\rundll32.exe`,
+			"Flags":                  "0x1",
+			"IrpMajorFunction":       "0",
+		},
+	})
+	if !ok || ev4000.EventType != model.EventFilesystemModified {
+		t.Fatalf("UAC 4000 not mapped: ok=%v ev=%+v", ok, ev4000)
+	}
+	if ev4000.ProcessName != "rundll32.exe" || !strings.HasSuffix(ev4000.FilePath, "data.bin.locked") || ev4000.User != "S-1-5-21-1000-2000-3000-1105" {
+		t.Errorf("UAC 4000 fields unexpected: proc=%q file=%q user=%q", ev4000.ProcessName, ev4000.FilePath, ev4000.User)
+	}
+
+	ev5004, ok := g02Direct(winevent.Input{
+		Channel:  "Microsoft-Windows-UAC-FileVirtualization/Operational",
+		Provider: "Microsoft-Windows-UAC-FileVirtualization",
+		EventID:  5004,
+		Data: map[string]string{
+			"Sid":                    "S-1-5-21-1000-2000-3000-1105",
+			"FileNameBuffer":         `\Device\HarddiskVolume4\ProgramData\Vendor\readme.txt`,
+			"ProcessImageNameBuffer": `\Device\HarddiskVolume4\Windows\System32\rundll32.exe`,
+			"CreateOptions":          "0x60",
+			"DesiredAccess":          "0x120116",
+		},
+	})
+	if !ok || ev5004.EventType != model.EventFileCreate || ev5004.Extra["action"] != "uac_create_virtualized" {
+		t.Fatalf("UAC 5004 not mapped: ok=%v ev=%+v", ok, ev5004)
+	}
+
+	if _, ok := g02Direct(winevent.Input{
+		Channel:  "Microsoft-Windows-UAC-FileVirtualization/Operational",
+		Provider: "Microsoft-Windows-UAC-FileVirtualization",
+		EventID:  9999,
+		Data:     map[string]string{},
+	}); ok {
+		t.Errorf("unexpected mapping for unsupported UAC event ID 9999")
 	}
 }

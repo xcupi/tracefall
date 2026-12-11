@@ -15,6 +15,7 @@ const (
 	channelDedupDiagnostic     = "Microsoft-Windows-Deduplication/Diagnostic"
 	channelServerManagerDeploy = "Microsoft-Windows-ServerManager-DeploymentProvider/Operational"
 	channelWLANAutoConfigOp    = "Microsoft-Windows-WLAN-AutoConfig/Operational"
+	channelUACFileVirtOp       = "Microsoft-Windows-UAC-FileVirtualization/Operational"
 	channelApplication         = "Application"
 	providerMsiInstaller       = "MsiInstaller"
 	providerApplicationError   = "Application Error"
@@ -43,6 +44,9 @@ func normalizeWave2ChannelEvent(ev *model.Event, in Input) (handled, mapped bool
 		return h, m
 	}
 	if h, m := normalizeWLANAutoConfigEvent(ev, in); h {
+		return h, m
+	}
+	if h, m := normalizeUACFileVirtualizationEvent(ev, in); h {
 		return h, m
 	}
 	if h, m := normalizeApplicationChannelEvent(ev, in); h {
@@ -454,5 +458,61 @@ func normalizeWLANAutoConfigEvent(ev *model.Event, in Input) (handled, mapped bo
 		ev.NetworkSource = localMAC
 	}
 	ev.Extra["evidence_meaning"] = "Windows WLAN-AutoConfig Operational log recorded wireless network association, authentication, connection, or disconnection telemetry."
+	return true, true
+}
+
+// ---------------- Microsoft-Windows-UAC-FileVirtualization/Operational ----------------
+
+// normalizeUACFileVirtualizationEvent maps Windows UAC File Virtualization
+// Operational events (notably Event ID 4000 and 5004), which record unelevated
+// processes attempting to write or create files inside protected system paths
+// (ProgramData, Program Files, Windows) that the kernel redirects to the user's
+// VirtualStore. In environments without Sysmon or 4688, these events often
+// provide critical ground truth linking a process image (e.g. LOLBin or
+// ransomware payload) to modified/encrypted file paths.
+func normalizeUACFileVirtualizationEvent(ev *model.Event, in Input) (handled, mapped bool) {
+	if !strings.EqualFold(in.Channel, channelUACFileVirtOp) {
+		return false, false
+	}
+
+	var action string
+	evType := model.EventFilesystemModified
+	switch in.EventID {
+	case 4000:
+		action = "uac_file_virtualized"
+	case 5004:
+		action = "uac_create_virtualized"
+		evType = model.EventFileCreate
+	case 5000, 5001, 5002, 5003, 5005, 5006:
+		action = "uac_virtualization_operation"
+	default:
+		return false, false
+	}
+
+	p := in.Data
+	procPath := strings.TrimSpace(firstNonEmpty(p["ProcessImageNameBuffer"], p["ProcessImageName"]))
+	filePath := strings.TrimSpace(firstNonEmpty(p["FileNameBuffer"], p["FileName"]))
+	sid := strings.TrimSpace(p["Sid"])
+
+	ev.EventType = evType
+	if procPath != "" {
+		ev.ProcessPath = truncateExtra(procPath, wave2MaxFieldLen)
+		ev.ProcessName = normalize.ProcessName(procPath)
+	}
+	if filePath != "" {
+		ev.FilePath = truncateExtra(filePath, wave2MaxFieldLen)
+	}
+	if sid != "" && ev.User == "" {
+		ev.User = sid
+	}
+	ev.Extra["category"] = "uac_file_virtualization"
+	ev.Extra["action"] = action
+	setExtra(ev, "user_sid", sid)
+	setExtra(ev, "virtualized_file", truncateExtra(filePath, wave2MaxFieldLen))
+	setExtra(ev, "flags", p["Flags"])
+	setExtra(ev, "create_options", p["CreateOptions"])
+	setExtra(ev, "desired_access", p["DesiredAccess"])
+	setExtra(ev, "irp_major_function", p["IrpMajorFunction"])
+	ev.Extra["evidence_meaning"] = "Windows UAC File Virtualization redirected an unelevated process file operation targeting a protected system directory."
 	return true, true
 }

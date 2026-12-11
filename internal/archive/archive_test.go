@@ -205,6 +205,59 @@ func TestExtract_CompressionRatioRejected(t *testing.T) {
 	}
 }
 
+func TestExtract_SparseForensicDatabaseAllowedUnderDefaultLimits(t *testing.T) {
+	// Preallocated ESE databases (e.g. WebCacheV01.dat) routinely contain mostly
+	// zero pages and exceed 300x Deflate ratio while remaining bounded in size.
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	fw, err := w.Create("triage/Users/alice/AppData/Local/Microsoft/Windows/WebCache/WebCacheV01.dat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 16 MiB mostly zeros with a small header -> ~900x compression ratio.
+	payload := make([]byte, 16<<20)
+	copy(payload, []byte("\xef\xcd\xab\x89ESE-PAGE-HEADER"))
+	if _, err := fw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Extract(zr, t.TempDir(), DefaultLimits)
+	if err != nil {
+		t.Fatalf("expected sparse forensic ESE database to extract cleanly, got: %v", err)
+	}
+	if res.FilesExtracted != 1 {
+		t.Fatalf("FilesExtracted = %d, want 1", res.FilesExtracted)
+	}
+
+	// Generic files with the same ~900x ratio must still be rejected.
+	var bombBuf bytes.Buffer
+	bw := zip.NewWriter(&bombBuf)
+	bfw, err := bw.Create("bomb.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bfw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := bw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	bzr, err := zip.NewReader(bytes.NewReader(bombBuf.Bytes()), int64(bombBuf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Extract(bzr, t.TempDir(), DefaultLimits); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("generic high-ratio file must still fail with ErrLimitExceeded, got: %v", err)
+	}
+}
+
 func TestExtractFile_MalformedArchive(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "not-a-zip.zip")

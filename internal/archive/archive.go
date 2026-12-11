@@ -219,11 +219,42 @@ func isSymlink(f *zip.File) bool {
 	return f.Mode()&os.ModeSymlink != 0
 }
 
+// sparseForensicMaxRatio caps the allowed compression ratio for known sparse
+// forensic database, event log, and journal artifacts (such as Windows ESE
+// WebCacheV01.dat, SRUDB.dat, Windows.edb, ntds.dit, EVTX logs, and NTFS
+// journals) that routinely pre-allocate zero-filled pages and compress at
+// 300x-1500x in legitimate KAPE / triage archives.
+const (
+	sparseForensicMaxRatio = 2500.0
+	sparseForensicMaxBytes = 512 << 20 // 512 MiB cap for the sparse-artifact exemption
+)
+
+// isSparseForensicArtifact reports whether an archive entry path names a known
+// sparse forensic database, log, hive, or journal format whose zero-filled
+// preallocation legitimately yields high Deflate ratios.
+func isSparseForensicArtifact(entryName string) bool {
+	base := strings.ToLower(path.Base(strings.ReplaceAll(entryName, `\`, "/")))
+	switch base {
+	case "$j", "$logfile", "$mft", "$bitmap",
+		"webcachev01.dat", "srudb.dat", "windows.edb", "ntds.dit", "current.mdb":
+		return true
+	}
+	switch strings.ToLower(path.Ext(base)) {
+	case ".dat", ".edb", ".dit", ".evtx", ".mdb", ".sdb", ".etl",
+		".hve", ".log1", ".log2", ".sqlite", ".sqlite3", ".db":
+		return true
+	}
+	return false
+}
+
 // ratioSuspicious flags a file whose declared compression ratio is
 // implausibly high for its size -- one signature of a zip bomb (a small
 // compressed input that decompresses to an enormous output). Small files
 // are exempt: many legitimately compress well (e.g. a mostly-whitespace
 // XML file), and the absolute size is already bounded by MaxFileBytes.
+// Known sparse forensic databases/journals up to 512 MiB receive a higher
+// ratio ceiling under production limits so legitimate triage archives
+// containing preallocated ESE/EVTX files do not false-positive.
 func ratioSuspicious(f *zip.File, limits Limits) bool {
 	if f.UncompressedSize64 < uint64(limits.RatioMinBytes) {
 		return false
@@ -233,7 +264,15 @@ func ratioSuspicious(f *zip.File, limits Limits) bool {
 		compressed = 1
 	}
 	ratio := float64(f.UncompressedSize64) / float64(compressed)
-	return ratio > limits.MaxRatio
+	maxRatio := limits.MaxRatio
+	if limits.MaxRatio >= DefaultLimits.MaxRatio &&
+		f.UncompressedSize64 <= sparseForensicMaxBytes &&
+		isSparseForensicArtifact(f.Name) {
+		if sparseForensicMaxRatio > maxRatio {
+			maxRatio = sparseForensicMaxRatio
+		}
+	}
+	return ratio > maxRatio
 }
 
 // extractFile writes one zip entry to target, capping the bytes actually
