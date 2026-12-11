@@ -1,11 +1,15 @@
-// Package androiddb parses core Android evidentiary SQLite databases and Wi-Fi
-// configuration files (SANS FOR585.2 §2.4–2.5):
+// Package androiddb parses core Android evidentiary SQLite databases, Wi-Fi
+// configuration files and usage telemetry (SANS FOR585.2 §2.4–2.5):
 //   - mmssms.db: SMS/MMS messages (address, body, timestamp UTC, direction)
 //   - calllog.db / contacts2.db: call logs (number, duration, direction, UTC)
 //   - downloads.db: Android DownloadManager history (URI, local path, MIME, APK)
 //   - WifiConfigStore.xml / wpa_supplicant.conf: saved Wi-Fi SSIDs with PSK redaction
 //   - runtime-permissions.xml: per-package granted dangerous runtime permissions
 //   - appops.xml: dated security-relevant Android AppOps permission access records
+//   - notification_log.db: per-package posting/mute summary from the notification log
+//   - app_idle_stats.xml: per-package cumulative app-standby idle durations (undated)
+//   - usagestats/<uid>/{daily,weekly,monthly,yearly}/<epoch_ms>: IntervalStatsProto
+//     per-package last-active/total-active aggregations
 //
 // All SQLite files are copied to a private scratch directory and opened
 // read-only (?mode=ro&immutable=1); evidence files are never modified.
@@ -50,22 +54,41 @@ func (p *Parser) Name() string         { return parserName }
 func (p *Parser) ArtifactType() string { return model.ArtifactAndroidDatabase }
 
 func (p *Parser) Detect(relPath string) bool {
-	if isAndroidSharedPrefsPath(relPath) || isAndroidChromeSimpleCachePath(relPath) {
+	if isAndroidSharedPrefsPath(relPath) || isAndroidChromeSimpleCachePath(relPath) ||
+		isAndroidUsageStatsIntervalPath(relPath) {
 		return true
 	}
 	base := strings.ToLower(path.Base(strings.ReplaceAll(relPath, "\\", "/")))
 	switch base {
-	case "mmssms.db", "calllog.db", "contacts2.db", "downloads.db", "wificonfigstore.xml", "wpa_supplicant.conf", "runtime-permissions.xml", "appops.xml":
+	case "mmssms.db", "calllog.db", "contacts2.db", "downloads.db", "wificonfigstore.xml", "wpa_supplicant.conf", "runtime-permissions.xml", "appops.xml", "notification_log.db", "app_idle_stats.xml":
 		return true
 	}
 	return false
 }
 
+// androidSQLiteSchemaMarkers are schema tokens found in the Android provider
+// databases this package claims. A SQLite file named like an Android database
+// but built around unrelated tables is not confirmed.
+var androidSQLiteSchemaMarkers = []string{
+	"android_metadata",
+	"create table sms",
+	"create table mms",
+	"create table calls",
+	"create table contacts",
+	"create table raw_contacts",
+	"create table canonical_addresses",
+	"create table downloads",
+	"create table threads",
+}
+
 func (p *Parser) ConfirmContent(header []byte) bool {
 	if len(header) >= 16 && string(header[:16]) == sqliteMagic {
-		return true
+		return confirmAndroidSQLite(header)
 	}
 	if sniffChromeSimpleCache(header) {
+		return true
+	}
+	if sniffUsageStatsIntervalProto(header) {
 		return true
 	}
 	s := strings.ToLower(string(header))
@@ -74,7 +97,38 @@ func (p *Parser) ConfirmContent(header []byte) bool {
 		strings.Contains(s, "ctrl_interface=") ||
 		strings.Contains(s, "<map") ||
 		strings.Contains(s, "<runtime-permissions") ||
-		strings.Contains(s, "<app-ops")
+		strings.Contains(s, "<app-ops") ||
+		(strings.Contains(s, "<packages") && strings.Contains(s, "elapsedidletime"))
+}
+
+// confirmAndroidSQLite requires the SQLite magic plus schema evidence that the
+// file is an Android evidentiary database. notification_log.db is confirmed by
+// its pkg + event_time_ms columns; the provider databases by their Android
+// tables or the android_metadata locale table every Android SQLiteDatabase
+// creates.
+//
+// SQLite stores sqlite_master cells at the END of page 1, so a 512-byte sniff
+// window normally contains no SQL text at all. The window only rejects when it
+// positively shows schema text that is not Android; otherwise the file name and
+// the per-parser table checks decide, so real databases are not lost.
+func confirmAndroidSQLite(header []byte) bool {
+	if len(header) < 16 || string(header[:16]) != sqliteMagic {
+		return false
+	}
+	low := strings.ToLower(string(header[16:]))
+	for _, marker := range androidSQLiteSchemaMarkers {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	if strings.Contains(low, "event_time_ms") && strings.Contains(low, "pkg") {
+		return true
+	}
+	if strings.Contains(low, "create table") || strings.Contains(low, "create index") ||
+		strings.Contains(low, "create view") || strings.Contains(low, "create trigger") {
+		return false
+	}
+	return true
 }
 
 func (p *Parser) Parse(absPath string) (parsers.ParseResult, error) {
@@ -92,7 +146,8 @@ func (p *Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (par
 	evPath := ctx.EvidencePath
 	if evPath == "" {
 		slashAbs := filepath.ToSlash(absPath)
-		if isAndroidSharedPrefsPath(slashAbs) || isAndroidChromeSimpleCachePath(slashAbs) {
+		if isAndroidSharedPrefsPath(slashAbs) || isAndroidChromeSimpleCachePath(slashAbs) ||
+			isAndroidUsageStatsIntervalPath(slashAbs) {
 			evPath = slashAbs
 		} else {
 			evPath = path.Base(slashAbs)
@@ -104,6 +159,9 @@ func (p *Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (par
 	}
 	if isAndroidChromeSimpleCachePath(evPath) {
 		return p.parseChromeSimpleCache(absPath, evPath)
+	}
+	if isAndroidUsageStatsIntervalPath(evPath) {
+		return p.parseUsageStatsProto(absPath, evPath)
 	}
 
 	base := strings.ToLower(path.Base(strings.ReplaceAll(evPath, "\\", "/")))
@@ -117,6 +175,10 @@ func (p *Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (par
 		return p.parseRuntimePermissionsXML(absPath, evPath)
 	case "appops.xml":
 		return p.parseAppOpsXML(absPath, evPath)
+	case "notification_log.db":
+		return p.parseNotificationLog(absPath, evPath)
+	case "app_idle_stats.xml":
+		return p.parseAppIdleStatsXML(absPath, evPath)
 	case "mmssms.db":
 		return p.parseMMSSMS(absPath, evPath)
 	case "calllog.db", "contacts2.db":

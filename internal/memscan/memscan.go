@@ -226,6 +226,13 @@ type scanState struct {
 	cmds      map[string]*command
 	cmdOrder  []*command
 
+	// comh holds the distinct COM CLSID shell records of the whole scan and
+	// windowCOMs the keys of the window being read, so a command fragment
+	// recorded in that window can be labelled with the key beside it.
+	comh       map[string]*comHijackHit
+	comhOrder  []*comHijackHit
+	windowCOMs []comHijackRef
+
 	yaraRules   []compiledYaraRule
 	yaraMatches map[string]*yaraMatch
 	yaraOrder   []*yaraMatch
@@ -279,6 +286,7 @@ func (s *Scanner) ScanImage(ctx context.Context, img io.ReaderAt, size int64, sp
 		indByKind:   map[string][]*indicator{},
 		indCapped:   map[string]bool{},
 		cmds:        map[string]*command{},
+		comh:        map[string]*comHijackHit{},
 		yaraRules:   s.yaraRules,
 		yaraMatches: map[string]*yaraMatch{},
 		poolHits:    map[string]*poolTagHit{},
@@ -393,6 +401,9 @@ func (s *Scanner) ScanImage(ctx context.Context, img io.ReaderAt, size int64, sp
 	if err := st.emitCommands(); err != nil {
 		return rep, err
 	}
+	if err := st.emitCOMHijacks(); err != nil {
+		return rep, err
+	}
 	if err := st.emitYaraMatches(); err != nil {
 		return rep, err
 	}
@@ -414,6 +425,7 @@ func (s *Scanner) ScanImage(ctx context.Context, img io.ReaderAt, size int64, sp
 // [lo,hi) are the lookbehind and read-ahead that make boundary tokens and
 // 64 KiB chunks whole, and are owned by a neighbouring window.
 func (st *scanState) scanWindow(b []byte, lo, hi int, base int64) {
+	st.scanCOMHijack(b, lo, hi, base)
 	st.scanASCIITokens(b, lo, hi, base)
 	st.scanWideTokens(b, lo, hi, base)
 	st.scanEVTXChunks(b, lo, hi, base)
@@ -525,6 +537,9 @@ func (st *scanState) addScanNotes(elapsed time.Duration) {
 	}
 	if st.rep.Capped[EventCommandFragment] {
 		st.note(fmt.Sprintf("command fragment cap reached: at most %d distinct command lines are reported; further distinct ones in memory are not reported", st.opts.MaxCommandFragments))
+	}
+	if st.rep.Capped[EventCOMHijack] {
+		st.note(fmt.Sprintf("COM CLSID shell record cap reached: at most %d distinct CLSID shell keys are reported; further ones in memory are not reported", maxCOMHijack))
 	}
 	if st.rep.Capped[EventEVTXRecord] {
 		st.note(fmt.Sprintf("carved EVTX record cap reached: at most %d records are reported; further intact chunks are counted but their records are not emitted", st.opts.MaxEVTXRecords))
@@ -646,6 +661,7 @@ func (st *scanState) emitCoverage(size int64, usedExtents, suppliedExtents int, 
 	extra["pe_headers"] = strconv.Itoa(st.peCount)
 	extra["indicator_events"] = strconv.Itoa(st.rep.Counts[EventStringIndicator])
 	extra["command_fragments"] = strconv.Itoa(st.rep.Counts[EventCommandFragment])
+	extra["com_hijack_records"] = strconv.Itoa(st.rep.Counts[EventCOMHijack])
 	extra["evtx_records"] = strconv.Itoa(st.rep.Counts[EventEVTXRecord])
 	extra["yara_matches"] = strconv.Itoa(st.rep.Counts[EventYaraMatch])
 	extra["rat_configs"] = strconv.Itoa(st.rep.Counts[EventRATConfig])

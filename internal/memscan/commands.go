@@ -84,6 +84,11 @@ type command struct {
 	decTrunc  bool
 	lineTrunc bool
 	wide      bool
+	// comClsid and comComponent are set when a COM CLSID shell key was
+	// found within comAttachBytes of this fragment, so the event says which
+	// key the command sat beside rather than leaving the reader to guess.
+	comClsid     string
+	comComponent string
 }
 
 // matchCommandToken reports the trigger whose binary name this token names, or
@@ -188,12 +193,15 @@ func (st *scanState) tryCommandToken(b []byte, s, e int, wide bool, base int64) 
 	if tr.rule == "powershell" {
 		decoded, decTrunc = decodePowerShellPayload(b, lline, ls, step, n)
 	}
-	st.addCommand(out, norm, base+int64(s), tr.rule, decoded, decTrunc, lineTrunc, wide)
+	st.addCommand(out, norm, base+int64(s), tr.rule, decoded, decTrunc, lineTrunc, wide, base+int64(ls), base+int64(le))
 	return true
 }
 
-// addCommand folds a fragment into the deduplicated set.
-func (st *scanState) addCommand(text, norm string, off int64, rule, decoded string, decTrunc, lineTrunc, wide bool) {
+// addCommand folds a fragment into the deduplicated set. The [start,end)
+// offsets are passed so a COM CLSID shell key beside the fragment can label
+// it; the nearest key wins when the same command line occurs more than once.
+func (st *scanState) addCommand(text, norm string, off int64, rule, decoded string, decTrunc, lineTrunc, wide bool, start, end int64) {
+	clsid, component := st.comCLSIDNear(start, end)
 	if c, ok := st.cmds[norm]; ok {
 		c.count++
 		if len(c.offsets) < maxSampleOffsets {
@@ -201,6 +209,9 @@ func (st *scanState) addCommand(text, norm string, off int64, rule, decoded stri
 		}
 		if c.decoded == "" && decoded != "" {
 			c.decoded, c.decTrunc = decoded, decTrunc
+		}
+		if c.comClsid == "" && clsid != "" {
+			c.comClsid, c.comComponent = clsid, component
 		}
 		return
 	}
@@ -212,6 +223,7 @@ func (st *scanState) addCommand(text, norm string, off int64, rule, decoded stri
 		text: text, norm: norm, rule: rule, first: off,
 		offsets: []int64{off}, count: 1,
 		decoded: decoded, decTrunc: decTrunc, lineTrunc: lineTrunc, wide: wide,
+		comClsid: clsid, comComponent: component,
 	}
 	st.cmds[norm] = c
 	st.cmdOrder = append(st.cmdOrder, c)
@@ -240,6 +252,12 @@ func (st *scanState) emitCommands() error {
 		}
 		if c.lineTrunc {
 			extra["command_line_truncated"] = "true"
+		}
+		if c.comClsid != "" {
+			extra["com_clsid"] = c.comClsid
+			if c.comComponent != "" {
+				extra["com_component"] = c.comComponent
+			}
 		}
 		e := modelEvent(st.snapshot, EventCommandFragment, "memscan:command:"+c.norm, 0.85)
 		e.CommandLine = c.text

@@ -305,9 +305,9 @@ func TestYaraLite_LinuxMemfdFilelessExec(t *testing.T) {
 	// 3. Negative: bare glibc symbol "memfd_create" alone, or creation-only / exec-only / out-of-span tokens -> 0 matches.
 	imgNeg := imageBuffer(size, 0)
 	putAt(t, imgNeg, 0x01000, ascii("libc.so.6\x00memfd_create\x00"))
-	putAt(t, imgNeg, 0x15000, ascii("memfd_create syscall(319"))    // creation group only, no exec indicator nearby
-	putAt(t, imgNeg, 0x2a000, ascii("/proc/self/fd/ fexecve"))      // exec group only, no memfd creation nearby
-	putAt(t, imgNeg, 0x3e000, ascii("/proc/%d/fd/"))                // > 64 KiB from previous creation indicator
+	putAt(t, imgNeg, 0x15000, ascii("memfd_create syscall(319")) // creation group only, no exec indicator nearby
+	putAt(t, imgNeg, 0x2a000, ascii("/proc/self/fd/ fexecve"))   // exec group only, no memfd creation nearby
+	putAt(t, imgNeg, 0x3e000, ascii("/proc/%d/fd/"))             // > 64 KiB from previous creation indicator
 
 	repNeg, evsNeg := scanFixture(t, imgNeg, []Span{{Off: 0, Len: size}}, baseOptions())
 	yaraNeg := eventsOfType(evsNeg, EventYaraMatch)

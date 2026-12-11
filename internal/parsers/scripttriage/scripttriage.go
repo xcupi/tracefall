@@ -422,7 +422,7 @@ func AnalyzeContent(filename string, data []byte) *TriageResult {
 	case ".php", ".phtml", ".php5":
 		inds, sev = detectPHPWebshell(deob.NormalizedOriginal, combined, deob)
 		kind = "php_webshell"
-		evType = model.EventWebShellFile
+		evType = phpWebshellEventType(inds)
 		if len(inds) == 0 {
 			if sm := detectHTMLSmugglingFull(deob.NormalizedOriginal, combined, false); len(sm.indicators) > 0 {
 				inds, sev = sm.indicators, sm.severity
@@ -601,6 +601,13 @@ func detectPHPWebshell(orig, combined string, deob deobfuscateResult) ([]string,
 	}
 	if rePHPSocketFunc.MatchString(combined) && (rePHPShellBin.MatchString(combined) || rePHPProcOpen.MatchString(combined) || rePHPExecSink.MatchString(combined)) {
 		add("php_reverse_shell")
+	}
+	// Backtick operator wired to request input: a webshell with no named
+	// execution sink to match. Check both the normalized source and the
+	// deobfuscated working text so a payload assembled by the str_replace
+	// loader is still seen.
+	if detectPHPBacktickWebshell(combined) || detectPHPBacktickWebshell(orig) {
+		add("php_backtick_webshell")
 	}
 
 	hasInputStream := rePHPInputStream.MatchString(combined)
@@ -1932,9 +1939,23 @@ func detectGenericContent(orig, combined string, deob deobfuscateResult) ([]stri
 		return inds, sev, "vbscript", model.EventScriptTriage, nil
 	}
 	if inds, sev := detectPHPWebshell(orig, combined, deob); len(inds) > 0 {
-		return inds, sev, "php_webshell", model.EventWebShellFile, nil
+		return inds, sev, "php_webshell", phpWebshellEventType(inds), nil
 	}
 	return nil, "", "", "", nil
+}
+
+// phpWebshellEventType routes a PHP detection to the rule that owns it. A
+// backtick-operator shell executes commands directly, with no decode or eval
+// stage, and standalone-malicious-script-or-plasmoid is the rule that reports
+// those payloads (webroot-webshell-or-html-smuggling only consumes
+// webshell_file). Every other PHP family keeps the web-root routing.
+func phpWebshellEventType(inds []string) string {
+	for _, ind := range inds {
+		if ind == "php_backtick_webshell" {
+			return model.EventScriptTriage
+		}
+	}
+	return model.EventWebShellFile
 }
 
 // ---------------- IOC Extraction & Helpers ----------------

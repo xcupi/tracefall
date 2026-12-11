@@ -800,11 +800,42 @@ func hasHighSignalAPKMalwareIndicator(e model.Event) bool {
 	return false
 }
 
+var knownAndroidConsumerPackages = map[string]bool{
+	"com.discord":            true,
+	"com.facebook.katana":    true,
+	"com.facebook.orca":      true,
+	"com.twitter.android":    true,
+	"com.whatsapp":           true,
+	"com.brave.browser":      true,
+	"org.telegram.messenger": true,
+	"org.mozilla.firefox":    true,
+}
+
+func isBenignAndroidConsumerAPK(e model.Event, pkg string, highSignal bool) bool {
+	if highSignal {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(pkg))
+	if !knownAndroidConsumerPackages[low] {
+		return false
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(e.Extra["dex_base64_urls_count"])); err == nil && n > 0 {
+		return false
+	}
+	if strings.Contains(strings.ToLower(e.Extra["suspicious_indicators"]), "accessibility_service") {
+		return false
+	}
+	return true
+}
+
 func isBenignAndroidSystemAPK(e model.Event, pkg string, highSignal bool) bool {
 	if highSignal {
 		return false
 	}
-	return isKnownAndroidSystemPackage(pkg) && isTrustedAndroidSystemAPKPath(e.FilePath)
+	if isKnownAndroidSystemPackage(pkg) && isTrustedAndroidSystemAPKPath(e.FilePath) {
+		return true
+	}
+	return isBenignAndroidConsumerAPK(e, pkg, highSignal)
 }
 
 func (r androidAPKMaliciousIndicatorsRule) Evaluate(events []model.Event) []model.Finding {

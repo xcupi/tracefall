@@ -385,10 +385,38 @@ func (standaloneMaliciousScriptOrPlasmoidRule) Inputs() model.EventFilter {
 	return model.EventFilter{Types: []string{model.EventScriptTriage}}
 }
 
+func isBenignBundledDiagnosticOrVendorScript(filePath, indicators string) bool {
+	p := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(filePath), `\`, "/"))
+	if p == "" {
+		return false
+	}
+	indLow := strings.ToLower(indicators)
+	// Never suppress scripts flagged as server-side webshells or reverse shells.
+	if strings.Contains(indLow, "php_backtick_webshell") || strings.Contains(indLow, "php_reverse_shell") {
+		return false
+	}
+	base := path.Base(p)
+	// Microsoft OneDrive built-in per-user diagnostic scripts under AppData\Local\Microsoft\OneDrive\<ver>\.
+	if strings.Contains(p, "/appdata/local/microsoft/onedrive/") &&
+		(base == "collectsynclogs.bat" || base == "saveapplicationeventlogs.wsf") {
+		return true
+	}
+	// Standard Cmder/ConEmu/Git-for-Windows bundled vendor scripts (never suppress cmder/config/).
+	if strings.Contains(p, "/cmder/vendor/") &&
+		!strings.Contains(indLow, "bat_powershell_encoded") &&
+		!strings.Contains(indLow, "download") {
+		return true
+	}
+	return false
+}
+
 func (r standaloneMaliciousScriptOrPlasmoidRule) Evaluate(events []model.Event) []model.Finding {
 	var out []model.Finding
 	seen := make(map[string]bool)
 	for _, e := range byType(events, model.EventScriptTriage) {
+		if isBenignBundledDiagnosticOrVendorScript(e.FilePath, e.Extra["indicators"]) {
+			continue
+		}
 		key := e.Host + "|" + strings.ToLower(e.FilePath)
 		if seen[key] {
 			continue

@@ -2394,6 +2394,14 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Standard Windows screensaver .scr binaries under Windows\\System32 and Windows\\SysWOW64 are excluded; pointing SCRNSAVE.EXE at non-standard binaries, scripts, or user-writable paths is high-confidence event-triggered persistence.",
 		Techniques: []string{"T1546.002"},
 	},
+	"memory-com-hijack-persistence": {
+		Title:        "COM CLSID shell command hijack indicated in memory",
+		Detects:      "A memory image record of a CLSID shell key (e.g. the Recycle Bin {645FF040-5081-101B-9F08-00AA002F954E}) whose neighbouring bytes, or a command fragment labelled with that CLSID, name a download, a PowerShell or cmd execution, or a user-writable staging path.",
+		BaseSeverity: "high", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"The CLSID is a documented Windows shell component (Recycle Bin, Control Panel, Libraries, ...) and more than one independent execution signal surrounds the record (confidence to high)"},
+		Basis:      "A CLSID shell key alone is never reported: every Windows installation carries hundreds of them, and the Recycle Bin's own handler is a legitimate system command, so the key proves nothing about intent. The rule acts only on the pair the scanner records -- a shell component's handler beside a download or an execution command -- which is why the base severity is high while confidence stays medium: the pair is specific, but a memory image cannot show that the key was written by a running program or that the command ever ran. Encoded strings and staging paths outside the system directories corroborate; a lone wscript, curl or regsvr32 line does not.",
+		Techniques: []string{"T1546.015"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

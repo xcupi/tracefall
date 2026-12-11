@@ -166,6 +166,7 @@ import (
 	"tracefall/internal/parsers/wpndb"
 	"tracefall/internal/parsers/wtmp"
 	"tracefall/internal/parsers/zeek"
+	"tracefall/internal/parsers/zoomdesktop"
 	"tracefall/internal/regf"
 	"tracefall/internal/wmirepo"
 )
@@ -373,6 +374,7 @@ func Registry() []parsers.ArtifactParser {
 		// are claimed accurately.
 		msteams.New(),
 		slackdesktop.New(),
+		zoomdesktop.New(),
 		onedrive.New(),
 		gnometracker.New(),
 		sqlitewal.New(),

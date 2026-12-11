@@ -17,7 +17,7 @@ import (
 // All returns every registered detection rule, in a fixed order so
 // Analyze output ordering is stable across runs.
 func All() []Rule {
-	return append([]Rule{
+	rules := append([]Rule{
 		officeSpawnsPowerShell{},
 		powershellEncodedCommand{},
 		newRegistryRunKey{},
@@ -77,7 +77,64 @@ func All() []Rule {
 		suspiciousHTTPPayloadCapture{},
 		browserDownloadOffensiveTool{},
 		edrContainmentActivity{}, // responder activity; see rules_edr_containment.go
-	}, append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(append(windowsServerRules(), windowsServerExtRules()...), windowsServerEnterpriseRules()...), windowsADRules()...), windowsExfilCredRules()...), sqlRules()...), enterpriseSQLEDRRules()...), containerRules()...), windowsToolRules()...), newArtifactRules()...), linuxPostExploitRules()...), linuxMemoryRules()...), winPCARules()...), phpErrorRules()...), windowsWave1Rules()...), windowsWave2Rules()...), windowsWave3Rules()...), windowsWave4Rules()...), windowsWave5Rules()...), windowsEvasionHardeningRules()...), windowsFOR500FOR508Rules()...), for526For577For572Rules()...), mobileFOR585Rules()...), networkWave1Rules()...), networkWave2Rules()...), networkWave3Rules()...), networkWave4Rules()...), networkWave5Rules()...), memoryWave1Rules()...), memoryWave2Rules()...), memoryWave3Rules()...), linuxMemoryWave4Rules()...), macMemoryRules()...), memoryWave5Rules()...), linuxDeepWave1Rules()...), linuxDeepWave2Rules()...), linuxDeepWave3Rules()...), cloudAWSRules()...), cloudAzureM365Rules()...), cloudGCPGWSRules()...), cloudK8sRules()...), appleWave1Rules()...), appleWave2Rules()...), appleWave3Rules()...), appleWave4Rules()...), sherlockGapWave1Rules()...), sherlockGapWave2Rules()...), dfirGapWave3Rules()...), dfirGapWave4Rules()...), dfirGapWave5Rules()...), dfirGapWave6Rules()...), dfirGapWave7Rules()...), dfirGapWave8Rules()...), dfirGapWave9NetRules()...), dfirGapWave9EndpointRules()...), dfirGapWave10Rules()...)...)
+	}, windowsServerRules()...)
+	rules = append(rules, windowsServerExtRules()...)
+	rules = append(rules, windowsServerEnterpriseRules()...)
+	rules = append(rules, windowsADRules()...)
+	rules = append(rules, windowsExfilCredRules()...)
+	rules = append(rules, sqlRules()...)
+	rules = append(rules, enterpriseSQLEDRRules()...)
+	rules = append(rules, containerRules()...)
+	rules = append(rules, windowsToolRules()...)
+	rules = append(rules, newArtifactRules()...)
+	rules = append(rules, linuxPostExploitRules()...)
+	rules = append(rules, linuxMemoryRules()...)
+	rules = append(rules, winPCARules()...)
+	rules = append(rules, phpErrorRules()...)
+	rules = append(rules, windowsWave1Rules()...)
+	rules = append(rules, windowsWave2Rules()...)
+	rules = append(rules, windowsWave3Rules()...)
+	rules = append(rules, windowsWave4Rules()...)
+	rules = append(rules, windowsWave5Rules()...)
+	rules = append(rules, windowsEvasionHardeningRules()...)
+	rules = append(rules, windowsFOR500FOR508Rules()...)
+	rules = append(rules, for526For577For572Rules()...)
+	rules = append(rules, mobileFOR585Rules()...)
+	rules = append(rules, networkWave1Rules()...)
+	rules = append(rules, networkWave2Rules()...)
+	rules = append(rules, networkWave3Rules()...)
+	rules = append(rules, networkWave4Rules()...)
+	rules = append(rules, networkWave5Rules()...)
+	rules = append(rules, memoryWave1Rules()...)
+	rules = append(rules, memoryWave2Rules()...)
+	rules = append(rules, memoryWave3Rules()...)
+	rules = append(rules, linuxMemoryWave4Rules()...)
+	rules = append(rules, macMemoryRules()...)
+	rules = append(rules, memoryWave5Rules()...)
+	rules = append(rules, linuxDeepWave1Rules()...)
+	rules = append(rules, linuxDeepWave2Rules()...)
+	rules = append(rules, linuxDeepWave3Rules()...)
+	rules = append(rules, cloudAWSRules()...)
+	rules = append(rules, cloudAzureM365Rules()...)
+	rules = append(rules, cloudGCPGWSRules()...)
+	rules = append(rules, cloudK8sRules()...)
+	rules = append(rules, appleWave1Rules()...)
+	rules = append(rules, appleWave2Rules()...)
+	rules = append(rules, appleWave3Rules()...)
+	rules = append(rules, appleWave4Rules()...)
+	rules = append(rules, sherlockGapWave1Rules()...)
+	rules = append(rules, sherlockGapWave2Rules()...)
+	rules = append(rules, dfirGapWave3Rules()...)
+	rules = append(rules, dfirGapWave4Rules()...)
+	rules = append(rules, dfirGapWave5Rules()...)
+	rules = append(rules, dfirGapWave6Rules()...)
+	rules = append(rules, dfirGapWave7Rules()...)
+	rules = append(rules, dfirGapWave8Rules()...)
+	rules = append(rules, dfirGapWave9NetRules()...)
+	rules = append(rules, dfirGapWave9EndpointRules()...)
+	rules = append(rules, dfirGapWave10Rules()...)
+	rules = append(rules, dfirGapWave11Rules()...)
+	return rules
 }
 
 // ---------- Rule 1: Office application spawning PowerShell ----------
