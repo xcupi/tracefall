@@ -31,6 +31,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -117,12 +118,13 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 	source := filepath.Base(absPath)
 	var out parsers.ParseResult
 	var (
-		records, skipped                int
-		regularEmitted, overflowEmitted int
-		overflowFiltered                int
-		truncated                       bool
-		warnings                        []string
+		records, skipped int
+		regularEmitted   int
+		overflowFiltered int
+		truncated        bool
+		warnings         []string
 	)
+	reservoir := newUsnOverflowReservoir(maxOverflow)
 
 	err := ntfs.ScanUsnJournal(absPath, ntfs.UsnScanOptions{
 		Limits: p.limits, Cancelled: p.cancelled,
@@ -146,15 +148,13 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 		}
 		if regularEmitted >= maxEvents {
 			truncated = true
-			if overflowEmitted >= maxOverflow || !isPriorityUsnRecord(r) {
+			if !isPriorityUsnRecord(r) {
 				overflowFiltered++
 				return nil
 			}
-			ev, raw := p.eventFor(r, source)
-			ev.Extra["usn_overflow_priority"] = "true"
-			out.Events = append(out.Events, ev)
-			out.Raw = append(out.Raw, raw)
-			overflowEmitted++
+			if reservoir.add(uint64(records), r) {
+				overflowFiltered++
+			}
 			return nil
 		}
 		ev, raw := p.eventFor(r, source)
@@ -167,9 +167,18 @@ func (p Parser) Parse(absPath string) (parsers.ParseResult, error) {
 		return parsers.ParseResult{}, fmt.Errorf("usnjrnl: %w", err)
 	}
 
+	overflowRecs := reservoir.drain()
+	overflowEmitted := len(overflowRecs)
+	for _, r := range overflowRecs {
+		ev, raw := p.eventFor(r, source)
+		ev.Extra["usn_overflow_priority"] = "true"
+		out.Events = append(out.Events, ev)
+		out.Raw = append(out.Raw, raw)
+	}
+
 	if truncated {
 		warnings = append(warnings, fmt.Sprintf(
-			"the event ceiling of %d was reached after %d records; the timeline covers regular records before that point plus %d high-priority overflow events (%d lower-priority records filtered)",
+			"the event ceiling of %d was reached after %d records; the timeline covers regular records before that point plus %d most-recent high-priority overflow events (%d lower-priority or superseded records filtered)",
 			maxEvents, records, overflowEmitted, overflowFiltered))
 	}
 	if len(warnings) > 0 || skipped > 0 {
@@ -415,4 +424,168 @@ func isPriorityUsnRecord(r ntfs.UsnRecord) bool {
 		}
 	}
 	return true
+}
+
+var usnTier1Exts = map[string]bool{
+	".exe": true, ".ps1": true, ".psm1": true, ".bat": true, ".cmd": true,
+	".vbs": true, ".vbe": true, ".hta": true, ".sh": true, ".py": true,
+	".dmp": true, ".mdmp": true, ".zip": true, ".7z": true, ".rar": true,
+	".sql": true, ".pf": true, ".rdp": true, ".kdbx": true, ".pem": true,
+	".key": true, ".dit": true, ".kirbi": true, ".lnk": true, ".scr": true,
+	".msi": true, ".nupkg": true, ".ost": true, ".pst": true,
+}
+
+const usnTier1LifecycleReasons = ntfs.UsnReasonFileCreate |
+	ntfs.UsnReasonFileDelete |
+	ntfs.UsnReasonRenameOldName |
+	ntfs.UsnReasonRenameNewName
+
+// isHighSignalUsnRecord identifies the highest-value forensic journal entries
+// (anti-forensics renames, credential/dump targets, and executable/script/archive
+// lifecycle events) so they get a dedicated protected tail ring that routine
+// DLL/OS-update overflow churn cannot evict.
+func isHighSignalUsnRecord(r ntfs.UsnRecord) bool {
+	lower := strings.ToLower(strings.TrimSpace(r.FileName))
+	if lower == "" {
+		return false
+	}
+	if usnPriorityExactNames[lower] {
+		return true
+	}
+	for _, tok := range usnPriorityNameTokens {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	ext := strings.ToLower(filepath.Ext(lower))
+	if r.Reason&(ntfs.UsnReasonRenameOldName|ntfs.UsnReasonRenameNewName) != 0 {
+		if usnJunkExts[ext] {
+			return false
+		}
+		for _, tok := range usnJunkNameTokens {
+			if strings.Contains(lower, tok) {
+				return false
+			}
+		}
+		return true
+	}
+	if usnTier1Exts[ext] && r.Reason&usnTier1LifecycleReasons != 0 {
+		return true
+	}
+	return false
+}
+
+type usnOverflowItem struct {
+	seq uint64
+	rec ntfs.UsnRecord
+}
+
+type usnTailRing struct {
+	buf   []usnOverflowItem
+	cap   int
+	next  int
+	count int
+}
+
+func newUsnTailRing(cap int) usnTailRing {
+	if cap <= 0 {
+		return usnTailRing{}
+	}
+	return usnTailRing{buf: make([]usnOverflowItem, cap), cap: cap}
+}
+
+func (r *usnTailRing) push(item usnOverflowItem) (evictedItem usnOverflowItem, evicted bool) {
+	if r.cap <= 0 {
+		return item, true
+	}
+	if r.count < r.cap {
+		r.buf[r.next] = item
+		r.next = (r.next + 1) % r.cap
+		r.count++
+		return usnOverflowItem{}, false
+	}
+	evictedItem = r.buf[r.next]
+	r.buf[r.next] = item
+	r.next = (r.next + 1) % r.cap
+	return evictedItem, true
+}
+
+func (r *usnTailRing) appendItems(dst []usnOverflowItem) []usnOverflowItem {
+	if r.count == 0 {
+		return dst
+	}
+	start := 0
+	if r.count == r.cap {
+		start = r.next
+	}
+	for i := 0; i < r.count; i++ {
+		dst = append(dst, r.buf[(start+i)%r.cap])
+	}
+	return dst
+}
+
+// usnOverflowReservoir retains the most recent high-priority USN records across
+// arbitrarily large enterprise journals in O(maxOverflow) memory. High-signal
+// renames and executable/dump/archive lifecycle events enter tier1 (protected
+// from routine DLL/OS-update churn in tier2); evicted tier1 items spill into
+// tier2 so zero capacity is wasted when tier1 dominates.
+type usnOverflowReservoir struct {
+	tier1 usnTailRing
+	tier2 usnTailRing
+}
+
+func newUsnOverflowReservoir(maxOverflow int) *usnOverflowReservoir {
+	if maxOverflow <= 0 {
+		return &usnOverflowReservoir{}
+	}
+	tier1Cap := maxOverflow / 3
+	if tier1Cap == 0 && maxOverflow >= 3 {
+		tier1Cap = 1
+	}
+	tier2Cap := maxOverflow - tier1Cap
+	return &usnOverflowReservoir{
+		tier1: newUsnTailRing(tier1Cap),
+		tier2: newUsnTailRing(tier2Cap),
+	}
+}
+
+// add inserts r into the bounded reservoir and reports whether an earlier
+// overflow item had to be dropped to maintain the hard memory/event cap.
+func (r *usnOverflowReservoir) add(seq uint64, rec ntfs.UsnRecord) bool {
+	item := usnOverflowItem{seq: seq, rec: rec}
+	if r.tier1.cap > 0 && isHighSignalUsnRecord(rec) {
+		old, evicted := r.tier1.push(item)
+		if !evicted {
+			return false
+		}
+		if r.tier2.cap > 0 {
+			_, evicted2 := r.tier2.push(old)
+			return evicted2
+		}
+		return true
+	}
+	if r.tier2.cap > 0 {
+		_, evicted := r.tier2.push(item)
+		return evicted
+	}
+	_, evicted := r.tier1.push(item)
+	return evicted
+}
+
+// drain returns all retained overflow records sorted back into original scan
+// order so downstream timeline ingestion sees monotonically ordered USNs.
+func (r *usnOverflowReservoir) drain() []ntfs.UsnRecord {
+	total := r.tier1.count + r.tier2.count
+	if total == 0 {
+		return nil
+	}
+	items := make([]usnOverflowItem, 0, total)
+	items = r.tier1.appendItems(items)
+	items = r.tier2.appendItems(items)
+	sort.Slice(items, func(i, j int) bool { return items[i].seq < items[j].seq })
+	out := make([]ntfs.UsnRecord, len(items))
+	for i, it := range items {
+		out[i] = it.rec
+	}
+	return out
 }

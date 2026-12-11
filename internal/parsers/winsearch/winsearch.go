@@ -16,6 +16,7 @@ package winsearch
 import (
 	"bytes"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,11 +24,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
-	_ "modernc.org/sqlite" // pure-Go SQLite driver already in go.mod
+	sqlite "modernc.org/sqlite" // pure-Go SQLite driver already in go.mod
 
 	"tracefall/internal/ese"
 	"tracefall/internal/model"
@@ -301,11 +305,29 @@ func parseWindowsSearchSQLite(absPath, sourceName string) (parsers.ParseResult, 
 		}
 	}
 
-	db, err := sql.Open("sqlite", "file:"+dstDB+"?mode=ro")
+	dsn := "file:" + dstDB + "?mode=ro"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return parsers.ParseResult{}, fmt.Errorf("winsearch: opening SQLite copy: %w", err)
 	}
-	defer db.Close()
+	defer func() {
+		if db != nil {
+			_ = db.Close()
+		}
+	}()
+
+	// Windows 11 Windows-gather.db defines WITHOUT ROWID tables with Microsoft
+	// custom ICU collations (e.g. COLLATE "UNICODE_en-US_LINGUISTIC_IGNORECASE").
+	// Discover any custom collations declared in sqlite_master, register them
+	// with the driver, and reopen the connection so queries against those
+	// tables succeed across every Windows locale.
+	if registerCustomCollations(db) {
+		_ = db.Close()
+		db, err = sql.Open("sqlite", dsn)
+		if err != nil {
+			return parsers.ParseResult{}, fmt.Errorf("winsearch: reopening SQLite copy after collation registration: %w", err)
+		}
+	}
 
 	tables, err := sqliteTables(db)
 	if err != nil {
@@ -318,10 +340,30 @@ func parseWindowsSearchSQLite(absPath, sourceName string) (parsers.ParseResult, 
 	}
 
 	// 2. Win11 Windows.db: SystemIndex_1_PropertyStore or SystemIndex_PropertyStore.
+	// Modern Windows 11 (22H2+) stores PropertyStore in an EAV (WorkId, ColumnId, Value)
+	// layout paired with SystemIndex_1_PropertyStore_Metadata; older SQLite schemas
+	// use a wide per-property column layout.
 	for _, want := range []string{"systemindex_1_propertystore", "systemindex_propertystore"} {
 		if tbl := tables[want]; tbl != "" {
+			if metaTbl := tables[want+"_metadata"]; metaTbl != "" {
+				cols := sqliteCols(db, tbl)
+				if pickCol(cols, "workid") != "" && pickCol(cols, "columnid") != "" && pickCol(cols, "value") != "" {
+					return queryWin11PropertyStoreEAV(db, tbl, metaTbl, sourceName)
+				}
+			}
 			return queryWin11PropertyStore(db, tbl, sourceName)
 		}
+	}
+
+	// 3. Minimal Win11 Windows-gather.db with only SystemIndex_GthrAppOwner
+	// (no populated gather path rows yet): return empty coverage cleanly rather
+	// than failing ingestion of a valid Windows Search SQLite database.
+	if tables["systemindex_gthrappowner"] != "" {
+		return parsers.ParseResult{
+			Coverage: &model.ParseCoverage{
+				Notes: []string{"winsearch: Windows-gather.db contains only SystemIndex_GthrAppOwner metadata with no SystemIndex_Gthr file entries"},
+			},
+		}, nil
 	}
 
 	return parsers.ParseResult{}, fmt.Errorf("%w: SQLite DB lacks SystemIndex_Gthr/PropertyStore tables", ErrNotSearchIndex)
@@ -395,8 +437,8 @@ LIMIT %d`,
 		}
 		var docID int64
 		var dirPath, fileName string
-		var lastMod int64
-		if err := rows.Scan(&docID, &dirPath, &fileName, &lastMod); err != nil {
+		var lastModRaw any
+		if err := rows.Scan(&docID, &dirPath, &fileName, &lastModRaw); err != nil {
 			cov.Unmapped++
 			continue
 		}
@@ -406,8 +448,8 @@ LIMIT %d`,
 			continue
 		}
 		var ts time.Time
-		if lastMod > 0 {
-			if t, ok := ese.FileTime(lastMod); ok {
+		if lastMod, ok := eavValueUint64(lastModRaw); ok && lastMod > 0 {
+			if t, ok := ese.FileTime(int64(lastMod)); ok {
 				ts = t
 			}
 		}
@@ -513,6 +555,271 @@ func queryWin11PropertyStore(db *sql.DB, tbl, sourceName string) (parsers.ParseR
 	}
 	out.Coverage = cov
 	return out, nil
+}
+
+// queryWin11PropertyStoreEAV reads Windows 11 22H2+ SQLite Windows.db databases
+// where SystemIndex_1_PropertyStore stores (WorkId, ColumnId, Value) rows keyed
+// by SystemIndex_1_PropertyStore_Metadata(Id, Name).
+func queryWin11PropertyStoreEAV(db *sql.DB, propTbl, metaTbl, sourceName string) (parsers.ParseResult, error) {
+	quoteIdent := func(ident string) string {
+		return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
+	}
+	metaRows, err := db.Query(fmt.Sprintf(`SELECT Id, Name FROM %s`, quoteIdent(metaTbl)))
+	if err != nil {
+		return parsers.ParseResult{}, fmt.Errorf("winsearch: querying PropertyStore metadata: %w", err)
+	}
+	defer metaRows.Close()
+
+	wantNames := map[string]string{
+		"system.itempathdisplay":    "disp",
+		"system.itemurl":            "url",
+		"system.filename":           "file",
+		"system.datemodified":       "mod",
+		"system.datecreated":        "crt",
+		"system.size":               "size",
+		"system.itemtype":           "type",
+		"system.search.autosummary": "summary",
+	}
+	colRole := make(map[int64]string)
+	var colIDs []string
+	for metaRows.Next() {
+		var id int64
+		var name string
+		if err := metaRows.Scan(&id, &name); err != nil {
+			continue
+		}
+		if role, ok := wantNames[strings.ToLower(strings.TrimSpace(name))]; ok {
+			colRole[id] = role
+			colIDs = append(colIDs, strconv.FormatInt(id, 10))
+		}
+	}
+	if len(colIDs) == 0 {
+		return parsers.ParseResult{}, fmt.Errorf("%w: PropertyStore_Metadata lacks recognizable System.* columns", ErrNotSearchIndex)
+	}
+
+	type itemAcc struct {
+		workID  int64
+		disp    string
+		url     string
+		file    string
+		modTime time.Time
+		crtTime time.Time
+		sizeStr string
+		itemTyp string
+		summary string
+	}
+	items := make(map[int64]*itemAcc)
+	var workOrder []int64
+	limitReached := false
+
+	// Read only the selected forensic metadata ColumnIds ordered by WorkId.
+	q := fmt.Sprintf(`SELECT WorkId, ColumnId, Value FROM %s WHERE ColumnId IN (%s) ORDER BY WorkId`,
+		quoteIdent(propTbl), strings.Join(colIDs, ","))
+	rows, err := db.Query(q)
+	if err != nil {
+		return parsers.ParseResult{}, fmt.Errorf("winsearch: querying EAV PropertyStore: %w", err)
+	}
+	defer rows.Close()
+
+	cov := &model.ParseCoverage{}
+	for rows.Next() {
+		var wid, cid int64
+		var rawVal any
+		if err := rows.Scan(&wid, &cid, &rawVal); err != nil {
+			continue
+		}
+		role, ok := colRole[cid]
+		if !ok {
+			continue
+		}
+		acc := items[wid]
+		if acc == nil {
+			if len(items) >= maxEmittedRows {
+				limitReached = true
+				continue
+			}
+			acc = &itemAcc{workID: wid}
+			items[wid] = acc
+			workOrder = append(workOrder, wid)
+		}
+		switch role {
+		case "disp":
+			if s := eavValueString(rawVal); s != "" {
+				acc.disp = s
+			}
+		case "url":
+			if s := eavValueString(rawVal); s != "" {
+				acc.url = s
+			}
+		case "file":
+			if s := eavValueString(rawVal); s != "" {
+				acc.file = s
+			}
+		case "type":
+			if s := eavValueString(rawVal); s != "" {
+				acc.itemTyp = s
+			}
+		case "summary":
+			if s := eavValueString(rawVal); s != "" {
+				acc.summary = s
+			}
+		case "size":
+			if v, ok := eavValueUint64(rawVal); ok && v > 0 {
+				acc.sizeStr = strconv.FormatUint(v, 10)
+			}
+		case "mod":
+			if ft, ok := eavValueUint64(rawVal); ok && ft > 0 {
+				if t, ok := ese.FileTime(int64(ft)); ok {
+					acc.modTime = t
+				}
+			}
+		case "crt":
+			if ft, ok := eavValueUint64(rawVal); ok && ft > 0 {
+				if t, ok := ese.FileTime(int64(ft)); ok {
+					acc.crtTime = t
+				}
+			}
+		}
+	}
+	sort.Slice(workOrder, func(i, j int) bool { return workOrder[i] < workOrder[j] })
+
+	var out parsers.ParseResult
+	for _, wid := range workOrder {
+		cov.RecordsRead++
+		acc := items[wid]
+		filePath := firstNonEmpty(acc.disp, normalizeItemURL(acc.url), acc.file)
+		if filePath == "" {
+			cov.Unmapped++
+			continue
+		}
+		ts := firstNonZeroTime(acc.modTime, acc.crtTime)
+		ev, raw := buildSearchEvent(searchRecord{
+			source:     "windows_db_eav",
+			sourceFile: sourceName,
+			docID:      strconv.FormatInt(acc.workID, 10),
+			filePath:   filePath,
+			itemURL:    acc.url,
+			itemSize:   acc.sizeStr,
+			itemType:   acc.itemTyp,
+			summary:    clip(acc.summary, maxSummaryRunes),
+			timestamp:  ts,
+			seq:        len(out.Events) + 1,
+		})
+		out.Events = append(out.Events, ev)
+		out.Raw = append(out.Raw, raw)
+		cov.Mapped++
+	}
+	if limitReached {
+		cov.LimitReached = true
+		cov.Notes = append(cov.Notes, fmt.Sprintf("winsearch: reached bounded ceiling of %d Windows.db EAV items", maxEmittedRows))
+	}
+	out.Coverage = cov
+	return out, nil
+}
+
+func eavValueString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(strings.TrimRight(x, "\x00"))
+	case []byte:
+		return strings.TrimSpace(strings.TrimRight(string(x), "\x00"))
+	default:
+		return ""
+	}
+}
+
+func eavValueUint64(v any) (uint64, bool) {
+	switch x := v.(type) {
+	case int64:
+		if x < 0 {
+			return 0, false
+		}
+		return uint64(x), true
+	case []byte:
+		if len(x) == 8 {
+			return binary.LittleEndian.Uint64(x), true
+		}
+		if len(x) == 4 {
+			return uint64(binary.LittleEndian.Uint32(x)), true
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
+}
+
+var (
+	customCollationRe = regexp.MustCompile(`(?i)\bCOLLATE\s+(?:"([^"]+)"|'([^']+)'|\[([^\]]+)\]|([A-Za-z0-9_.\-]+))`)
+	collationMu       sync.Mutex
+	registeredColls   = map[string]bool{
+		"BINARY": true,
+		"NOCASE": true,
+		"RTRIM":  true,
+	}
+)
+
+// unicodeFoldCollate implements a deterministic case-insensitive UTF-8 ordering
+// compatible with modernc.org/sqlite's RegisterCollationUtf8 contract, enabling
+// read-only scans of Windows Search SQLite tables that declare locale-specific
+// Microsoft ICU collations (e.g. UNICODE_en-US_LINGUISTIC_IGNORECASE).
+func unicodeFoldCollate(left, right string) int {
+	l := strings.ToLower(left)
+	r := strings.ToLower(right)
+	switch {
+	case l < r:
+		return -1
+	case l > r:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func registerCustomCollations(db *sql.DB) bool {
+	rows, err := db.Query(`SELECT sql FROM sqlite_master WHERE sql IS NOT NULL`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+
+	var needed []string
+	seen := make(map[string]bool)
+	for rows.Next() {
+		var ddl string
+		if err := rows.Scan(&ddl); err != nil {
+			continue
+		}
+		for _, m := range customCollationRe.FindAllStringSubmatch(ddl, -1) {
+			name := firstNonEmpty(m[1], m[2], m[3], m[4])
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			needed = append(needed, name)
+		}
+	}
+	if len(needed) == 0 {
+		return false
+	}
+
+	collationMu.Lock()
+	defer collationMu.Unlock()
+	hasCustom := false
+	for _, name := range needed {
+		upper := strings.ToUpper(name)
+		if upper == "BINARY" || upper == "NOCASE" || upper == "RTRIM" {
+			continue
+		}
+		hasCustom = true
+		if registeredColls[upper] || registeredColls[name] {
+			continue
+		}
+		if err := sqlite.RegisterCollationUtf8(name, unicodeFoldCollate); err == nil {
+			registeredColls[name] = true
+			registeredColls[upper] = true
+		}
+	}
+	return hasCustom
 }
 
 // ---------------- Shared event construction & helpers ----------------

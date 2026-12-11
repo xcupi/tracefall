@@ -25,11 +25,16 @@ import (
 )
 
 const (
-	// maxNestedForensicContainers bounds how many forensic container images
-	// (AD1, E01/VHD/VHDX/VMDK/raw, .img.gz, .tar/.tar.gz, or .zip) one
-	// evidence directory or archive may automatically unpack into related
+	// maxNestedForensicContainers bounds how many heavy forensic disk/AD1 images
+	// one evidence directory or archive may automatically unpack into related
 	// collections.
 	maxNestedForensicContainers = 4
+
+	// maxNestedTriageArchives bounds how many lightweight nested triage archives
+	// (.tar/.tar.gz/.zip, such as multi-bundle Linux/Windows collector outputs)
+	// may unpack in one parent folder without truncating sub-archives like cron
+	// or SSH bundles.
+	maxNestedTriageArchives = 12
 
 	// maxNestedContainerDepth limits container discovery to top-level paths
 	// (depth 0 = root/file, depth 1 = root/dir/file, depth 2 = root/a/b/file).
@@ -401,13 +406,26 @@ func (s *Service) discoverNestedForensicContainersAtDepth(caseID, root string, n
 	})
 
 	var out []RelatedCollection
-	for i, cand := range found {
+	var heavyCount, archiveCount int
+	for _, cand := range found {
 		rc := RelatedCollection{Path: cand.rel}
-		if i >= maxNestedForensicContainers {
-			rc.Status = "not_analyzed"
-			rc.Note = "more forensic containers than one folder may add; add this one by path on its own"
-			out = append(out, rc)
-			continue
+		isLightweightArchive := cand.kind == nestedContainerTarGz || cand.kind == nestedContainerTar || cand.kind == nestedContainerZip
+		if isLightweightArchive {
+			if archiveCount >= maxNestedTriageArchives {
+				rc.Status = "not_analyzed"
+				rc.Note = "more forensic containers than one folder may add; add this one by path on its own"
+				out = append(out, rc)
+				continue
+			}
+			archiveCount++
+		} else {
+			if heavyCount >= maxNestedForensicContainers {
+				rc.Status = "not_analyzed"
+				rc.Note = "more forensic containers than one folder may add; add this one by path on its own"
+				out = append(out, rc)
+				continue
+			}
+			heavyCount++
 		}
 
 		var (

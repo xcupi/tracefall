@@ -882,6 +882,16 @@ var registry = map[string]Technique{
 		Tactic: "Initial Access",
 		URL:    "https://attack.mitre.org/techniques/T1566/002/",
 	},
+	"T1195.002": {
+		ID: "T1195.002", Name: "Supply Chain Compromise: Compromise Software Supply Chain",
+		Tactic: "Initial Access",
+		URL:    "https://attack.mitre.org/techniques/T1195/002/",
+	},
+	"T1534": {
+		ID: "T1534", Name: "Internal Spearphishing",
+		Tactic: "Lateral Movement",
+		URL:    "https://attack.mitre.org/techniques/T1534/",
+	},
 	"T1567": {
 		ID: "T1567", Name: "Exfiltration Over Web Service",
 		Tactic: "Exfiltration",

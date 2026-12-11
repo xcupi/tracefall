@@ -99,7 +99,7 @@ func (Parser) Detect(relPath string) bool {
 		return false
 	}
 	switch path.Ext(base) {
-	case ".rar", ".zip":
+	case ".rar", ".zip", ".nupkg":
 		return true
 	default:
 		return false
@@ -130,7 +130,7 @@ func (Parser) DetectPath(relPath string) bool {
 	switch path.Ext(path.Base(lower)) {
 	case ".docx", ".xlsx", ".pptx", ".docm", ".xlsm", ".pptm",
 		".odt", ".ods", ".odp", ".epub", ".apk", ".ipa",
-		".jar", ".war", ".ear", ".nupkg", ".whl", ".vsix", ".xpi", ".crx":
+		".jar", ".war", ".ear", ".whl", ".vsix", ".xpi", ".crx":
 		return false
 	}
 	return true
@@ -228,12 +228,25 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		scan = parseZIP(f, fileSize)
 	}
 
+	var nugetMeta *nugetMetadata
+	isNuGet := format == "zip" && isNuGetPath(logicalPath)
+	if isNuGet {
+		nugetMeta = inspectNuGetPackage(f, fileSize, scan.Entries)
+	}
+
 	var suspicious []inspectedEntry
 	var traversalCount, adsCount, highRiskCount int
 	var summaryCVEHint string
 
 	for _, ent := range scan.Entries {
 		ins := inspectEntry(format, ent)
+		if isNuGet && isNuGetInstallHookEntry(ent.EntryName) {
+			ins.HighRiskTarget = true
+			ins.HighRiskReason = "nuget_install_script_hook"
+			if ins.PrioritySeverity < 80 {
+				ins.PrioritySeverity = 80
+			}
+		}
 		if !ins.PathTraversal && !ins.ADSDetected && !ins.HighRiskTarget {
 			continue
 		}
@@ -300,6 +313,9 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 		if ins.CVEHint != "" {
 			extra["cve_hint"] = ins.CVEHint
 		}
+		if nugetMeta != nil {
+			nugetMeta.applyToExtra(extra)
+		}
 		if ent.Flags != 0 {
 			extra["entry_flags"] = fmt.Sprintf("0x%x", ent.Flags)
 		}
@@ -359,6 +375,9 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 	}
 	if len(scan.Warnings) > 0 {
 		sumExtra["warnings"] = strings.Join(scan.Warnings, "; ")
+	}
+	if nugetMeta != nil {
+		nugetMeta.applyToExtra(sumExtra)
 	}
 	sumEv := model.Event{
 		Timestamp:       time.Time{},

@@ -846,6 +846,11 @@ var supportedTypeInfo = map[string]typeInfo{
 		why:  "Parses RFC 5322 email headers, sender authentication metadata, and MIME attachments while triaging embedded HTML smuggling and script payloads.",
 		note: "Uses bounded pure-Go MIME decoding; records attachment SHA-256 hashes, double-extension checks, and static triage indicators.",
 	},
+	model.ArtifactOutlookMailbox: {
+		label: "Microsoft Outlook Mailbox (.ost / .pst)", family: FamilyLog, priority: PriorityHigh,
+		why:  "Parses Outlook Unicode PST (v23) and Outlook 2013+ OST (v36) B-trees and MAPI property contexts to extract senders, recipients (including Bcc), subjects, timestamps, body URLs, cloud credential indicators, and attachments.",
+		note: "Pure-Go bounded io.ReaderAt traversal supporting zlib-compressed OST blocks and permutable PST blocks without executing or extracting active content.",
+	},
 	model.ArtifactOfficeDocument: {
 		label: "Office Document Macro & Template Triage (.doc/.docm/.xls/.xlsm)", family: FamilyExecution, priority: PriorityHigh,
 		why:  "Inspects OOXML and legacy OLE2 Office files for MS-OVBA compressed VBA macros, Excel 4.0 XLM macrosheets, external templates, DDEAUTO fields, and hidden docVars/AlternativeText payloads.",

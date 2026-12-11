@@ -280,7 +280,13 @@ func decodeChunk(br *bitReader, table []uint16, lengths []uint8, out []byte, out
 		// Byte at a time, deliberately: an overlapping match (offset
 		// smaller than length) is legal and is how runs are encoded, so
 		// a bulk copy would produce the wrong bytes.
-		for i := 0; i < matchLen && outPos < target; i++ {
+		//
+		// Per MS-XCA Xpress Huffman, a match beginning before target (the
+		// 65,536-byte chunk boundary) completes its full matchLen into out
+		// (bounded by len(out)) before the chunk terminates and the next
+		// Huffman table begins; truncating at target drops trailing match
+		// bytes and shifts all subsequent cross-chunk back-references.
+		for i := 0; i < matchLen && outPos < len(out); i++ {
 			out[outPos] = out[outPos-matchOffset]
 			outPos++
 		}

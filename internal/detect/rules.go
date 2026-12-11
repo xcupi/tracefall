@@ -135,6 +135,7 @@ func All() []Rule {
 	rules = append(rules, dfirGapWave10Rules()...)
 	rules = append(rules, dfirGapWave11Rules()...)
 	rules = append(rules, dfirGapWave12Rules()...)
+	rules = append(rules, dfirGapWave13Rules()...)
 	return rules
 }
 
@@ -442,6 +443,29 @@ func isBenignUWPAppXDelegateHandler(e model.Event) bool {
 	return false
 }
 
+// isBenignEdgeAutoLaunchOrCleanupRunKey suppresses stock Microsoft Edge
+// per-user auto-launch (MicrosoftEdgeAutoLaunch_*) and browser cleanup
+// (msedge_cleanup_*) Run keys pointing to standard Program Files msedge.exe,
+// as well as OneDrive per-user Uninstall RunOnce entries.
+func isBenignEdgeAutoLaunchOrCleanupRunKey(valName, valData string) bool {
+	lowName := strings.ToLower(strings.TrimSpace(valName))
+	s := strings.TrimSpace(valData)
+	if s == "" || strings.ContainsAny(s, ";&|`<>^\r\n") || strings.Contains(s, "..") {
+		return false
+	}
+	prog, args := splitRunTarget(s)
+	norm := strings.ToLower(strings.ReplaceAll(strings.Trim(strings.TrimSpace(prog), `"`), `\`, "/"))
+	if strings.HasPrefix(lowName, "microsoftedgeautolaunch_") || strings.HasPrefix(lowName, "msedge_cleanup_") {
+		return (strings.Contains(norm, "/program files (x86)/microsoft/edge/application/msedge.exe") ||
+			strings.Contains(norm, "/program files/microsoft/edge/application/msedge.exe")) &&
+			!strongUserWritablePath(prog)
+	}
+	if strings.HasPrefix(lowName, "onedrive") && strings.Contains(strings.ToLower(args), "/uninstall") {
+		return strings.HasSuffix(norm, "/onedrivesetup.exe")
+	}
+	return false
+}
+
 func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
 	type key struct{ caseID, host, valueName, valueData string }
 	groups := map[key][]model.Event{}
@@ -453,7 +477,8 @@ func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
 			isBenignTeamsAutoStartRunKey(valData) ||
 			isBenignEdgeUpdateAutoStartRunKey(valData) ||
 			isBenignEnterpriseTrayRunKey(valData) ||
-			isBenignWindowsFeedsRunKey(valName, valData) {
+			isBenignWindowsFeedsRunKey(valName, valData) ||
+			isBenignEdgeAutoLaunchOrCleanupRunKey(valName, valData) {
 			continue
 		}
 		h := strings.ToLower(strings.TrimSpace(e.Host))
@@ -815,6 +840,9 @@ func (r suspiciousProcessChain) Evaluate(events []model.Event) []model.Finding {
 	for _, e := range byType(events, model.EventProcessCreate) {
 		parentIsInterpreter := procclass.IsPowerShell(e.ParentProcessName) || e.ParentProcessName == "cmd.exe"
 		if !parentIsInterpreter {
+			continue
+		}
+		if isKnownDFIRAcquisitionTool(e) {
 			continue
 		}
 		// Self-nesting is common shell plumbing, including copied interpreters.
@@ -1528,6 +1556,14 @@ func (r explicitCredentialUse) Evaluate(events []model.Event) []model.Finding {
 	type key struct{ caseID, host, subject, target string }
 	groups := map[key][]model.Event{}
 	for _, e := range byType(events, model.EventLogonExplicitCreds) {
+		subjLow := strings.ToLower(strings.TrimSpace(e.User))
+		targLow := strings.ToLower(strings.TrimSpace(e.Extra["target_user_name"]))
+		// Suppress routine Windows session-manager explicit credential logons
+		// where the local machine account (HOST$) spawns Desktop Window Manager
+		// (DWM-*) or User Mode Font Driver Host (UMFD-*) service sessions.
+		if strings.HasSuffix(subjLow, "$") && (strings.HasPrefix(targLow, "dwm-") || strings.HasPrefix(targLow, "umfd-")) {
+			continue
+		}
 		h := strings.ToLower(strings.TrimSpace(e.Host))
 		if h == "" {
 			h = "\x00" + e.CollectionID
@@ -1535,8 +1571,8 @@ func (r explicitCredentialUse) Evaluate(events []model.Event) []model.Finding {
 		k := key{
 			caseID:  e.CaseID,
 			host:    h,
-			subject: strings.ToLower(strings.TrimSpace(e.User)),
-			target:  strings.ToLower(strings.TrimSpace(e.Extra["target_user_name"])),
+			subject: subjLow,
+			target:  targLow,
 		}
 		groups[k] = append(groups[k], e)
 	}

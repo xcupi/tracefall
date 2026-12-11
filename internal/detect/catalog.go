@@ -2410,6 +2410,42 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "A single file access on a mapped USBSTOR drive letter is medium severity; two or more distinct documents or archives on the removable volume elevate to high severity as a primary indicator of physical staging or exfiltration (T1052.001). Corroborate with USBSTOR arrival/removal timestamps and file-copy telemetry.",
 		Techniques: []string{"T1052.001"},
 	},
+	"network-http-command-injection": {
+		Title:        "HTTP OS command injection payload",
+		Detects:      "HTTP request bodies or URIs containing shell command substitution (`...`, $(...)) or chaining operators paired with concrete OS/staging commands (whoami, wget, curl, bash, /dev/tcp).",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "HTTP requests carrying shell substitution or command chaining alongside OS/staging commands indicate active web or appliance RCE exploitation (T1190, T1059.004).",
+		Techniques: []string{"T1190", "T1059.004"},
+	},
+	"powershell-amsi-bypass": {
+		Title:        "PowerShell reflection or in-memory AMSI bypass",
+		Detects:      "Direct or multi-line PowerShell script block, transcript, or console history commands manipulating AmsiUtils/amsiInitFailed via [Ref].Assembly reflection or patching AmsiScanBuffer.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Reflection-based or memory-patching AMSI bypasses disable Antimalware Scan Interface inspection prior to loading offensive PowerShell toolkits (T1562.001).",
+		Techniques: []string{"T1562.001", "T1059.001"},
+	},
+	"package-supply-chain-install-hook": {
+		Title:        "Suspicious software package install hook or publisher mismatch",
+		Detects:      "NuGet (.nupkg) archives embedding tools/init.ps1 or install.ps1 lifecycle hooks or exhibiting a mismatch between cryptographic repository signature owners (.signature.p7s) and .nuspec author metadata.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Typosquatted or trojanized package archives commonly abuse install/init lifecycle scripts and spoof legitimate author metadata to execute attacker payloads during package installation (T1195.002).",
+		Techniques: []string{"T1195.002", "T1059.001"},
+	},
+	"email-phishing-link-or-mass-distribution": {
+		Title:        "Mailbox phishing executable link, mass Bcc distribution, or cloud credential exposure",
+		Detects:      "Email messages extracted from Outlook mailboxes (.ost/.pst) or RFC 5322 captures containing direct executable/script download URLs, bulk Bcc propagation (>=15 recipients with attachment/URL), or plaintext cloud IAM access key IDs.",
+		BaseSeverity: "medium", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"Direct executable download URL (T1566.002) or bulk Bcc distribution with attachments/URLs (T1534) elevates severity to high"},
+		Basis:      "Direct executable links and automated bulk Bcc distribution are high-confidence initial-access and propagation indicators; cached plaintext IAM keys expose high-value cloud credentials (T1552.001).",
+		Techniques: []string{"T1566.002", "T1534", "T1552.001"},
+	},
+	"scheduled-task-reverse-shell-or-evasion": {
+		Title:        "Scheduled Task reverse-shell launcher or Defender tampering",
+		Detects:      "Windows Scheduled Task XML or TaskCache registry actions configured with reverse-shell redirection arguments (-e cmd.exe/powershell + remote IP) or Set-MpPreference/Add-MpPreference tampering.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "high", MaxConfidence: "high",
+		Basis:      "Persisting interactive reverse-shell launchers or security-control disabling commands in Task Scheduler is high-confidence attacker persistence and defense evasion (T1053.005, T1562.001).",
+		Techniques: []string{"T1053.005", "T1059", "T1562.001"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

@@ -67,6 +67,11 @@ var ruleFacets = map[string]facet{
 	"mobile-smishing-or-spyware-delivery-link":          facetNetwork,
 	"mobile-evidence-destruction-or-ephemeral-chat":     facetExecution,
 	"mobile-android-sideloaded-apk-download":            facetNetwork | facetExecution,
+	"network-http-command-injection":                    facetNetwork | facetExecution,
+	"powershell-amsi-bypass":                            facetExecution | facetScriptInterpreter,
+	"package-supply-chain-install-hook":                 facetExecution | facetScriptInterpreter,
+	"email-phishing-link-or-mass-distribution":          facetNetwork | facetCredential,
+	"scheduled-task-reverse-shell-or-evasion":           facetPersistence | facetExecution,
 }
 
 // facetsFor unions the facets of every rule ID present in ruleIDs. Rules not

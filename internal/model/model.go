@@ -1034,6 +1034,11 @@ const (
 	// attachment triage (headers, auth results, HTML smuggling, script payloads).
 	ArtifactEmailMessage = "email_message"
 
+	// ArtifactOutlookMailbox covers Microsoft Outlook Personal Folder (.pst)
+	// and Offline Storage Table (.ost) mailbox databases (Unicode v23 and
+	// Outlook 2013+ v36).
+	ArtifactOutlookMailbox = "outlook_mailbox"
+
 	// ArtifactOfficeDocument covers OLE2 and OOXML Office documents (.doc,
 	// .docm, .xls, .xlsm, .ppt, .pptm) with VBA macros, Excel 4.0 XLM
 	// macrosheets, docVars, or external template relationships.

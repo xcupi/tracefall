@@ -735,6 +735,43 @@ func isBenignFrontendJSAsset(uri, fname, sig string, hasDisp bool) bool {
 	return false
 }
 
+// isBrowserLoadedPrivateWebUIJSAsset suppresses standard frontend JavaScript
+// assets (.js) fetched by a regular web browser (Mozilla UA + same-host Referer)
+// from an RFC1918 private-network admin portal (e.g., router/firewall/intranet
+// UI on port 80/443/8080/8443) when no Content-Disposition, runnable binary
+// signature, or threat/WSH indicator is present.
+func isBrowserLoadedPrivateWebUIJSAsset(e model.Event, hostName, fname, sig string, serverPort int, hasDisp bool) bool {
+	if hasDisp || runnableSignature(sig) {
+		return false
+	}
+	if serverPort != 0 && !httpStandardPorts[serverPort] {
+		return false
+	}
+	addr, err := netip.ParseAddr(strings.Trim(hostName, "[]"))
+	if err != nil || (!addr.IsPrivate() && !addr.IsLoopback()) {
+		return false
+	}
+	ua := strings.ToLower(strings.TrimSpace(e.Extra["user_agent"]))
+	if !strings.Contains(ua, "mozilla/") || isScriptOrCLIClientUA(ua) {
+		return false
+	}
+	ref := strings.ToLower(strings.TrimSpace(firstNonEmptyStr(e.Extra["referrer"], e.Extra["referer"], e.Extra["http_referer"])))
+	if ref == "" || !strings.Contains(ref, strings.ToLower(hostName)) {
+		return false
+	}
+	lowName := strings.ToLower(strings.TrimSpace(fname))
+	lowURI := strings.ToLower(strings.TrimSpace(firstNonEmptyStr(e.Extra["uri"], e.Extra["http_uri"])))
+	for _, tok := range httpFrontendJSThreatTokens {
+		if strings.Contains(lowName, tok) || strings.Contains(lowURI, tok) {
+			return false
+		}
+	}
+	if len(matchWSHDropperIndicators(e.Extra["script_indicators"], firstNonEmptyStr(e.Extra["body_preview"], e.Extra["http_response_body"]))) > 0 {
+		return false
+	}
+	return true
+}
+
 func stripHostPort(host string) string {
 	h := strings.TrimSpace(host)
 	if strings.HasPrefix(h, "[") {
@@ -836,7 +873,8 @@ func (r suspiciousHTTPPayloadCapture) Evaluate(events []model.Event) []model.Fin
 
 		// Pattern 1: Script staged over HTTP from bare IP.
 		if bareIP && (strings.Contains(sig, "script") || httpScriptExts[ext]) {
-			if ext == ".js" && isBenignFrontendJSAsset(e.Extra["uri"], fname, e.Extra["file_signature"], hasDisp) {
+			if ext == ".js" && (isBenignFrontendJSAsset(e.Extra["uri"], fname, e.Extra["file_signature"], hasDisp) ||
+				isBrowserLoadedPrivateWebUIJSAsset(e, hostName, fname, e.Extra["file_signature"], serverPort, hasDisp)) {
 				continue
 			}
 			sev := model.SeverityMedium

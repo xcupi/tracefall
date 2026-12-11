@@ -290,4 +290,84 @@ func TestParseStream_UncappedBelowThresholdAndPriorityFilterAboveThreshold(t *te
 			t.Fatalf("NTFS stream coverage invariant violated: unmappedSum=%d cov=%+v ntfs=%+v", unmappedSum, cov, cov.Ntfs)
 		}
 	})
+
+	t.Run("tail reservoir retains late-journal renames and dumps past heavy DLL overflow", func(t *testing.T) {
+		entries := make([]mftgen.UsnEntry, 0, 120)
+		// 10 baseline records.
+		for i := 0; i < 10; i++ {
+			entries = append(entries, mftgen.UsnEntry{
+				FileRecord: uint64(100 + i), FileSequence: 1, ParentRecord: 5, ParentSeq: 1,
+				Usn: uint64(i + 1), Timestamp: ts.Add(time.Duration(i) * time.Second),
+				Reason: mftgen.ReasonFileCreate, FileName: fmt.Sprintf("baseline-%02d.txt", i),
+			})
+		}
+		// 60 noisy priority DLL records from OS/service updates that exceed maxOverflow=12.
+		for i := 0; i < 60; i++ {
+			entries = append(entries, mftgen.UsnEntry{
+				FileRecord: uint64(200 + i), FileSequence: 1, ParentRecord: 5, ParentSeq: 1,
+				Usn: uint64(11 + i), Timestamp: ts.Add(time.Duration(10+i) * time.Second),
+				Reason: mftgen.ReasonFileCreate, FileName: fmt.Sprintf("component-%02d.dll", i),
+			})
+		}
+		// Late-journal incident records: anti-forensics rename pair + memory dump creation.
+		entries = append(entries,
+			mftgen.UsnEntry{
+				FileRecord: 901, FileSequence: 1, ParentRecord: 5, ParentSeq: 1,
+				Usn: 1001, Timestamp: ts.Add(10 * time.Minute),
+				Reason: mftgen.ReasonRenameOldName, FileName: "credtool.exe",
+			},
+			mftgen.UsnEntry{
+				FileRecord: 901, FileSequence: 1, ParentRecord: 5, ParentSeq: 1,
+				Usn: 1002, Timestamp: ts.Add(10 * time.Minute),
+				Reason: mftgen.ReasonRenameNewName, FileName: "sysview.exe",
+			},
+			mftgen.UsnEntry{
+				FileRecord: 902, FileSequence: 1, ParentRecord: 5, ParentSeq: 1,
+				Usn: 1003, Timestamp: ts.Add(11 * time.Minute),
+				Reason: mftgen.ReasonFileCreate, FileName: "lsass.dmp",
+			},
+		)
+		// Another 30 trailing DLL records after the incident should not evict tier-1 renames/dumps.
+		for i := 0; i < 30; i++ {
+			entries = append(entries, mftgen.UsnEntry{
+				FileRecord: uint64(400 + i), FileSequence: 1, ParentRecord: 5, ParentSeq: 1,
+				Usn: uint64(1100 + i), Timestamp: ts.Add(12*time.Minute + time.Duration(i)*time.Second),
+				Reason: mftgen.ReasonFileCreate, FileName: fmt.Sprintf("later-update-%02d.dll", i),
+			})
+		}
+		path := writeTestJournal(t, entries)
+		p := &Parser{
+			limits:                  ntfs.DefaultLimits(),
+			maxEvents:               10,
+			streamPriorityThreshold: 10,
+			maxOverflowEvents:       12, // 4 tier-1 + 8 tier-2
+		}
+		got := map[string]bool{}
+		var total int
+		cov, err := p.ParseStream(context.Background(), path, parsers.ParseContext{}, func(b parsers.ParseResult) error {
+			for _, ev := range b.Events {
+				total++
+				got[ev.FilePath] = true
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("ParseStream: %v", err)
+		}
+		if total > 10+12 {
+			t.Fatalf("total emitted = %d, exceeded baseline+maxOverflow (22)", total)
+		}
+		for _, want := range []string{"credtool.exe", "sysview.exe", "lsass.dmp", "later-update-29.dll"} {
+			if !got[want] {
+				t.Errorf("tail/tier-1 priority artifact %q was lost in overflow", want)
+			}
+		}
+		if got["component-00.dll"] {
+			t.Errorf("stale head overflow DLL component-00.dll should have been evicted in favor of tail records")
+		}
+		unmappedSum := cov.Ntfs.UnmappedNonBase + cov.Ntfs.UnmappedNoName + cov.Ntfs.UnmappedNoTime + cov.Ntfs.UnmappedUndated + cov.Ntfs.UnmappedUnsupported
+		if unmappedSum != cov.Unmapped || cov.Unmapped != cov.RecordsRead-cov.Mapped {
+			t.Fatalf("NTFS stream coverage invariant violated: unmappedSum=%d cov=%+v ntfs=%+v", unmappedSum, cov, cov.Ntfs)
+		}
+	})
 }

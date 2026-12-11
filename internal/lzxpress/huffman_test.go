@@ -193,6 +193,69 @@ func TestDecompress_ZeroDeclaredSizeIsEmpty(t *testing.T) {
 	}
 }
 
+// TestDecompress_MatchStraddlingChunkBoundary verifies MS-XCA semantics when
+// an LZ77 match begins before the 65,536-byte chunk boundary and extends past
+// it: all matchLen bytes must be written before the next Huffman chunk begins.
+func TestDecompress_MatchStraddlingChunkBoundary(t *testing.T) {
+	const declared = 65600
+	var stream []byte
+
+	// Chunk 1 table:
+	//   sym 'A' (65):  code length 1 -> bit 0
+	//   sym 256+15=271 (offsetBits=0 => offset=1, matchLen escape=15): code length 1 -> bit 1
+	tbl1 := make([]byte, 256)
+	tbl1[65/2] |= 1 << (4 * (65 % 2))
+	tbl1[271/2] |= 1 << (4 * (271 % 2))
+	stream = append(stream, tbl1...)
+
+	// Chunk 1 bitstream (2 initial 16-bit LE words = 32 bits):
+	//   bit 0: literal 'A' (outPos 0 -> 1)
+	//   bit 1: match(offset=1, escape=15) -> reads 255 + uint16(65542) => matchLen = 65545!
+	//   outPos becomes 1 + 65545 = 65546 (straddling 65536 by 10 bytes!).
+	// Word 0 MSB-first: 0, 1, 0... => 0x4000 (LE: 0x00, 0x40); Word 1: 0x0000
+	stream = append(stream, 0x00, 0x40, 0x00, 0x00)
+	// Escape length bytes immediately after primed 32-bit window: 255, uint16 LE (65542 = 0x10006 -> wait, fits uint16 if <= 65535!).
+	// Use 2 matches: first match produces 65529 'A's (outPos=65530), second produces 16 'A's (outPos=65546, straddling 65536 by 10 bytes!).
+	stream = stream[:len(stream)-4]
+	// Bits: 0 ('A'), 1 (match1: b=255, w=65526 => +3 = 65529), 1 (match2: b=1 => 1+15+3 = 19 -> outPos=65549, straddles by 13!).
+	// MSB bits: 0 1 1 0... => 0x6000 (LE: 0x00, 0x60), word 1 = 0x0000.
+	stream = append(stream, 0x00, 0x60, 0x00, 0x00)
+	// match1 escape: 0xFF, uint16 LE 65526 (0xFFF6) -> 65526+3 = 65529 bytes ('A') => outPos = 65530
+	stream = append(stream, 0xFF, 0xF6, 0xFF)
+	// match2 escape: 0x01 -> 1+15+3 = 19 bytes ('A') => outPos = 65549 (straddles 65536 by 13 bytes!)
+	stream = append(stream, 0x01)
+
+	// Chunk 2 table (begins at br.pos immediately after match2 escape byte!):
+	//   sym 'Z' (90):  code length 1 -> bit 0
+	//   sym 256+15=271 (offset=1, escape=15): code length 1 -> bit 1
+	tbl2 := make([]byte, 256)
+	tbl2[90/2] |= 1 << (4 * (90 % 2))
+	tbl2[271/2] |= 1 << (4 * (271 % 2))
+	stream = append(stream, tbl2...)
+	// Bits: 0 ('Z' at 65549 -> 65550), 1 (match offset=1, escape b=32 => 32+15+3 = 50 'Z's -> outPos = 65600!)
+	// MSB bits: 0 1 0... => 0x4000 (LE: 0x00, 0x40), word 1 = 0x0000
+	stream = append(stream, 0x00, 0x40, 0x00, 0x00)
+	stream = append(stream, 32)
+
+	out, err := lzxpress.HuffmanDecompress(stream, declared, 1<<20)
+	if err != nil {
+		t.Fatalf("HuffmanDecompress failed: %v", err)
+	}
+	if len(out) != declared {
+		t.Fatalf("len(out) = %d, want %d", len(out), declared)
+	}
+	for i := 0; i < 65549; i++ {
+		if out[i] != 'A' {
+			t.Fatalf("out[%d] = %q, want 'A'", i, out[i])
+		}
+	}
+	for i := 65549; i < declared; i++ {
+		if out[i] != 'Z' {
+			t.Fatalf("out[%d] = %q, want 'Z'", i, out[i])
+		}
+	}
+}
+
 func allBytes() []byte {
 	out := make([]byte, 256)
 	for i := range out {

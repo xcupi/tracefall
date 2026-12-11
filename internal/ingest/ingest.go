@@ -124,6 +124,7 @@ import (
 	"tracefall/internal/parsers/officedoc"
 	"tracefall/internal/parsers/onedrive"
 	"tracefall/internal/parsers/onenote"
+	"tracefall/internal/parsers/outlookpff"
 	"tracefall/internal/parsers/packagelog"
 	"tracefall/internal/parsers/pagefile"
 	"tracefall/internal/parsers/pdftriage"
@@ -360,6 +361,7 @@ func Registry() []parsers.ArtifactParser {
 		mmcconsole.New(),
 		onenote.New(),
 		emailmsg.New(),
+		outlookpff.New(),
 		gitrepo.New(),
 		k8smanifest.New(),
 		// Enterprise/Cloud JSON-array and NDJSON telemetry exports (Okta System
