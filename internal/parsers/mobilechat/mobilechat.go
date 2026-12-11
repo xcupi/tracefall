@@ -58,6 +58,9 @@ func (p *Parser) Detect(relPath string) bool {
 	case "result.json":
 		return strings.Contains(norm, "telegram") || strings.Contains(norm, "chat_export")
 	}
+	if strings.HasPrefix(base, "karere-") && strings.HasSuffix(base, ".db") {
+		return true
+	}
 	return false
 }
 
@@ -104,6 +107,9 @@ func (p *Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (par
 	case "result.json":
 		return p.parseTelegramJSON(absPath, evPath)
 	default:
+		if strings.HasPrefix(base, "karere-") && strings.HasSuffix(base, ".db") {
+			return p.parseMegaKarereSQLite(absPath, evPath)
+		}
 		return parsers.ParseResult{}, nil
 	}
 }
@@ -114,33 +120,48 @@ func openSQLiteRO(absPath string) (*sql.DB, func(), error) {
 		return nil, nil, err
 	}
 	dst := filepath.Join(tmpDir, "chat.sqlite")
-	in, err := os.Open(absPath)
-	if err != nil {
-		_ = os.RemoveAll(tmpDir)
-		return nil, nil, err
-	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-	if err != nil {
+	hasSidecar := false
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		src := absPath + suffix
+		if suffix != "" {
+			if _, statErr := os.Stat(src); statErr != nil {
+				continue
+			}
+			hasSidecar = true
+		}
+		in, err := os.Open(src)
+		if err != nil {
+			_ = os.RemoveAll(tmpDir)
+			return nil, nil, err
+		}
+		out, err := os.OpenFile(dst+suffix, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+		if err != nil {
+			in.Close()
+			_ = os.RemoveAll(tmpDir)
+			return nil, nil, err
+		}
+		_, cpErr := io.Copy(out, in)
 		in.Close()
-		_ = os.RemoveAll(tmpDir)
-		return nil, nil, err
+		out.Close()
+		if cpErr != nil {
+			_ = os.RemoveAll(tmpDir)
+			return nil, nil, cpErr
+		}
 	}
-	_, cpErr := io.Copy(out, in)
-	in.Close()
-	out.Close()
-	if cpErr != nil {
-		_ = os.RemoveAll(tmpDir)
-		return nil, nil, cpErr
+	dsn := "file:" + filepath.ToSlash(dst) + "?mode=ro&immutable=1"
+	if hasSidecar {
+		dsn = "file:" + filepath.ToSlash(dst)
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dst)+"?mode=ro&immutable=1")
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return nil, nil, err
 	}
-	return db, func() {
+	cleanup := func() {
 		_ = db.Close()
 		_ = os.RemoveAll(tmpDir)
-	}, nil
+	}
+	return db, cleanup, nil
 }
 
 func openSQLiteBytesRO(data []byte) (*sql.DB, func(), error) {

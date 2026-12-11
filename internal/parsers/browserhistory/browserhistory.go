@@ -78,10 +78,11 @@ const (
 type Flavor string
 
 const (
-	FlavorChromium            Flavor = "chromium"
-	FlavorFirefox             Flavor = "firefox"
-	FlavorFirefoxCookies      Flavor = "firefox_cookies"
-	FlavorThunderbirdCalendar Flavor = "thunderbird_calendar"
+	FlavorChromium                Flavor = "chromium"
+	FlavorFirefox                 Flavor = "firefox"
+	FlavorFirefoxCookies          Flavor = "firefox_cookies"
+	FlavorFirefoxAndroidDownloads Flavor = "firefox_android_downloads"
+	FlavorThunderbirdCalendar     Flavor = "thunderbird_calendar"
 )
 
 // Parser implements parsers.ArtifactParser and parsers.ContentDetector.
@@ -110,7 +111,7 @@ func (Parser) EventArtifactTypes() []string {
 func (Parser) Detect(relPath string) bool {
 	norm := strings.ToLower(strings.ReplaceAll(relPath, `\`, "/"))
 	switch path.Base(norm) {
-	case "history", "places.sqlite":
+	case "history", "places.sqlite", "mozac_downloads_database":
 		return true
 	case "cookies.sqlite":
 		return isTorBrowserPath(norm)
@@ -219,6 +220,9 @@ func (p Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (pars
 
 	if flavor == FlavorFirefoxCookies {
 		return parseFirefoxCookies(db, sourceName, profile, user, procName, isTor)
+	}
+	if flavor == FlavorFirefoxAndroidDownloads {
+		return parseFirefoxAndroidDownloads(db, sourceName, profile, user)
 	}
 	if flavor == FlavorThunderbirdCalendar {
 		return parseThunderbirdCalendar(db, sourceName, profile, user)
@@ -371,6 +375,8 @@ func detectFlavor(db *sql.DB) (Flavor, error) {
 		return FlavorFirefox, nil
 	case names["moz_cookies"]:
 		return FlavorFirefoxCookies, nil
+	case names["downloads"] && hasColumn(db, "downloads", "file_name") && (hasColumn(db, "downloads", "created_at") || hasColumn(db, "downloads", "created_time")):
+		return FlavorFirefoxAndroidDownloads, nil
 	case names["cal_events"]:
 		return FlavorThunderbirdCalendar, nil
 	default:
@@ -396,9 +402,18 @@ func readVisits(db *sql.DB, flavor Flavor) ([]Visit, error) {
 		         FROM visits v JOIN urls u ON u.id = v.url
 		         ORDER BY v.visit_time ASC, v.id ASC`
 	case FlavorFirefox:
-		query = `SELECT p.url, IFNULL(p.title,''), v.visit_date, IFNULL(p.visit_count,0)
-		         FROM moz_historyvisits v JOIN moz_places p ON p.id = v.place_id
-		         ORDER BY v.visit_date ASC, v.id ASC`
+		if hasColumn(db, "moz_places", "visit_count") {
+			query = `SELECT p.url, IFNULL(p.title,''), v.visit_date, IFNULL(p.visit_count,0)
+			         FROM moz_historyvisits v JOIN moz_places p ON p.id = v.place_id
+			         ORDER BY v.visit_date ASC, v.id ASC`
+		} else {
+			// Firefox for Android (Fenix / Mozilla Application Services) splits
+			// visit_count into visit_count_local + visit_count_remote.
+			query = `SELECT p.url, IFNULL(p.title,''), v.visit_date,
+			         IFNULL(p.visit_count_local,0) + IFNULL(p.visit_count_remote,0)
+			         FROM moz_historyvisits v JOIN moz_places p ON p.id = v.place_id
+			         ORDER BY v.visit_date ASC, v.id ASC`
+		}
 	default:
 		return nil, ErrUnknownSchema
 	}
@@ -426,7 +441,7 @@ func readVisits(db *sql.DB, flavor Flavor) ([]Visit, error) {
 			case FlavorChromium:
 				v.VisitTime = fromWebKitMicroseconds(raw.Int64)
 			case FlavorFirefox:
-				v.VisitTime = fromUnixMicroseconds(raw.Int64)
+				v.VisitTime = fromFirefoxEpoch(raw.Int64)
 			}
 		}
 		out = append(out, v)
@@ -450,6 +465,97 @@ func fromUnixMicroseconds(us int64) time.Time {
 		return time.Time{}
 	}
 	return plausible(time.Unix(us/1_000_000, (us%1_000_000)*1000).UTC())
+}
+
+// fromFirefoxEpoch converts desktop Firefox Unix microseconds (> 1e14) or
+// Firefox for Android (Fenix) Unix milliseconds (1e11..1e14) to UTC.
+func fromFirefoxEpoch(raw int64) time.Time {
+	if raw <= 0 {
+		return time.Time{}
+	}
+	if raw >= 100_000_000_000_000 { // >= 1e14 -> Unix microseconds
+		return fromUnixMicroseconds(raw)
+	}
+	if raw >= 100_000_000_000 { // 1e11..1e14 -> Unix milliseconds (Fenix Android)
+		return plausible(time.UnixMilli(raw).UTC())
+	}
+	return time.Time{}
+}
+
+// parseFirefoxAndroidDownloads reads Mozilla Android Components'
+// mozac_downloads_database (downloads table: url, file_name, content_type,
+// content_length, destination_directory, created_at / created_time).
+func parseFirefoxAndroidDownloads(db *sql.DB, sourceName, profile, user string) (parsers.ParseResult, error) {
+	tsCol := "created_at"
+	if !hasColumn(db, "downloads", "created_at") {
+		tsCol = "created_time"
+	}
+	rows, err := db.Query(`SELECT IFNULL(url,''), IFNULL(file_name,''), IFNULL(content_type,''),
+		IFNULL(content_length,0), IFNULL(destination_directory,''), IFNULL(` + tsCol + `,0)
+		FROM downloads ORDER BY ` + tsCol + ` ASC LIMIT 50000`)
+	if err != nil {
+		return parsers.ParseResult{}, fmt.Errorf("browserhistory: reading firefox android downloads: %w", err)
+	}
+	defer rows.Close()
+
+	var out parsers.ParseResult
+	idx := 0
+	for rows.Next() {
+		var urlStr, fileName, contentType, destDir string
+		var contentLen, createdMs int64
+		if err := rows.Scan(&urlStr, &fileName, &contentType, &contentLen, &destDir, &createdMs); err != nil {
+			continue
+		}
+		ts := fromFirefoxEpoch(createdMs)
+		if ts.IsZero() {
+			continue
+		}
+		targetPath := fileName
+		if destDir != "" && fileName != "" {
+			targetPath = destDir + "/" + fileName
+		}
+		ref := "mozac_download:" + strconv.Itoa(idx)
+		idx++
+		extra := map[string]string{
+			"browser":          "firefox_android",
+			"browser_source":   sourceName,
+			"download_url":     truncate(urlStr, 2048),
+			"url":              truncate(urlStr, 2048),
+			"file_name":        truncate(fileName, 512),
+			"content_type":     truncate(contentType, 256),
+			"received_bytes":   strconv.FormatInt(contentLen, 10),
+			"timestamp_epoch":  "milliseconds since 1970-01-01 UTC (Unix epoch)",
+			"evidence_meaning": "Firefox for Android (Mozilla Android Components) recorded a file download in mozac_downloads_database.",
+		}
+		if profile != "" {
+			extra["browser_profile"] = profile
+		}
+		ev := model.Event{
+			Timestamp:       ts.UTC(),
+			User:            user,
+			EventType:       model.EventBrowserDownload,
+			ProcessName:     "org.mozilla.firefox",
+			FilePath:        targetPath,
+			NetworkDest:     hostFromURL(urlStr),
+			ArtifactType:    model.ArtifactBrowserDownload,
+			Parser:          parserName,
+			Confidence:      1.0,
+			SourceReference: ref,
+			Extra:           extra,
+		}
+		rawJSON, _ := json.Marshal(map[string]any{
+			"browser":        "firefox_android",
+			"source_file":    sourceName,
+			"url":            urlStr,
+			"file_name":      fileName,
+			"content_type":   contentType,
+			"content_length": contentLen,
+			"created_time":   ts.UTC(),
+		})
+		out.Events = append(out.Events, ev)
+		out.Raw = append(out.Raw, model.RawEvidence{SourceReference: ref, Raw: string(rawJSON)})
+	}
+	return out, rows.Err()
 }
 
 // plausible rejects timestamps outside a believable range rather than

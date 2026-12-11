@@ -60,7 +60,9 @@ func (p *Parser) Detect(relPath string) bool {
 	}
 	base := strings.ToLower(path.Base(strings.ReplaceAll(relPath, "\\", "/")))
 	switch base {
-	case "mmssms.db", "calllog.db", "contacts2.db", "downloads.db", "wificonfigstore.xml", "wpa_supplicant.conf", "runtime-permissions.xml", "appops.xml", "notification_log.db", "app_idle_stats.xml":
+	case "mmssms.db", "calllog.db", "contacts2.db", "downloads.db", "wificonfigstore.xml", "wpa_supplicant.conf",
+		"runtime-permissions.xml", "appops.xml", "notification_log.db", "app_idle_stats.xml",
+		"localappstate.db", "library.db", "keep.db":
 		return true
 	}
 	return false
@@ -79,6 +81,9 @@ var androidSQLiteSchemaMarkers = []string{
 	"create table canonical_addresses",
 	"create table downloads",
 	"create table threads",
+	"create table appstate",
+	"create table ownership",
+	"create table tree_entity",
 }
 
 func (p *Parser) ConfirmContent(header []byte) bool {
@@ -185,6 +190,12 @@ func (p *Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (par
 		return p.parseCallLog(absPath, evPath)
 	case "downloads.db":
 		return p.parseDownloads(absPath, evPath)
+	case "localappstate.db":
+		return p.parsePlayStoreAppState(absPath, evPath)
+	case "library.db":
+		return p.parsePlayStoreLibrary(absPath, evPath)
+	case "keep.db":
+		return p.parseGoogleKeep(absPath, evPath)
 	default:
 		return parsers.ParseResult{}, nil
 	}
@@ -196,25 +207,39 @@ func openSQLiteRO(absPath string) (*sql.DB, func(), error) {
 		return nil, nil, err
 	}
 	dst := filepath.Join(tmpDir, "db.sqlite")
-	in, err := os.Open(absPath)
-	if err != nil {
-		_ = os.RemoveAll(tmpDir)
-		return nil, nil, err
-	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-	if err != nil {
+	hasSidecar := false
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		src := absPath + suffix
+		if suffix != "" {
+			if _, statErr := os.Stat(src); statErr != nil {
+				continue
+			}
+			hasSidecar = true
+		}
+		in, err := os.Open(src)
+		if err != nil {
+			_ = os.RemoveAll(tmpDir)
+			return nil, nil, err
+		}
+		out, err := os.OpenFile(dst+suffix, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+		if err != nil {
+			in.Close()
+			_ = os.RemoveAll(tmpDir)
+			return nil, nil, err
+		}
+		_, cpErr := io.Copy(out, in)
 		in.Close()
-		_ = os.RemoveAll(tmpDir)
-		return nil, nil, err
+		out.Close()
+		if cpErr != nil {
+			_ = os.RemoveAll(tmpDir)
+			return nil, nil, cpErr
+		}
 	}
-	_, cpErr := io.Copy(out, in)
-	in.Close()
-	out.Close()
-	if cpErr != nil {
-		_ = os.RemoveAll(tmpDir)
-		return nil, nil, cpErr
+	dsn := "file:" + filepath.ToSlash(dst) + "?mode=ro&immutable=1"
+	if hasSidecar {
+		dsn = "file:" + filepath.ToSlash(dst)
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dst)+"?mode=ro&immutable=1")
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return nil, nil, err
