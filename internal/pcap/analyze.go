@@ -224,7 +224,9 @@ type HTTPTransaction struct {
 	FlaskCookieCompressed bool   // true when leading "." zlib-compressed itsdangerous format was used
 	CookieUserID          string // user_id / _user_id / username extracted from Flask session JSON
 	CookiePayloadPreview  string // decoded Flask session JSON preview (<= 512 bytes)
-	CVEHint               string // vulnerability hint (e.g. CVE-2023-27524 for Apache Superset/Flask session forgery)
+	CVEHint               string // vulnerability hint (e.g. CVE-2023-27524, CVE-2024-4577)
+	HavocAgentID          string // Havoc C2 Demon 32-bit hex Agent ID when 0xDEADBEEF framing is observed
+	HavocCommandID        string // Havoc C2 Demon 32-bit hex Command ID when 0xDEADBEEF framing is observed
 
 	Status              int
 	ContentType         string
@@ -237,6 +239,7 @@ type HTTPTransaction struct {
 	BodyIsText          bool     // true when the sniffed response prefix is printable UTF-8/ASCII text with no binary signature
 	ResponseBodyPreview string   // bounded printable preview (<= 512 bytes) for plaintext HTTP script downloads
 	RespBodyPreview     string   // bounded printable text/JSON/XML response body preview (<= 2048 bytes)
+	DecodedRespPreview  string   // bounded decoded preview when response body carries base64+deflate/zlib payload
 	ScriptIndicators    []string // detected interpreter/staging tokens in plaintext HTTP script downloads
 	Complete            bool     // body fully reassembled; false after a gap or when the capture ended
 	Incomplete          string   // why not
@@ -304,6 +307,7 @@ type Analysis struct {
 	Redis         []RedisRecord
 	PJL           []PJLRecord
 	SIP           []SIPRecord
+	USBKeyboards  []USBKeyboardSession
 	Clock         []ClockObservation
 	Notes         []string
 	Err           error // set when the read ended early; everything before it is valid
@@ -431,6 +435,7 @@ type analyzer struct {
 	arpTable     map[netip.Addr]string
 	icmpPairs    map[icmpKey]*ICMPRecord
 	wifi         *wifiState
+	usbHID       *usbHIDState
 	keyLog       *KeyLog
 	tunnelSeen   map[string]bool
 	wgInitSeen   map[convKey]uint32
@@ -504,6 +509,12 @@ func (a *analyzer) packet(p Packet) {
 	}
 	if p.LinkType == LinkIEEE80211 || p.LinkType == LinkIEEE80211Radiotap {
 		if !a.inspectWiFi(p.Time, p.LinkType, p.Data) {
+			st.NotDecoded++
+		}
+		return
+	}
+	if isUSBLinkType(p.LinkType) {
+		if !a.inspectUSB(p.Time, p.LinkType, p.Data) {
 			st.NotDecoded++
 		}
 		return
@@ -669,6 +680,7 @@ func (a *analyzer) finish() {
 		a.an.ICMP = append(a.an.ICMP, *rec)
 	}
 	a.finalizeWiFi()
+	a.finalizeUSBHID()
 	sort.SliceStable(a.an.HTTP, func(i, j int) bool { return a.an.HTTP[i].RequestAt.Before(a.an.HTTP[j].RequestAt) })
 	sort.SliceStable(a.an.SMB, func(i, j int) bool { return a.an.SMB[i].Time.Before(a.an.SMB[j].Time) })
 	sort.SliceStable(a.an.TLS, func(i, j int) bool { return a.an.TLS[i].Time.Before(a.an.TLS[j].Time) })

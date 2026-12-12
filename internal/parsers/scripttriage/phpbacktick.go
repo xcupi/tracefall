@@ -98,62 +98,190 @@ func detectPHPBacktickWebshell(src string) bool {
 	return false
 }
 
-// phpBacktickSpans returns the shell-execution spans in src. Backticks that
-// open inside a single- or double-quoted string literal are skipped: those are
-// SQL identifier quoting or inline text, not the operator.
+// phpBacktickSpans returns real PHP shell-execution backtick spans in src.
+// It lexes PHP tags, comments (/* ... */, //, #), multi-line single/double
+// quoted string literals, and heredoc/nowdoc blocks so PHPDoc inline code
+// annotations (e.g. `/** Uses `$wp_query` */`), SQL identifier quoting inside
+// strings, and HTML/JS ES6 template literals outside `<?php ... ?>` are never
+// misclassified as PHP execution operators.
 func phpBacktickSpans(src string) []phpBacktickSpan {
 	if !strings.Contains(src, "`") {
 		return nil
 	}
 	var spans []phpBacktickSpan
-	lineStart := 0
-	for i := 0; i < len(src); i++ {
-		switch src[i] {
-		case '\n':
-			lineStart = i + 1
-			continue
-		case '`':
-		default:
+	// If the source contains explicit PHP open tags, scan only inside PHP
+	// code regions; otherwise treat bare deobfuscated snippets as PHP code.
+	inPHP := !strings.Contains(src, "<?")
+	n := len(src)
+	for i := 0; i < n; {
+		if !inPHP {
+			idx := strings.Index(src[i:], "<?")
+			if idx < 0 {
+				break
+			}
+			i += idx
+			// Ignore XML processing instructions (<?xml ... ?>).
+			if i+5 <= n && strings.EqualFold(src[i:i+5], "<?xml") {
+				i += 5
+				continue
+			}
+			inPHP = true
+			if i+5 <= n && strings.EqualFold(src[i:i+5], "<?php") {
+				i += 5
+			} else if i+3 <= n && src[i:i+3] == "<?=" {
+				i += 3
+			} else {
+				i += 2
+			}
 			continue
 		}
-		if phpInStringLiteral(src[lineStart:i]) {
+
+		c := src[i]
+		// Exit PHP block on ?>.
+		if c == '?' && i+1 < n && src[i+1] == '>' {
+			inPHP = false
+			i += 2
 			continue
 		}
+		// Block / PHPDoc comment: /* ... */
+		if c == '/' && i+1 < n && src[i+1] == '*' {
+			end := strings.Index(src[i+2:], "*/")
+			if end < 0 {
+				break
+			}
+			i += 2 + end + 2
+			continue
+		}
+		// Line comment: // ... or # ... (note: #[...] PHP 8 attributes are also non-executable comments/metadata).
+		if (c == '/' && i+1 < n && src[i+1] == '/') || c == '#' {
+			// In PHP, ?> terminates a single-line comment early.
+			rest := src[i:]
+			nl := strings.IndexByte(rest, '\n')
+			closeTag := strings.Index(rest, "?>")
+			if closeTag >= 0 && (nl < 0 || closeTag < nl) {
+				inPHP = false
+				i += closeTag + 2
+				continue
+			}
+			if nl < 0 {
+				break
+			}
+			i += nl + 1
+			continue
+		}
+		// Single- or double-quoted string literal (may span multiple lines).
+		if c == '\'' || c == '"' {
+			quote := c
+			i++
+			for i < n {
+				if src[i] == '\\' {
+					i += 2
+					continue
+				}
+				if src[i] == quote {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// Heredoc / nowdoc: <<<['"]?IDENT['"]?\r?\n ... \nIDENT
+		if c == '<' && i+3 < n && src[i+1] == '<' && src[i+2] == '<' {
+			if next, ok := skipPHPHeredoc(src, i); ok {
+				i = next
+				continue
+			}
+		}
+		if c != '`' {
+			i++
+			continue
+		}
+
 		limit := i + 1 + phpBacktickSpanLimit
-		if limit > len(src) {
-			limit = len(src)
+		if limit > n {
+			limit = n
 		}
 		j := i + 1
 		for j < limit && src[j] != '`' && src[j] != '\n' {
+			if src[j] == '\\' && j+1 < limit {
+				j += 2
+				continue
+			}
 			j++
 		}
 		if j >= limit || src[j] != '`' {
+			i++
 			continue
 		}
 		body := src[i+1 : j]
 		if !rePHPSQLBacktickContext.MatchString(phpBacktickContext(src, i, j+1)) {
 			spans = append(spans, phpBacktickSpan{start: i, end: j + 1, body: body})
 		}
-		i = j
+		i = j + 1
 	}
 	return spans
 }
 
-// phpInStringLiteral reports whether prefix ends inside an open '...' or "..."
-// literal. PHP backtick spans inside strings are data, never commands.
-func phpInStringLiteral(prefix string) bool {
-	single, double := 0, 0
-	for i := 0; i < len(prefix); i++ {
-		switch prefix[i] {
-		case '\\':
-			i++ // escaped byte: \" does not close a literal
-		case '\'':
-			single++
-		case '"':
-			double++
-		}
+// skipPHPHeredoc advances past a PHP heredoc/nowdoc block starting at <<<.
+func skipPHPHeredoc(src string, start int) (int, bool) {
+	n := len(src)
+	i := start + 3
+	for i < n && (src[i] == ' ' || src[i] == '\t') {
+		i++
 	}
-	return single%2 == 1 || double%2 == 1
+	var quote byte
+	if i < n && (src[i] == '\'' || src[i] == '"') {
+		quote = src[i]
+		i++
+	}
+	idStart := i
+	for i < n && ((src[i] >= 'A' && src[i] <= 'Z') || (src[i] >= 'a' && src[i] <= 'z') || (src[i] >= '0' && src[i] <= '9') || src[i] == '_') {
+		i++
+	}
+	if i == idStart {
+		return 0, false
+	}
+	ident := src[idStart:i]
+	if quote != 0 {
+		if i >= n || src[i] != quote {
+			return 0, false
+		}
+		i++
+	}
+	if i < n && src[i] == '\r' {
+		i++
+	}
+	if i >= n || src[i] != '\n' {
+		return 0, false
+	}
+	i++
+	// Find closing identifier at start of a line (with optional PHP 7.3+ indentation).
+	for i < n {
+		lineStart := i
+		nl := strings.IndexByte(src[i:], '\n')
+		var lineEnd int
+		if nl < 0 {
+			lineEnd = n
+		} else {
+			lineEnd = i + nl
+		}
+		trimmed := strings.TrimLeft(src[lineStart:lineEnd], " \t")
+		if strings.HasPrefix(trimmed, ident) {
+			after := trimmed[len(ident):]
+			if after == "" || after[0] == ';' || after[0] == '\r' || after[0] == ',' || after[0] == ')' {
+				if nl < 0 {
+					return n, true
+				}
+				return lineEnd + 1, true
+			}
+		}
+		if nl < 0 {
+			return n, true
+		}
+		i = lineEnd + 1
+	}
+	return n, true
 }
 
 // phpBacktickContext returns the source around a candidate span used to decide

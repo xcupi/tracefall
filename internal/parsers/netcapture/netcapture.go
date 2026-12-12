@@ -249,6 +249,9 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 	if len(an.MySQL) > 0 {
 		sum["mysql_queries"] = strconv.Itoa(len(an.MySQL))
 	}
+	if len(an.USBKeyboards) > 0 {
+		sum["usb_keyboard_sessions"] = strconv.Itoa(len(an.USBKeyboards))
+	}
 	if len(an.Redis) > 0 {
 		sum["redis_commands"] = strconv.Itoa(len(an.Redis))
 	}
@@ -417,6 +420,9 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			set("cookie_payload_preview", h.CookiePayloadPreview)
 		}
 		set("cve_hint", h.CVEHint)
+		set("havoc_agent_id", h.HavocAgentID)
+		set("havoc_command_id", h.HavocCommandID)
+		set("decoded_response_preview", h.DecodedRespPreview)
 		switch {
 		case h.ResponseAbsent:
 			ex["reassembly"] = "no_response"
@@ -1194,6 +1200,18 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		if len(mq.Indicators) > 0 {
 			ex["mysql_indicators"] = strings.Join(mq.Indicators, ",")
 		}
+		if mq.StagedBinaryMagic != "" {
+			ex["staged_binary_magic"] = mq.StagedBinaryMagic
+		}
+		if mq.StagedBinarySHA256 != "" {
+			ex["staged_binary_sha256"] = mq.StagedBinarySHA256
+		}
+		if mq.StagedBinarySize > 0 {
+			ex["staged_binary_size"] = strconv.FormatUint(mq.StagedBinarySize, 10)
+		}
+		if len(mq.StagedBinaryURLs) > 0 {
+			ex["staged_binary_urls"] = strings.Join(mq.StagedBinaryURLs, ",")
+		}
 		summary := fmt.Sprintf("mysql %s %s:%d -> %s:%d bytes=%d indicators=%s query=%q",
 			mq.Command, mq.Client, mq.ClientPort, mq.Server, mq.ServerPort, mq.QueryBytes, strings.Join(mq.Indicators, ","), mq.Query)
 		b.add(model.Event{
@@ -1327,6 +1345,35 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 			NetworkDestPort: int(sp.ServerPort),
 			Extra:           ex,
 		}, fmt.Sprintf("sip:%d", i+1), summary)
+	}
+
+	// ---- USB HID keyboard sessions (USBMon / USBPcap boot-protocol keystroke reconstruction)
+	for i, kb := range an.USBKeyboards {
+		ex := map[string]string{
+			"protocol":        "usb_hid",
+			"usb_device_id":   kb.DeviceID,
+			"report_count":    strconv.FormatUint(kb.ReportCount, 10),
+			"keystroke_count": strconv.FormatUint(kb.KeystrokeCount, 10),
+			"first_seen":      rfc(kb.First),
+			"last_seen":       rfc(kb.Last),
+		}
+		if kb.Text != "" {
+			ex["reconstructed_text"] = clipUTF8(kb.Text, 4096)
+		}
+		if len(kb.SpecialKeys) > 0 {
+			ex["special_keys"] = strings.Join(kb.SpecialKeys, ",")
+		}
+		if len(kb.Indicators) > 0 {
+			ex["usb_indicators"] = strings.Join(kb.Indicators, ",")
+		}
+		summary := fmt.Sprintf("usb_hid keyboard device=%s reports=%d keystrokes=%d specials=%s indicators=%s",
+			kb.DeviceID, kb.ReportCount, kb.KeystrokeCount, strings.Join(kb.SpecialKeys, ","), strings.Join(kb.Indicators, ","))
+		b.add(model.Event{
+			Timestamp:   kb.First.UTC(),
+			EventType:   model.EventUSBHIDKeyboard,
+			CommandLine: clipUTF8(kb.Text, 1024),
+			Extra:       ex,
+		}, fmt.Sprintf("usb_hid:%d", i+1), summary)
 	}
 	return b.out
 }

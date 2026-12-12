@@ -392,6 +392,9 @@ func isBrowserCacheOrPackagedFrontendPath(filePath string) bool {
 	if p == "" {
 		return false
 	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
 	// Browser HTTP/JS/Edge cache directories contain arbitrary cached third-party
 	// web assets, not server-side webroots or standalone attacker scripts.
 	cacheMarkers := []string{
@@ -409,7 +412,7 @@ func isBrowserCacheOrPackagedFrontendPath(filePath string) bool {
 	}
 	// Packaged Linux web-application frontend bundles (e.g. webpack/Monaco editor
 	// chunks shipped under /usr/share/<app>/public/build/ or /public/lib/).
-	if (strings.HasPrefix(p, "/usr/share/") || strings.HasPrefix(p, "usr/share/") || strings.Contains(p, "/usr/share/")) &&
+	if strings.Contains(p, "/usr/share/") &&
 		(strings.Contains(p, "/public/build/") || strings.Contains(p, "/public/lib/") || strings.Contains(p, "/node_modules/")) &&
 		strings.HasSuffix(p, ".js") {
 		return true
@@ -421,6 +424,9 @@ func isBenignBundledDiagnosticOrVendorScript(filePath, indicators string) bool {
 	p := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(filePath), `\`, "/"))
 	if p == "" {
 		return false
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
 	}
 	indLow := strings.ToLower(indicators)
 	// Never suppress scripts flagged as server-side webshells or reverse shells.
@@ -841,13 +847,22 @@ func (r networkMySQLFileWriteOrUDFRule) Evaluate(events []model.Event) []model.F
 			sev = model.SeverityHigh
 			conf = model.ConfidenceHigh
 		}
+		stagedInfo := ""
+		if magic := strings.TrimSpace(e.Extra["staged_binary_magic"]); magic != "" {
+			ml := strings.ToLower(magic)
+			if strings.HasPrefix(ml, "elf") || strings.Contains(ml, "pe executable") || ml == "pe" {
+				sev = model.SeverityCritical
+			}
+			stagedInfo = fmt.Sprintf(" Reassembled staged binary: magic=%s size=%s sha256=%s urls=%s.",
+				magic, orDash(e.Extra["staged_binary_size"]), orDash(e.Extra["staged_binary_sha256"]), orDash(e.Extra["staged_binary_urls"]))
+		}
 
 		out = append(out, newFinding(
 			e.CaseID, r.ID(),
 			fmt.Sprintf("MySQL file-write or UDF command execution attempt (%s -> %s)", orDash(e.NetworkSource), orDash(e.NetworkDest)),
 			sev, conf,
-			fmt.Sprintf("Packet capture %s recorded MySQL COM_QUERY indicators (%s) from %s to %s:%d. Writing binaries via INTO DUMPFILE/OUTFILE and loading User-Defined Functions (CREATE FUNCTION ... SONAME) is a well-known database-to-OS code execution vector (T1505, T1059).",
-				orDash(e.FilePath), inds, orDash(e.NetworkSource), orDash(e.NetworkDest), e.NetworkDestPort),
+			fmt.Sprintf("Packet capture %s recorded MySQL COM_QUERY indicators (%s) from %s to %s:%d.%s Writing binaries via INTO DUMPFILE/OUTFILE and loading User-Defined Functions (CREATE FUNCTION ... SONAME) is a well-known database-to-OS code execution vector (T1505, T1059).",
+				orDash(e.FilePath), inds, orDash(e.NetworkSource), orDash(e.NetworkDest), e.NetworkDestPort, stagedInfo),
 			[]string{"T1505", "T1059"},
 			[]model.Event{e},
 		))

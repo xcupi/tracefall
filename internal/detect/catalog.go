@@ -2513,6 +2513,30 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Built-in Administrator, disabled accounts, computer accounts, and AD group objects are excluded; review non-standard user accounts holding Tier-0 or local administrator group memberships for unauthorized escalation (T1098).",
 		Techniques: []string{"T1098"},
 	},
+	"pcap-usb-hid-keystroke-injection": {
+		Title:        "USB HID keyboard capture / BadUSB keystroke injection",
+		Detects:      "USBMon or USBPcap captures containing Interrupt-IN 8-byte HID boot-protocol keyboard reports whose reconstructed keystrokes show scripted injection indicators (Win+R run shortcut, PowerShell/cmd commands, URLs, download cradles) or substantial captured typing.",
+		BaseSeverity: "medium", BaseConfidence: "medium", MaxSeverity: "high", MaxConfidence: "high",
+		Escalates:  []string{"BadUSB/scripted injection indicators such as GUI+r, PowerShell, cmd, or URLs (severity high, confidence high)"},
+		Basis:      "Reconstructed USB HID boot-protocol keyboard reports from USBMon/USBPcap captures reveal hardware keystroke injection (BadUSB / Rubber Ducky) or hardware keylogging (T1200, T1059).",
+		Techniques: []string{"T1200", "T1059"},
+	},
+	"web-php-cgi-argument-injection": {
+		Title:        "PHP-CGI soft-hyphen argument injection (CVE-2024-4577)",
+		Detects:      "HTTP requests containing Windows PHP-CGI best-fit soft-hyphen (%AD) argument injection flags targeting allow_url_include or auto_prepend_file=php://input.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"POST PHP payload execution or decoded response output confirmed in the exchange (severity critical)"},
+		Basis:      "Soft-hyphen (%AD) argument injection bypasses CVE-2012-1823 mitigations on Windows PHP-CGI to achieve unauthenticated remote code execution (T1190, T1059).",
+		Techniques: []string{"T1190", "T1059"},
+	},
+	"pcap-havoc-c2-beacon": {
+		Title:        "Havoc C2 Demon HTTP beacon traffic",
+		Detects:      "HTTP POST request bodies matching the Havoc C2 Demon binary framing header ([size:4][0xDEADBEEF:4][agent_id:4][command_id:4]).",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"2 or more Havoc Demon framed beacon exchanges observed for the same agent ID (severity critical)"},
+		Basis:      "The 0xDEADBEEF magic coupled with exact length-prefixed framing and Agent/Command IDs is a high-fidelity signature of active Havoc post-exploitation C2 beaconing (T1071.001, T1573).",
+		Techniques: []string{"T1071.001", "T1573"},
+	},
 }
 
 // Catalog returns every rule's severity documentation, ordered by rule

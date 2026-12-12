@@ -1506,6 +1506,7 @@ const EVENT_CATEGORIES = {
   procmon_activity: "execution",
   api_monitor_call: "execution",
   uav_telemetry_event: "system",
+  usb_hid_keyboard: "system",
 };
 const EVENT_CATEGORY_LABELS = {
   authentication: "Authentication",

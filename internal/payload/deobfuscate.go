@@ -206,6 +206,21 @@ func DeobfuscatePowerShell(input string) DeobfuscationResult {
 			for _, dec := range protoLayers {
 				addLayer(dec.technique, dec.output)
 			}
+
+			// 6. PowerShell -f format-string operator static folding.
+			for _, dec := range decodeFormatOperatorStrings(text) {
+				addLayer(dec.technique, dec.output)
+			}
+
+			// 7. Reversed Base64 payloads (-1..-(len) / [array]::Reverse / leading "=" padding).
+			for _, dec := range decodeReversedBase64(text) {
+				addLayer(dec.technique, dec.output)
+			}
+
+			// 8. Invoke-Obfuscation symbol-variable counter [char](...) folding.
+			for _, dec := range decodeSymbolCounterCharObfuscation(text) {
+				addLayer(dec.technique, dec.output)
+			}
 		}
 		frontier = next
 	}

@@ -2183,6 +2183,10 @@ const (
 	// EventUAVTelemetry records a decoded MAVLink UAV flight summary, mode
 	// transition, status alert, command, or GPS waypoint from a .tlog stream.
 	EventUAVTelemetry = "uav_telemetry_event"
+
+	// EventUSBHIDKeyboard records reconstructed keystrokes and modifier
+	// shortcuts from a USB HID boot-protocol keyboard capture (USBMon/USBPcap).
+	EventUSBHIDKeyboard = "usb_hid_keyboard"
 )
 
 // Event is Tracefall's normalized evidence record. Every parser emits

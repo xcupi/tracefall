@@ -113,6 +113,22 @@ class UserController extends Controller
 			"$cmd = 'df -h';\n" +
 			"echo `$cmd`;\n",
 		"public/date.php": "<?php echo `date`; ?>\n",
+		"wp-admin/admin-ajax.php": "<?php\n" +
+			"/**\n" +
+			" * WordPress Ajax Process Execution.\n" +
+			" * Fires authenticated Ajax actions for `$_REQUEST['action']` and `$action`.\n" +
+			" */\n" +
+			"// Also ignore line comment with `$action`.\n" +
+			"$action = isset($_REQUEST['action']) ? $_REQUEST['action'] : '';\n" +
+			"echo htmlspecialchars($action);\n" +
+			"?>\n" +
+			"<script>const msg = `hello ${action}`; console.log(msg);</script>\n",
+		"public/heredoc.php": "<?php\n" +
+			"$id = intval($_GET['id']);\n" +
+			"$doc = <<<EOT\n" +
+			"Use `$id` as identifier.\n" +
+			"EOT;\n" +
+			"echo $doc;\n",
 	}
 
 	for rel, payload := range cases {

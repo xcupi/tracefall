@@ -320,6 +320,11 @@ var registry = map[string]Technique{
 		Tactic: "Initial Access",
 		URL:    "https://attack.mitre.org/techniques/T1190/",
 	},
+	"T1200": {
+		ID: "T1200", Name: "Hardware Additions",
+		Tactic: "Initial Access",
+		URL:    "https://attack.mitre.org/techniques/T1200/",
+	},
 	"T1499": {
 		ID: "T1499", Name: "Endpoint Denial of Service",
 		Tactic: "Impact",

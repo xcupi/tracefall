@@ -2,20 +2,28 @@ package pcap
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"net/netip"
 	"regexp"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"tracefall/internal/payload"
 )
 
 const (
-	defaultMaxMySQL       = 512
-	maxMySQLPacketBytes   = 16 << 20 // 16 MiB max single MySQL packet payload
-	maxMySQLQueryPreview  = 1024
-	maxMySQLInspectWindow = 4096
-	mysqlCmdQuery         = 0x03
+	defaultMaxMySQL          = 512
+	maxMySQLPacketBytes      = 16 << 20 // 16 MiB max single MySQL packet payload
+	maxMySQLQueryPreview     = 1024
+	maxMySQLInspectWindow    = 4096
+	maxMySQLStagingQueryCap  = 256 << 10 // 256 KiB per staging INSERT/SELECT query
+	maxMySQLStagedTotalBytes = 4 << 20   // 4 MiB cap across chunked staged payloads per flow
+	maxMySQLStagedTables     = 8
+	mysqlCmdQuery            = 0x03
 )
 
 var (
@@ -25,42 +33,62 @@ var (
 	reMySQLLoadFile      = regexp.MustCompile(`(?i)\bload_file\s*\(`)
 	reMySQLPluginDir     = regexp.MustCompile(`(?i)(?:@@(?:global\.|session\.)?plugin_dir\b|\bplugin_dir\b|\bmysql\.plugin\b)`)
 	reMySQLUnhex         = regexp.MustCompile(`(?i)\bunhex\s*\(`)
+	reMySQLFromBase64    = regexp.MustCompile(`(?i)\bfrom_base64\s*\(`)
 	reMySQLUserPrivGrant = regexp.MustCompile(`(?i)\b(?:grant\s+(?:all|super|file|process|reload|create\s+user|grant\s+option|[^;]*\bon\s+\*\.\*)|create\s+user\b|alter\s+user\b|set\s+password\b|mysql\.user\b)`)
 	reMySQLInfoSchema    = regexp.MustCompile(`(?i)\binformation_schema\b`)
 	reMySQLIdentifiedBy  = regexp.MustCompile(`(?i)(identified\s+(?:with\s+\S+\s+)?by\s+')([^']*)(')`)
+	reMySQLInsertTable   = regexp.MustCompile(`(?i)^\s*insert\s+(?:ignore\s+)?into\s+` + "`?" + `([A-Za-z0-9_.$]+)` + "`?")
+	reMySQLFromTable     = regexp.MustCompile(`(?i)\bfrom\s+` + "`?" + `([A-Za-z0-9_.$]+)` + "`?")
+	reMySQLSingleQuoted  = regexp.MustCompile(`'([A-Za-z0-9+/=\r\n\t ]{16,})'`)
+	reMySQLInlineHex     = regexp.MustCompile(`(?i)(?:0x([0-9a-f]{64,})|x'([0-9a-f]{64,})')`)
+	reMySQLBinaryURL     = regexp.MustCompile(`(?i)https?://[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]{4,200}`)
 )
 
 // MySQLRecord captures one cleartext MySQL/MariaDB COM_QUERY statement observed
-// on TCP/3306, along with high-risk SQL indicators.
+// on TCP/3306, along with high-risk SQL indicators and reassembled staged binaries.
 type MySQLRecord struct {
-	Time       time.Time
-	Client     netip.Addr
-	Server     netip.Addr
-	ClientPort uint16
-	ServerPort uint16
-	Command    string   // "COM_QUERY"
-	Query      string   // bounded sanitized SQL preview (<= 1024 bytes)
-	QueryBytes uint64   // full SQL byte length on the wire
-	Indicators []string // high-risk SQL indicators
+	Time               time.Time
+	Client             netip.Addr
+	Server             netip.Addr
+	ClientPort         uint16
+	ServerPort         uint16
+	Command            string   // "COM_QUERY"
+	Query              string   // bounded sanitized SQL preview (<= 1024 bytes)
+	QueryBytes         uint64   // full SQL byte length on the wire
+	Indicators         []string // high-risk SQL indicators
+	StagedBinaryMagic  string   // sniffed magic type of reassembled INTO DUMPFILE binary (e.g. "elf", "pe")
+	StagedBinarySHA256 string   // SHA-256 of reassembled staged binary
+	StagedBinarySize   uint64   // byte length of reassembled staged binary
+	StagedBinaryURLs   []string // embedded URLs recovered from the reassembled staged binary
+}
+
+type mysqlStagedTable struct {
+	buf      strings.Builder
+	isHex    bool
+	chunkCnt int
 }
 
 type mysqlState struct {
-	hdrBuf       [4]byte
-	hdrLen       int
-	inPacket     bool
-	pktRemaining uint32
-	pktSeq       byte
-	isQuery      bool
-	cmdChecked   bool
-	queryTime    time.Time
-	queryBytes   uint64
-	head         []byte
-	tail         []byte
-	hexState     uint8
-	prevByte     byte
-	hexRunLen    int
-	maxHexRunLen int
-	dead         bool
+	hdrBuf           [4]byte
+	hdrLen           int
+	inPacket         bool
+	pktRemaining     uint32
+	pktSeq           byte
+	isQuery          bool
+	cmdChecked       bool
+	queryTime        time.Time
+	queryBytes       uint64
+	head             []byte
+	tail             []byte
+	stagingBuf       []byte
+	captureStaging   bool
+	stagedTables     map[string]*mysqlStagedTable
+	stagedTotalBytes int
+	hexState         uint8
+	prevByte         byte
+	hexRunLen        int
+	maxHexRunLen     int
+	dead             bool
 }
 
 func (a *analyzer) inspectMySQL(f *flow, toServer bool, t time.Time, p []byte) bool {
@@ -122,6 +150,8 @@ func (a *analyzer) inspectMySQL(f *flow, toServer bool, t time.Time, p []byte) b
 				st.queryBytes = 0
 				st.head = st.head[:0]
 				st.tail = st.tail[:0]
+				st.stagingBuf = st.stagingBuf[:0]
+				st.captureStaging = true
 				st.hexState = 0
 				st.prevByte = ' '
 				st.hexRunLen = 0
@@ -188,6 +218,19 @@ func (st *mysqlState) appendQueryBytes(chunk []byte) {
 		}
 	}
 	st.scanHexRuns(chunk)
+	if st.captureStaging && len(st.stagingBuf) < maxMySQLStagingQueryCap {
+		// Once we have the first 16 bytes, keep buffering full query only if it
+		// begins with INSERT or SELECT (staging or dumpfile candidates).
+		rem := maxMySQLStagingQueryCap - len(st.stagingBuf)
+		st.stagingBuf = append(st.stagingBuf, chunk[:min(len(chunk), rem)]...)
+		if len(st.stagingBuf) >= 16 {
+			lead := strings.ToUpper(strings.TrimSpace(string(st.stagingBuf[:min(len(st.stagingBuf), 32)])))
+			if !strings.HasPrefix(lead, "INSERT") && !strings.HasPrefix(lead, "SELECT") {
+				st.captureStaging = false
+				st.stagingBuf = st.stagingBuf[:0]
+			}
+		}
+	}
 }
 
 func (st *mysqlState) scanHexRuns(chunk []byte) {
@@ -272,6 +315,20 @@ func (a *analyzer) emitMySQLQuery(f *flow, st *mysqlState) bool {
 	}
 	indicators := classifyMySQLIndicators(inspectStr, st.maxHexRunLen)
 
+	// Track chunked INSERT staging and reassemble staged binaries on INTO DUMPFILE/OUTFILE.
+	var stagedMagic, stagedSHA string
+	var stagedSize uint64
+	var stagedURLs []string
+	if len(st.stagingBuf) > 0 {
+		sqlFull := string(st.stagingBuf)
+		st.recordStagedInsertChunk(sqlFull)
+		if reMySQLIntoDumpfile.MatchString(inspectStr) || reMySQLIntoOutfile.MatchString(inspectStr) {
+			if magic, sha, sz, urls, ok := st.tryReassembleStagedBinary(sqlFull); ok {
+				stagedMagic, stagedSHA, stagedSize, stagedURLs = magic, sha, sz, urls
+			}
+		}
+	}
+
 	maxQ := a.lim.MaxMySQL
 	if maxQ <= 0 {
 		maxQ = defaultMaxMySQL
@@ -282,15 +339,19 @@ func (a *analyzer) emitMySQLQuery(f *flow, st *mysqlState) bool {
 	}
 
 	a.an.MySQL = append(a.an.MySQL, MySQLRecord{
-		Time:       st.queryTime,
-		Client:     f.client.ip,
-		Server:     f.server.ip,
-		ClientPort: f.client.port,
-		ServerPort: f.server.port,
-		Command:    "COM_QUERY",
-		Query:      preview,
-		QueryBytes: st.queryBytes,
-		Indicators: indicators,
+		Time:               st.queryTime,
+		Client:             f.client.ip,
+		Server:             f.server.ip,
+		ClientPort:         f.client.port,
+		ServerPort:         f.server.port,
+		Command:            "COM_QUERY",
+		Query:              preview,
+		QueryBytes:         st.queryBytes,
+		Indicators:         indicators,
+		StagedBinaryMagic:  stagedMagic,
+		StagedBinarySHA256: stagedSHA,
+		StagedBinarySize:   stagedSize,
+		StagedBinaryURLs:   stagedURLs,
 	})
 	return true
 }
@@ -367,11 +428,203 @@ func classifyMySQLIndicators(sqlText string, maxHexRunLen int) []string {
 	if maxHexRunLen >= 128 || reMySQLUnhex.MatchString(sqlText) {
 		out = append(out, "hex_binary_staging")
 	}
+	if reMySQLFromBase64.MatchString(sqlText) {
+		out = append(out, "base64_binary_staging")
+	}
 	if reMySQLUserPrivGrant.MatchString(sqlText) {
 		out = append(out, "user_priv_grant")
 	}
 	if reMySQLInfoSchema.MatchString(sqlText) {
 		out = append(out, "info_schema_enum")
+	}
+	return out
+}
+
+func (st *mysqlState) recordStagedInsertChunk(sqlFull string) {
+	m := reMySQLInsertTable.FindStringSubmatch(sqlFull)
+	if m == nil {
+		return
+	}
+	if st.stagedTotalBytes >= maxMySQLStagedTotalBytes {
+		return
+	}
+	tbl := strings.ToLower(m[1])
+	// Strip schema prefix if present so `db.tbl` and `tbl` correlate cleanly.
+	if dot := strings.LastIndexByte(tbl, '.'); dot >= 0 {
+		tbl = tbl[dot+1:]
+	}
+	// Extract quoted base64/hex literals or 0x... hex literals from VALUES (...).
+	var chunks []string
+	var isHex bool
+	for _, hm := range reMySQLInlineHex.FindAllStringSubmatch(sqlFull, 16) {
+		h := hm[1]
+		if h == "" {
+			h = hm[2]
+		}
+		if len(h) >= 32 {
+			chunks = append(chunks, h)
+			isHex = true
+		}
+	}
+	if len(chunks) == 0 {
+		for _, sm := range reMySQLSingleQuoted.FindAllStringSubmatch(sqlFull, 32) {
+			lit := strings.Map(func(r rune) rune {
+				if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+					return -1
+				}
+				return r
+			}, sm[1])
+			if len(lit) >= 16 && isValidBase64Chars(lit) {
+				chunks = append(chunks, lit)
+			}
+		}
+	}
+	if len(chunks) == 0 {
+		return
+	}
+	if st.stagedTables == nil {
+		st.stagedTables = map[string]*mysqlStagedTable{}
+	}
+	entry := st.stagedTables[tbl]
+	if entry == nil {
+		if len(st.stagedTables) >= maxMySQLStagedTables {
+			return
+		}
+		entry = &mysqlStagedTable{isHex: isHex}
+		st.stagedTables[tbl] = entry
+	}
+	for _, ch := range chunks {
+		if st.stagedTotalBytes+len(ch) > maxMySQLStagedTotalBytes {
+			break
+		}
+		entry.buf.WriteString(ch)
+		entry.chunkCnt++
+		st.stagedTotalBytes += len(ch)
+	}
+}
+
+func (st *mysqlState) tryReassembleStagedBinary(sqlFull string) (magic, shaHex string, size uint64, urls []string, ok bool) {
+	var raw []byte
+
+	// Case 1: Inline hex literal in SELECT 0x... INTO DUMPFILE.
+	if hm := reMySQLInlineHex.FindStringSubmatch(sqlFull); hm != nil {
+		h := hm[1]
+		if h == "" {
+			h = hm[2]
+		}
+		if len(h)%2 == 0 {
+			if dec, err := hex.DecodeString(h); err == nil && len(dec) >= 16 {
+				raw = dec
+			}
+		}
+	}
+
+	// Case 2: Chunked INSERT staging table referenced by SELECT FROM_BASE64(GROUP_CONCAT(...)) / UNHEX(GROUP_CONCAT(...)) FROM <table>.
+	if len(raw) == 0 && len(st.stagedTables) > 0 {
+		var entry *mysqlStagedTable
+		if fm := reMySQLFromTable.FindStringSubmatch(sqlFull); fm != nil {
+			tbl := strings.ToLower(fm[1])
+			if dot := strings.LastIndexByte(tbl, '.'); dot >= 0 {
+				tbl = tbl[dot+1:]
+			}
+			entry = st.stagedTables[tbl]
+		}
+		if entry == nil && len(st.stagedTables) == 1 {
+			for _, e := range st.stagedTables {
+				entry = e
+			}
+		}
+		if entry != nil && entry.buf.Len() >= 32 {
+			combined := entry.buf.String()
+			wantHex := entry.isHex || (reMySQLUnhex.MatchString(sqlFull) && !reMySQLFromBase64.MatchString(sqlFull))
+			if wantHex && len(combined)%2 == 0 {
+				if dec, err := hex.DecodeString(combined); err == nil && len(dec) >= 16 {
+					raw = dec
+				}
+			}
+			if len(raw) == 0 {
+				raw = decodeBase64Lenient(combined)
+			}
+		}
+	}
+
+	// Case 3: Inline single-query FROM_BASE64('...') INTO DUMPFILE.
+	if len(raw) == 0 && reMySQLFromBase64.MatchString(sqlFull) {
+		for _, sm := range reMySQLSingleQuoted.FindAllStringSubmatch(sqlFull, 4) {
+			if dec := decodeBase64Lenient(sm[1]); len(dec) >= 16 {
+				raw = dec
+				break
+			}
+		}
+	}
+
+	if len(raw) < 16 {
+		return "", "", 0, nil, false
+	}
+	sum := sha256.Sum256(raw)
+	shaHex = hex.EncodeToString(sum[:])
+	magic = payload.SniffType(raw)
+	if magic == "" {
+		if isPrintableText(raw[:min(len(raw), 64)]) {
+			magic = "text"
+		} else {
+			magic = "binary"
+		}
+	}
+	urls = extractMySQLBinaryURLs(raw)
+	return magic, shaHex, uint64(len(raw)), urls, true
+}
+
+func isValidBase64Chars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=') {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeBase64Lenient(s string) []byte {
+	clean := strings.Map(func(r rune) rune {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '+' || r == '/' || r == '=' {
+			return r
+		}
+		return -1
+	}, s)
+	if len(clean) < 16 {
+		return nil
+	}
+	clean = strings.TrimRight(clean, "=")
+	if rem := len(clean) % 4; rem == 1 {
+		return nil
+	} else if rem > 0 {
+		clean += strings.Repeat("=", 4-rem)
+	}
+	dec, err := base64.StdEncoding.DecodeString(clean)
+	if err != nil {
+		return nil
+	}
+	return dec
+}
+
+func extractMySQLBinaryURLs(raw []byte) []string {
+	matches := reMySQLBinaryURL.FindAll(raw, 16)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range matches {
+		u := strings.TrimRight(string(m), ".,;:'\")]} ")
+		if len(u) < 10 || seen[u] {
+			continue
+		}
+		seen[u] = true
+		out = append(out, u)
+		if len(out) >= 8 {
+			break
+		}
 	}
 	return out
 }

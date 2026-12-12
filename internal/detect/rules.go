@@ -139,6 +139,7 @@ func All() []Rule {
 	rules = append(rules, dfirGapWave14Rules()...)
 	rules = append(rules, dfirGapWave15Rules()...)
 	rules = append(rules, dfirGapWave16Rules()...)
+	rules = append(rules, dfirGapWave17Rules()...)
 	return rules
 }
 

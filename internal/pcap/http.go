@@ -2,12 +2,15 @@ package pcap
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/zlib"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"mime"
@@ -690,6 +693,11 @@ func (a *analyzer) emitResponse(f *flow, m *msg, t time.Time) {
 	}
 	if m.captureRespText && len(m.respTextBuf) > 0 {
 		tx.RespBodyPreview = extractHTTPRespTextPreview(m.ctype, m.cenc, sig, m.respTextBuf)
+		if tx.CVEHint != "" || len(tx.RequestBodyIndicators) > 0 || strings.Contains(strings.ToLower(tx.URI), ".php") {
+			if dec := decodeCompressedBase64Response(m.respTextBuf); dec != "" {
+				tx.DecodedRespPreview = dec
+			}
+		}
 	}
 	a.an.HTTP = append(a.an.HTTP, tx)
 	objSample := m.objInspectBuf
@@ -836,6 +844,17 @@ func applyHTTPRequestDeepInspection(tx *HTTPTransaction, cookieHeader string, re
 		if inds := extractRequestBodyIndicators(tx.URI, reqBody); len(inds) > 0 {
 			tx.RequestBodyIndicators = inds
 		}
+		if agentID, cmdID, ok := detectHavocDemonFrame(reqBody, tx.RequestBodySize); ok {
+			tx.HavocAgentID = agentID
+			tx.HavocCommandID = cmdID
+			tx.RequestBodyIndicators = appendUniqueStr(tx.RequestBodyIndicators, "havoc_demon_beacon")
+		}
+	}
+	if isCVE20244577URI(tx.URI) {
+		if tx.CVEHint == "" {
+			tx.CVEHint = "CVE-2024-4577 (PHP-CGI Argument Injection)"
+		}
+		tx.RequestBodyIndicators = appendUniqueStr(tx.RequestBodyIndicators, "cve_2024_4577_php_cgi")
 	}
 	if cookieHeader != "" {
 		if info, ok := parseFlaskSessionCookies(cookieHeader, tx.URI); ok {
@@ -1832,4 +1851,109 @@ func (a *analyzer) emitMultipartUploads(f *flow, r *msg, status int, fallbackTim
 			break
 		}
 	}
+}
+
+func appendUniqueStr(list []string, s string) []string {
+	for _, existing := range list {
+		if existing == s {
+			return list
+		}
+	}
+	return append(list, s)
+}
+
+// detectHavocDemonFrame identifies Havoc C2 Demon HTTP/HTTPS request framing:
+// big-endian [size:4][magic=0xDEADBEEF:4][agent_id:4][command_id:4][payload...].
+// Both the total-length (size == bodySize) and payload-length (size == bodySize-4)
+// conventions are accepted when bounded and non-zero.
+func detectHavocDemonFrame(body []byte, bodySize uint64) (agentID, cmdID string, ok bool) {
+	if len(body) < 16 {
+		return "", "", false
+	}
+	magic := binary.BigEndian.Uint32(body[4:8])
+	if magic != 0xdeadbeef {
+		return "", "", false
+	}
+	pktSize := uint64(binary.BigEndian.Uint32(body[0:4]))
+	if pktSize < 12 || pktSize > 64<<20 {
+		return "", "", false
+	}
+	if bodySize > 0 && pktSize != bodySize && pktSize+4 != bodySize {
+		return "", "", false
+	}
+	ag := binary.BigEndian.Uint32(body[8:12])
+	cm := binary.BigEndian.Uint32(body[12:16])
+	return fmt.Sprintf("%08x", ag), fmt.Sprintf("%04x", cm), true
+}
+
+// isCVE20244577URI detects PHP-CGI Windows best-fit soft-hyphen argument
+// injection (CVE-2024-4577): %ADd / 0xAD + d paired with PHP-CGI RCE flags
+// such as allow_url_include or auto_prepend_file.
+func isCVE20244577URI(uri string) bool {
+	if uri == "" {
+		return false
+	}
+	low := strings.ToLower(uri)
+	hasSoftHyphenArg := strings.Contains(low, "%add") || strings.Contains(low, "%ad+d") || strings.Contains(low, "%ad%20d") || strings.Contains(uri, "\xadd")
+	if !hasSoftHyphenArg {
+		return false
+	}
+	return strings.Contains(low, "allow_url_include") ||
+		strings.Contains(low, "auto_prepend_file") ||
+		strings.Contains(low, "php://input") ||
+		strings.Contains(low, "cgi-bin/php") ||
+		strings.Contains(low, "php-cgi")
+}
+
+var reRespBase64Blob = regexp.MustCompile(`[A-Za-z0-9+/]{16,}={0,2}`)
+
+// decodeCompressedBase64Response checks whether an HTTP response body contains
+// a base64-encoded raw-deflate (PHP gzdeflate) or zlib (PHP gzcompress)
+// payload that decompresses to printable UTF-8 text.
+func decodeCompressedBase64Response(body []byte) string {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) < 16 || len(trimmed) > maxRespTextPreview {
+		return ""
+	}
+	matches := reRespBase64Blob.FindAll(trimmed, 8)
+	for _, m := range matches {
+		b64 := string(m)
+		if rem := len(b64) % 4; rem != 0 {
+			b64 += strings.Repeat("=", 4-rem)
+		}
+		raw, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil || len(raw) < 4 {
+			continue
+		}
+		// Try raw deflate (PHP gzdeflate) first, then zlib (PHP gzcompress).
+		if dec := tryInflatePrintable(raw, false); dec != "" {
+			return dec
+		}
+		if dec := tryInflatePrintable(raw, true); dec != "" {
+			return dec
+		}
+	}
+	return ""
+}
+
+func tryInflatePrintable(raw []byte, useZlib bool) string {
+	var r io.ReadCloser
+	if useZlib {
+		zr, err := zlib.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return ""
+		}
+		r = zr
+	} else {
+		r = flate.NewReader(bytes.NewReader(raw))
+	}
+	defer r.Close()
+	buf, err := io.ReadAll(io.LimitReader(r, maxFlaskDecompressed))
+	if err != nil && len(buf) == 0 {
+		return ""
+	}
+	if len(buf) < 4 || !isPrintableText(buf) {
+		return ""
+	}
+	return sanitizeHTTPBodyPreview(buf, maxRespTextPreview)
 }
