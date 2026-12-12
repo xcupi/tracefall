@@ -6,11 +6,17 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
-	defaultMaxHTTP2 = 20_000
-	maxHTTP2Buf     = 512 << 10
+	defaultMaxHTTP2       = 20_000
+	maxHTTP2Buf           = 512 << 10
+	maxHTTP2StreamDataCap = 64 << 10
+	maxHTTP2TotalDataCap  = 512 << 10
+	maxHTTP2ReqPreview    = 1024
+	maxHTTP2RespPreview   = 2048
 )
 
 var http2ClientPreface = []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
@@ -18,24 +24,34 @@ var http2ClientPreface = []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
 // HTTP2Record summarizes one HTTP/2 request/response stream observed either in
 // cleartext (h2c) or inside SSLKEYLOGFILE-decrypted TLS 1.3 traffic.
 type HTTP2Record struct {
-	Time           time.Time
-	Client         netip.Addr
-	Server         netip.Addr
-	ClientPort     uint16
-	ServerPort     uint16
-	StreamID       uint32
-	Method         string
-	Scheme         string
-	Authority      string
-	Path           string
-	UserAgent      string
-	ServerHeader   string
-	Status         string
-	DataBytes      uint64
-	Decrypted      bool
-	Reset          bool
-	ResetErrorCode uint32
-	ResetErrorName string
+	Time               time.Time
+	Client             netip.Addr
+	Server             netip.Addr
+	ClientPort         uint16
+	ServerPort         uint16
+	StreamID           uint32
+	Method             string
+	Scheme             string
+	Authority          string
+	Path               string
+	UserAgent          string
+	ServerHeader       string
+	Status             string
+	ContentType        string
+	ContentEncoding    string
+	RangeHeader        string
+	ContentRange       string
+	DataBytes          uint64
+	RequestBytes       uint64
+	ResponseBytes      uint64
+	RequestBodyPreview string
+	ResponsePreview    string
+	DisclosurePreview  string
+	NullByteCount      int
+	Decrypted          bool
+	Reset              bool
+	ResetErrorCode     uint32
+	ResetErrorName     string
 }
 
 // http2ErrorName returns the RFC 7540 §7 error code name.
@@ -187,6 +203,9 @@ func (a *analyzer) parseHTTP2Buffers(f *flow, cPlain, sPlain []byte, decrypted b
 	}
 
 	streams := map[uint32]*HTTP2Record{}
+	reqBufs := map[uint32][]byte{}
+	respBufs := map[uint32][]byte{}
+	totalBuffered := 0
 	var order []uint32
 	getStream := func(sid uint32) *HTTP2Record {
 		r := streams[sid]
@@ -230,7 +249,40 @@ func (a *analyzer) parseHTTP2Buffers(f *flow, cPlain, sPlain []byte, decrypted b
 			switch ftype {
 			case 0x0: // DATA
 				rec := getStream(sid)
-				rec.DataBytes += uint64(len(frame))
+				data := frame
+				if flags&0x08 != 0 && len(data) > 0 { // PADDED
+					padLen := int(data[0])
+					data = data[1:]
+					if padLen > 0 && padLen <= len(data) {
+						data = data[:len(data)-padLen]
+					} else if padLen > len(data) {
+						data = nil
+					}
+				}
+				rec.DataBytes += uint64(len(data))
+				if isClient {
+					rec.RequestBytes += uint64(len(data))
+					if len(data) > 0 && totalBuffered < maxHTTP2TotalDataCap && len(reqBufs[sid]) < maxHTTP2StreamDataCap {
+						rem := min(maxHTTP2StreamDataCap-len(reqBufs[sid]), maxHTTP2TotalDataCap-totalBuffered)
+						chunk := data
+						if len(chunk) > rem {
+							chunk = chunk[:rem]
+						}
+						reqBufs[sid] = append(reqBufs[sid], chunk...)
+						totalBuffered += len(chunk)
+					}
+				} else {
+					rec.ResponseBytes += uint64(len(data))
+					if len(data) > 0 && totalBuffered < maxHTTP2TotalDataCap && len(respBufs[sid]) < maxHTTP2StreamDataCap {
+						rem := min(maxHTTP2StreamDataCap-len(respBufs[sid]), maxHTTP2TotalDataCap-totalBuffered)
+						chunk := data
+						if len(chunk) > rem {
+							chunk = chunk[:rem]
+						}
+						respBufs[sid] = append(respBufs[sid], chunk...)
+						totalBuffered += len(chunk)
+					}
+				}
 			case 0x1: // HEADERS
 				rec := getStream(sid)
 				hdrBlock := frame
@@ -275,6 +327,22 @@ func (a *analyzer) parseHTTP2Buffers(f *flow, cPlain, sPlain []byte, decrypted b
 						if rec.Status == "" {
 							rec.Status = kv[1]
 						}
+					case "content-type":
+						if !isClient && rec.ContentType == "" {
+							rec.ContentType = kv[1]
+						}
+					case "content-encoding":
+						if !isClient && rec.ContentEncoding == "" {
+							rec.ContentEncoding = kv[1]
+						}
+					case "range":
+						if isClient && rec.RangeHeader == "" {
+							rec.RangeHeader = kv[1]
+						}
+					case "content-range":
+						if !isClient && rec.ContentRange == "" {
+							rec.ContentRange = kv[1]
+						}
 					}
 				}
 			case 0x3: // RST_STREAM (RFC 7540 §6.4)
@@ -305,6 +373,19 @@ func (a *analyzer) parseHTTP2Buffers(f *flow, cPlain, sPlain []byte, decrypted b
 		rec := streams[sid]
 		if rec.Method == "" && rec.Path == "" && rec.Authority == "" && rec.DataBytes == 0 && !rec.Reset {
 			continue
+		}
+		if rb := reqBufs[sid]; len(rb) > 0 {
+			rec.RequestBodyPreview = sanitizeHTTPBodyPreview(rb, maxHTTP2ReqPreview)
+		}
+		if sb := respBufs[sid]; len(sb) > 0 {
+			rec.NullByteCount = bytes.Count(sb, []byte{0})
+			rec.ResponsePreview = extractHTTPRespTextPreview(rec.ContentType, rec.ContentEncoding, "", sb)
+			if rec.ResponsePreview == "" && (rec.ContentEncoding == "" || strings.EqualFold(rec.ContentEncoding, "identity")) {
+				rec.ResponsePreview = sanitizeHTTPBodyPreview(sb, maxHTTP2RespPreview)
+			}
+			if rec.ContentEncoding == "" || strings.EqualFold(rec.ContentEncoding, "identity") {
+				rec.DisclosurePreview = extractHTTP2DisclosurePreview(sb, maxHTTP2RespPreview)
+			}
 		}
 		a.an.HTTP2 = append(a.an.HTTP2, *rec)
 		// Also check for DNS-over-HTTPS over HTTP/2!
@@ -508,4 +589,100 @@ func (d *hpackDecoder) decode(b []byte) [][2]string {
 // directly without cross-frame dynamic table state.
 func decodeHPACKLite(b []byte) [][2]string {
 	return newHPACKDecoder(4096).decode(b)
+}
+
+var http2DisclosureAnchors = [][]byte{
+	[]byte("<configuration>"),
+	[]byte("<appsettings>"),
+	[]byte("<connectionstrings>"),
+	[]byte("<machinekey"),
+	[]byte("-----begin "),
+	[]byte("authorization: bearer "),
+	[]byte("authorization: basic "),
+	[]byte("aws_secret_access_key"),
+	[]byte("x-api-key:"),
+	[]byte("db_password"),
+	[]byte("private_key"),
+}
+
+// extractHTTP2DisclosurePreview scans a bounded server DATA payload for high-value
+// configuration, credential, or memory-disclosure anchors (such as server XML
+// configuration files or private keys leaked inside HTTP/2 206 Partial Content
+// out-of-bounds reads) and returns a sanitized printable excerpt starting near
+// the earliest anchor. Returns "" for ordinary web assets and binary containers.
+func extractHTTP2DisclosurePreview(raw []byte, limit int) string {
+	if len(raw) == 0 || limit <= 0 {
+		return ""
+	}
+	binaryPrefixes := [][]byte{
+		{0x4d, 0x5a, 0x90},                   // PE MZ
+		{0x7f, 'E', 'L', 'F'},                // ELF
+		{'P', 'K', 0x03, 0x04},               // ZIP
+		{0x1f, 0x8b},                         // GZIP
+		{'R', 'a', 'r', '!'},                 // RAR
+		{'7', 'z', 0xbc, 0xaf, 0x27, 0x1c},   // 7z
+		{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1}, // OLE2
+		{0x89, 'P', 'N', 'G'},                // PNG
+		{0xff, 0xd8, 0xff},                   // JPEG
+		{'G', 'I', 'F', '8'},                 // GIF
+	}
+	for _, pfx := range binaryPrefixes {
+		if bytes.HasPrefix(raw, pfx) {
+			return ""
+		}
+	}
+	scan := raw
+	if len(scan) > maxHTTP2StreamDataCap {
+		scan = scan[:maxHTTP2StreamDataCap]
+	}
+	lower := bytes.ToLower(scan)
+	hit := -1
+	for _, anchor := range http2DisclosureAnchors {
+		if idx := bytes.Index(lower, anchor); idx >= 0 && (hit < 0 || idx < hit) {
+			hit = idx
+		}
+	}
+	if hit < 0 {
+		return ""
+	}
+	// Walk backward up to 64 bytes along contiguous printable text so an XML
+	// declaration immediately preceding <configuration> stays intact.
+	start := hit
+	for step := 0; step < 64 && start > 0; step++ {
+		c := scan[start-1]
+		if (c >= 0x20 && c < 0x7f) || c == '\t' || c == '\r' || c == '\n' {
+			start--
+		} else {
+			break
+		}
+	}
+	b := scan[start:]
+	var out bytes.Buffer
+	out.Grow(min(len(b), limit))
+	nonPrintRun := 0
+	for len(b) > 0 && out.Len() < limit {
+		r, size := utf8.DecodeRune(b)
+		if r == utf8.RuneError && size == 1 {
+			nonPrintRun++
+			if out.Len() >= 64 && nonPrintRun >= 32 {
+				break
+			}
+			b = b[1:]
+			continue
+		}
+		if r == '\t' || r == '\r' || r == '\n' || (r >= 0x20 && r != 0x7f && unicode.IsPrint(r)) {
+			nonPrintRun = 0
+			if out.Len()+size > limit {
+				break
+			}
+			out.WriteRune(r)
+		} else {
+			nonPrintRun++
+			if out.Len() >= 64 && nonPrintRun >= 32 {
+				break
+			}
+		}
+		b = b[size:]
+	}
+	return strings.TrimSpace(out.String())
 }

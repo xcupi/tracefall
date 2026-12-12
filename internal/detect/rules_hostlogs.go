@@ -316,6 +316,12 @@ func (r webAttackIndicators) Evaluate(events []model.Event) []model.Finding {
 			sev = model.SeverityLow
 		case webattack.Shellshock, webattack.TemplateInjection, webattack.MiddlewareBypass, webattack.AuthBypassWebshell:
 			sev = model.SeverityHigh
+		case webattack.ASPNetCodeInjection:
+			sev = model.SeverityHigh
+			conf = model.ConfidenceMedium
+			if any2xx {
+				conf = model.ConfidenceHigh
+			}
 		case webattack.CrossSiteScripting:
 			if any2xx || len(reqs) >= 3 {
 				sev = model.SeverityHigh

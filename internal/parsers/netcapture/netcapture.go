@@ -919,6 +919,9 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		if rs.CommandsSample != "" {
 			ex["shell_commands_sample"] = rs.CommandsSample
 		}
+		if rs.OutputSample != "" {
+			ex["shell_output_sample"] = rs.OutputSample
+		}
 		b.add(model.Event{
 			Timestamp:       rs.Time.UTC(),
 			EventType:       eventTCPReverseShell,
@@ -972,6 +975,36 @@ func mapAnalysis(an *pcap.Analysis, source string) parsers.ParseResult {
 		if h2.Reset {
 			ex["http2_reset_error_code"] = strconv.FormatUint(uint64(h2.ResetErrorCode), 10)
 			ex["http2_reset_error"] = h2.ResetErrorName
+		}
+		if h2.ContentType != "" {
+			ex["content_type"] = h2.ContentType
+		}
+		if h2.ContentEncoding != "" {
+			ex["content_encoding"] = h2.ContentEncoding
+		}
+		if h2.RangeHeader != "" {
+			ex["range_header"] = h2.RangeHeader
+		}
+		if h2.ContentRange != "" {
+			ex["content_range"] = h2.ContentRange
+		}
+		if h2.RequestBytes > 0 {
+			ex["request_bytes"] = strconv.FormatUint(h2.RequestBytes, 10)
+		}
+		if h2.ResponseBytes > 0 {
+			ex["response_bytes"] = strconv.FormatUint(h2.ResponseBytes, 10)
+		}
+		if h2.RequestBodyPreview != "" {
+			ex["request_body_preview"] = h2.RequestBodyPreview
+		}
+		if h2.ResponsePreview != "" {
+			ex["response_preview"] = h2.ResponsePreview
+		}
+		if h2.DisclosurePreview != "" {
+			ex["disclosure_preview"] = h2.DisclosurePreview
+		}
+		if h2.NullByteCount > 0 {
+			ex["response_null_bytes"] = strconv.Itoa(h2.NullByteCount)
 		}
 		summary := fmt.Sprintf("HTTP/2 stream=%d %s %s%s status=%s bytes=%d", h2.StreamID, h2.Method, h2.Authority, h2.Path, h2.Status, h2.DataBytes)
 		if h2.Reset {

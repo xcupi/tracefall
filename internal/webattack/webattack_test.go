@@ -217,6 +217,23 @@ func TestIsTomcatManagerDeploy(t *testing.T) {
 	}
 }
 
+func TestClassifyASPNetCodeInjection(t *testing.T) {
+	payload := `/(X(A))/:%E2%80%9D,1)%E2%80%A8Shared%20Sub%20New%E2%80%A8Dim%20c=HttpContext.Current%E2%80%A8Dim%20i%20As%20New%20Diagnostics.ProcessStartInfo(%E2%80%9Ccmd.exe%E2%80%9D,c.Request.Headers(%E2%80%9CX-Cmd%E2%80%9D))%E2%80%A8End%20Sub/default.aspx`
+	cats := Classify(payload, "")
+	if !contains(cats, ASPNetCodeInjection) {
+		t.Fatalf("expected %s in categories, got %v", ASPNetCodeInjection, cats)
+	}
+	techs := Techniques(ASPNetCodeInjection)
+	if !contains(techs, "T1190") || !contains(techs, "T1059") {
+		t.Errorf("unexpected techniques for %s: %v", ASPNetCodeInjection, techs)
+	}
+
+	benign := `/(S(lit3py55t21z5v55vlm25s55))/default.aspx?page=2`
+	if got := Classify(benign, "Mozilla/5.0"); contains(got, ASPNetCodeInjection) {
+		t.Errorf("benign ASP.NET cookieless session URL triggered FP: %v", got)
+	}
+}
+
 func contains(l []string, s string) bool {
 	for _, x := range l {
 		if x == s {

@@ -37,6 +37,7 @@ const (
 	PHPCGIExploit       = "php_cgi_exploitation"
 	CredentialStuffing  = "credential_stuffing"
 	RESTBatchAbuse      = "rest_batch_abuse"
+	ASPNetCodeInjection = "aspnet_code_injection"
 )
 
 // Techniques returns the ATT&CK techniques a category corresponds to.
@@ -58,6 +59,8 @@ func Techniques(category string) []string {
 		return []string{"T1110.001"}
 	case RESTBatchAbuse:
 		return []string{"T1190"}
+	case ASPNetCodeInjection:
+		return []string{"T1190", "T1059"}
 	default:
 		return []string{"T1190"}
 	}
@@ -99,6 +102,8 @@ func Label(category string) string {
 		return "web login brute-force / credential stuffing"
 	case RESTBatchAbuse:
 		return "WordPress REST API batch endpoint abuse (HTTP 207 Multi-Status)"
+	case ASPNetCodeInjection:
+		return "ASP.NET dynamic compilation code injection"
 	}
 	return category
 }
@@ -171,6 +176,16 @@ var phpCGIExploitPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(?:php://(?:input|filter)|expect://|data://text/plain)`),
 	regexp.MustCompile(`(?i)/cgi-bin/(?:php(?:-cgi|\d)?(?:\.exe)?|bash|sh|dash|ksh|cmd(?:\.exe)?|test-cgi|printenv)(?:[/?#\s]|$)`),
 	regexp.MustCompile(`(?i)php(?:-cgi|\d)?(?:\.exe)?\?[^#]*(?:-d\b|\xad\s*d\b)`),
+}
+
+// aspNetCodeInjectionPatterns match classic ASP.NET System.Web dynamic
+// compilation code-injection payloads delivered via URL/cookieless-session
+// modifiers and Unicode line/paragraph separators (U+2028 / U+2029) or
+// embedded .NET process-execution constructs.
+var aspNetCodeInjectionPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)/\(\s*[XSAF]\([^)]*\)\s*\)/[^\s]*(?:\x{2028}|\x{2029}|diagnostics\.process(?:startinfo|\.start)|httpcontext\.current|shared\s+sub\s+new)`),
+	regexp.MustCompile(`(?i)(?:diagnostics\.processstartinfo|diagnostics\.process\.start|system\.diagnostics\.process).*(?:\.aspx|\.ashx|\.asmx|\.axd|\x{2028}|\x{2029})`),
+	regexp.MustCompile(`(?i)httpcontext\.current[^\r\n]*(?:response\.addheader|request\.headers|processstartinfo)`),
 }
 
 // sensitiveAdminPath matches sensitive administrative endpoints used in
@@ -281,6 +296,12 @@ func ClassifyRequest(uri, userAgent, referrer string, extra ...string) []string 
 	for _, re := range phpCGIExploitPatterns {
 		if re.MatchString(decoded) || (decodedRef != "" && re.MatchString(decodedRef)) {
 			found[PHPCGIExploit] = true
+			break
+		}
+	}
+	for _, re := range aspNetCodeInjectionPatterns {
+		if re.MatchString(decoded) {
+			found[ASPNetCodeInjection] = true
 			break
 		}
 	}

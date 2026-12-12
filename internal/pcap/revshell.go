@@ -17,6 +17,7 @@ const (
 	maxRevShellPendingSegs = 8
 	maxRevShellBannerBytes = 256
 	maxRevShellCmdBytes    = 512
+	maxRevShellOutputBytes = 2048
 )
 
 // ReverseShellRecord describes a cleartext interactive shell session detected
@@ -31,6 +32,7 @@ type ReverseShellRecord struct {
 	OSHint         string // "windows" or "linux"
 	Banner         string // detected shell banner or prompt (<= 256 bytes)
 	CommandsSample string // extracted interactive command(s) (<= 512 bytes)
+	OutputSample   string // bounded cleartext shell stdout/session output (<= 2048 bytes)
 }
 
 type revShellSpan struct {
@@ -251,6 +253,7 @@ func (a *analyzer) flushRevShell(f *flow) {
 		OSHint:         best.osHint,
 		Banner:         clipBounded(best.banner, maxRevShellBannerBytes),
 		CommandsSample: clipBounded(best.commands, maxRevShellCmdBytes),
+		OutputSample:   clipBounded(best.output, maxRevShellOutputBytes),
 	})
 }
 
@@ -259,6 +262,7 @@ type shellMatch struct {
 	osHint    string
 	banner    string
 	commands  string
+	output    string
 	firstTime time.Time
 }
 
@@ -425,12 +429,14 @@ func matchShellOrientation(bannerDir, cmdDir *revShellDir) shellMatch {
 
 	cmdSample := strings.Join(cmds, "; ")
 	cmdSample = clipBounded(cmdSample, maxRevShellCmdBytes)
+	outSample := cleanMultilineShellOutput(bText, maxRevShellOutputBytes)
 
 	return shellMatch{
 		score:     score,
 		osHint:    osHint,
 		banner:    banner,
 		commands:  cmdSample,
+		output:    outSample,
 		firstTime: firstTime,
 	}
 }
@@ -707,4 +713,69 @@ func cleanSingleLine(s string, maxLen int) string {
 	}
 	res := strings.TrimSpace(out.String())
 	return clipBounded(res, maxLen)
+}
+
+// cleanMultilineShellOutput strips ANSI CSI escape sequences and non-printable
+// control characters from interactive shell stdout while preserving line breaks
+// so analysts can inspect command results (e.g. whoami, configuration dumps,
+// query counts) directly from the captured session.
+func cleanMultilineShellOutput(s string, maxLen int) string {
+	if s == "" || maxLen <= 0 {
+		return ""
+	}
+	var out strings.Builder
+	if len(s) < maxLen {
+		out.Grow(len(s))
+	} else {
+		out.Grow(maxLen)
+	}
+	prevBlank := false
+	lineHasContent := false
+	for i := 0; i < len(s) && out.Len() < maxLen+16; {
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && j < i+16 && (s[j] < 0x40 || s[j] > 0x7e) {
+				j++
+			}
+			if j < len(s) {
+				i = j + 1
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			i++
+			continue
+		}
+		switch {
+		case r == '\r':
+			if i+1 < len(s) && s[i+1] == '\n' {
+				i++
+			}
+			if lineHasContent {
+				out.WriteByte('\n')
+				lineHasContent = false
+				prevBlank = false
+			} else if !prevBlank && out.Len() > 0 {
+				out.WriteByte('\n')
+				prevBlank = true
+			}
+		case r == '\n':
+			if lineHasContent {
+				out.WriteByte('\n')
+				lineHasContent = false
+				prevBlank = false
+			} else if !prevBlank && out.Len() > 0 {
+				out.WriteByte('\n')
+				prevBlank = true
+			}
+		case r == '\t' || (r >= 0x20 && r != 0x7f && unicode.IsPrint(r)):
+			out.WriteRune(r)
+			if !unicode.IsSpace(r) {
+				lineHasContent = true
+			}
+		}
+		i += size
+	}
+	return clipBounded(strings.TrimSpace(out.String()), maxLen)
 }

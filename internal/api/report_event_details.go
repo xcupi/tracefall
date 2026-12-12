@@ -37,6 +37,10 @@ func reportEventDetails(e model.Event) []report.KV {
 		// sql_statement is deliberately absent: statement text can carry data no
 		// pattern recognizes. It stays in raw evidence, cited by sql_record_sha256.
 		keys = append(keys, "sql_evidence_form", "sql_instance", "sql_action", "sql_outcome", "sql_outcome_basis", "sql_principal", "sql_client_ip", "sql_client_hostname", "sql_client_application", "sql_database", "sql_object", "sql_session_id", "sql_fragment_note", "sql_record_sha256")
+	case model.EventNetworkHTTP2:
+		keys = append(keys, "http2_stream_id", "method", "authority", "path", "status", "range_header", "content_type", "data_bytes", "decrypted", "http2_reset", "http2_reset_error", "response_null_bytes", "disclosure_preview")
+	case "tcp_reverse_shell":
+		keys = append(keys, "shell_os_hint", "client_port", "server_port", "shell_banner", "shell_commands_sample", "shell_output_sample")
 	}
 	var out []report.KV
 	for _, k := range keys {

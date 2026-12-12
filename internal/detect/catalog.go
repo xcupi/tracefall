@@ -1887,6 +1887,14 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Routine HTTP/2 GET requests to named domains on ports 80/443 are excluded. Modern C2 frameworks increasingly leverage HTTP/2 multiplexing to blend with legitimate web traffic.",
 		Techniques: []string{"T1071.001", "T1041"},
 	},
+	"net-pcap-http2-range-memory-disclosure": {
+		Title:        "HTTP/2 range out-of-bounds read or server configuration disclosure",
+		Detects:      "Dissected HTTP/2 streams exhibiting multi-range HTTP 206 Partial Content out-of-bounds reads (multipart/byteranges responses exceeding baseline 200 OK resource sizes or carrying embedded NUL-byte memory padding) or leaked server configuration/secret markers in decrypted DATA frames.",
+		BaseSeverity: "high", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Escalates:  []string{"Confirmed sensitive configuration, connection-string, or key material extracted from response DATA frames (severity to critical)"},
+		Basis:      "Ordinary single-range media streaming and benign static assets are excluded. Multi-range 206 requests returning NUL-padded memory or oversized multipart/byteranges responses indicate HTTP server/kernel out-of-bounds memory disclosure exploitation.",
+		Techniques: []string{"T1190", "T1005"},
+	},
 	"mobile-ios-shutdown-log-spyware-anomaly": {
 		Title:        "Anomalous iOS shutdown.log process path (spyware persistence indicator)",
 		Detects:      "iOS diagnostics shutdown.log records reporting lingering pre-shutdown processes executing from non-standard staging directories (/private/var/db/, /private/var/tmp/, /private/var/root/, /tmp/, or Mobile/Library/Caches).",

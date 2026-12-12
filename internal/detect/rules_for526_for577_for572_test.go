@@ -104,4 +104,23 @@ func TestFOR526_FOR577_FOR572_Rules_PositiveAndAntiFP(t *testing.T) {
 	}); len(got) != 1 || got[0].Severity != model.SeverityHigh {
 		t.Fatalf("expected high HTTP/2 C2 finding, got %+v", got)
 	}
+
+	// 9. FOR572 HTTP/2 Range OOB-read / memory disclosure
+	rH2Leak := netPCAPHTTP2RangeMemoryDisclosure{}
+	if got := rH2Leak.Evaluate([]model.Event{
+		{ID: "h2b1", EventType: model.EventNetworkHTTP2, Timestamp: ts, NetworkSource: "192.0.2.10", NetworkDest: "10.0.0.5", NetworkDestPort: 443, Extra: map[string]string{"method": "GET", "path": "/assets/manual.pdf", "status": "206", "range_header": "bytes=0-65535", "content_type": "application/pdf", "data_bytes": "65536"}},
+	}); len(got) != 0 {
+		t.Fatalf("benign single-range HTTP/2 206 triggered FP: %+v", got)
+	}
+	if got := rH2Leak.Evaluate([]model.Event{
+		{ID: "h2p1", EventType: model.EventNetworkHTTP2, Timestamp: ts, NetworkSource: "198.51.100.44", NetworkDest: "10.0.0.5", NetworkDestPort: 443, Extra: map[string]string{"method": "GET", "path": "/index.html", "status": "200", "data_bytes": "9101"}},
+		{ID: "h2p2", EventType: model.EventNetworkHTTP2, Timestamp: ts, NetworkSource: "198.51.100.44", NetworkDest: "10.0.0.5", NetworkDestPort: 443, Extra: map[string]string{"method": "GET", "path": "/index.html", "status": "206", "range_header": "bytes=9101-,512-", "content_type": "multipart/byteranges; boundary=X", "data_bytes": "17957", "response_null_bytes": "24"}},
+	}); len(got) != 1 || got[0].Severity != model.SeverityHigh {
+		t.Fatalf("expected high HTTP/2 206 multi-range OOB-read finding, got %+v", got)
+	}
+	if got := rH2Leak.Evaluate([]model.Event{
+		{ID: "h2l1", EventType: model.EventNetworkHTTP2, Timestamp: ts, NetworkSource: "198.51.100.44", NetworkDest: "10.0.0.5", NetworkDestPort: 443, Extra: map[string]string{"method": "GET", "path": "/index.html", "status": "206", "range_header": "bytes=9101-,4096-", "content_type": "multipart/byteranges; boundary=X", "data_bytes": "14376", "response_null_bytes": "1732", "disclosure_preview": "<configuration><connectionStrings><add name=\"App\" connectionString=\"Server=db01;Password=Secret123!\" /></connectionStrings></configuration>"}},
+	}); len(got) != 1 || got[0].Severity != model.SeverityCritical {
+		t.Fatalf("expected critical HTTP/2 config disclosure finding, got %+v", got)
+	}
 }

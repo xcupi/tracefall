@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"tracefall/internal/cmdsem"
 	"tracefall/internal/model"
 )
 
@@ -21,6 +22,7 @@ func for526For577For572Rules() []Rule {
 		netPCAPSocksOrWireGuardPivotTunnel{},
 		netPCAPTransferredExecutableOrMasquerade{},
 		netPCAPHTTP2SuspiciousC2OrExfil{},
+		netPCAPHTTP2RangeMemoryDisclosure{},
 	}
 }
 
@@ -652,6 +654,127 @@ func (r netPCAPHTTP2SuspiciousC2OrExfil) Evaluate(events []model.Event) []model.
 		)
 		out = append(out, newFinding(evs[0].CaseID, r.ID(), title, sev, model.ConfidenceHigh,
 			desc, []string{"T1071.001", "T1041"}, evs))
+	}
+	return out
+}
+
+// ---------- 9. FOR572: PCAP HTTP/2 Partial-Content Range OOB-Read / Memory Disclosure ----------
+
+type netPCAPHTTP2RangeMemoryDisclosure struct{}
+
+func (netPCAPHTTP2RangeMemoryDisclosure) ID() string {
+	return "net-pcap-http2-range-memory-disclosure"
+}
+
+func (netPCAPHTTP2RangeMemoryDisclosure) Inputs() model.EventFilter {
+	return model.EventFilter{Types: []string{model.EventNetworkHTTP2}}
+}
+
+var http2MultiRangeOOBRe = regexp.MustCompile(`(?i)bytes\s*=\s*\d+-\s*,\s*\d+-`)
+
+func (r netPCAPHTTP2RangeMemoryDisclosure) Evaluate(events []model.Event) []model.Finding {
+	h2Events := byType(events, model.EventNetworkHTTP2)
+	if len(h2Events) == 0 {
+		return nil
+	}
+
+	// Track baseline 200 OK response size per (client, server, port, path) so
+	// oversized 206 Partial Content responses for the same resource stand out.
+	type pathKey struct {
+		src, dst string
+		port     int
+		path     string
+	}
+	baseline200 := map[pathKey]uint64{}
+	for _, e := range h2Events {
+		if strings.TrimSpace(e.Extra["status"]) != "200" {
+			continue
+		}
+		sz, _ := strconv.ParseUint(e.Extra["data_bytes"], 10, 64)
+		if sz == 0 {
+			continue
+		}
+		pk := pathKey{e.NetworkSource, e.NetworkDest, e.NetworkDestPort, strings.TrimSpace(e.Extra["path"])}
+		if prev, ok := baseline200[pk]; !ok || sz < prev {
+			baseline200[pk] = sz
+		}
+	}
+
+	byFlow := map[string][]model.Event{}
+	reasonsByKey := map[string]map[string]bool{}
+	critByKey := map[string]bool{}
+	sampleByKey := map[string]string{}
+
+	for _, e := range h2Events {
+		status := strings.TrimSpace(e.Extra["status"])
+		p := strings.TrimSpace(e.Extra["path"])
+		rangeHdr := strings.TrimSpace(e.Extra["range_header"])
+		ctype := strings.ToLower(strings.TrimSpace(e.Extra["content_type"]))
+		disclosure := strings.TrimSpace(e.Extra["disclosure_preview"])
+		nullBytes, _ := strconv.Atoi(e.Extra["response_null_bytes"])
+		dataBytes, _ := strconv.ParseUint(e.Extra["data_bytes"], 10, 64)
+
+		var reasons []string
+		isCrit := false
+
+		if disclosure != "" && (status == "206" || nullBytes > 0 || !strings.HasSuffix(strings.ToLower(p), ".xml")) {
+			reasons = append(reasons, fmt.Sprintf("sensitive configuration/memory content leaked in HTTP/2 %s response for %q", orDash(status), orDash(p)))
+			isCrit = true
+		}
+
+		if status == "206" && http2MultiRangeOOBRe.MatchString(rangeHdr) {
+			pk := pathKey{e.NetworkSource, e.NetworkDest, e.NetworkDestPort, p}
+			baseSz := baseline200[pk]
+			if nullBytes >= 16 {
+				reasons = append(reasons, fmt.Sprintf("HTTP/2 206 multi-range request (%s) returned %d NUL bytes (OOB memory read indicator)", rangeHdr, nullBytes))
+			} else if strings.Contains(ctype, "multipart/byteranges") && baseSz > 0 && dataBytes > baseSz {
+				reasons = append(reasons, fmt.Sprintf("HTTP/2 206 multipart/byteranges response (%d bytes) exceeded 200 OK resource size (%d bytes) for %q", dataBytes, baseSz, p))
+			}
+		}
+
+		if len(reasons) == 0 {
+			continue
+		}
+
+		k := e.NetworkSource + "|" + e.NetworkDest + "|" + strconv.Itoa(e.NetworkDestPort)
+		byFlow[k] = append(byFlow[k], e)
+		if reasonsByKey[k] == nil {
+			reasonsByKey[k] = map[string]bool{}
+		}
+		for _, rs := range reasons {
+			reasonsByKey[k][rs] = true
+		}
+		if isCrit {
+			critByKey[k] = true
+		}
+		if disclosure != "" && sampleByKey[k] == "" {
+			sampleByKey[k] = truncate(cmdsem.Redact(disclosure), 240)
+		}
+	}
+
+	keys := make([]string, 0, len(byFlow))
+	for k := range byFlow {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var out []model.Finding
+	for _, k := range keys {
+		evs := byFlow[k]
+		sev := model.SeverityHigh
+		if critByKey[k] {
+			sev = model.SeverityCritical
+		}
+		title := fmt.Sprintf("HTTP/2 range out-of-bounds read or memory disclosure (%s -> %s:%d)", orDash(evs[0].NetworkSource), orDash(evs[0].NetworkDest), evs[0].NetworkDestPort)
+		desc := fmt.Sprintf(
+			"Detected %d HTTP/2 stream(s) between %s and %s:%d (%s) exhibiting partial-content range out-of-bounds read or server configuration/memory disclosure: %s.",
+			len(evs), orDash(evs[0].NetworkSource), orDash(evs[0].NetworkDest), evs[0].NetworkDestPort, formatEventsSpan(evs), strings.Join(sortedKeys(reasonsByKey[k]), "; "),
+		)
+		if sampleByKey[k] != "" {
+			desc += fmt.Sprintf(" Redacted disclosure excerpt: %q.", sampleByKey[k])
+		}
+		out = append(out, newFinding(evs[0].CaseID, r.ID(), title, sev, model.ConfidenceHigh,
+			desc, []string{"T1190", "T1005"}, evs))
 	}
 	return out
 }
