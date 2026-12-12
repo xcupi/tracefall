@@ -234,6 +234,32 @@ func TestClassifyASPNetCodeInjection(t *testing.T) {
 	}
 }
 
+func TestBenignStaticRelativePathNotFlaggedAsTraversal(t *testing.T) {
+	benignURLs := []string{
+		"/assets/css/../../images/overlay.png",
+		"/static/styles/v2/../../img/background.jpg",
+		"/themes/default/css/../fonts/icons.woff2?v=1.2",
+	}
+	for _, u := range benignURLs {
+		if cats := Classify(u, "Mozilla/5.0"); contains(cats, PathTraversal) {
+			t.Errorf("benign in-root static asset %q triggered PathTraversal FP: %v", u, cats)
+		}
+	}
+
+	maliciousURLs := []string{
+		"/assets/../../../etc/passwd",
+		"/assets/css/../../admin/config.php",
+		"/download?file=../../images/overlay.png",
+		`/assets/css/..\..\images\overlay.png`,
+		"/../../images/overlay.png",
+	}
+	for _, u := range maliciousURLs {
+		if cats := Classify(u, "Mozilla/5.0"); !contains(cats, PathTraversal) {
+			t.Errorf("malicious traversal %q was NOT flagged as PathTraversal: %v", u, cats)
+		}
+	}
+}
+
 func contains(l []string, s string) bool {
 	for _, x := range l {
 		if x == s {

@@ -34,6 +34,7 @@ func dfirGapWave4Rules() []Rule {
 		emailPhishingAttachmentOrSmugglingRule{},
 		standaloneMaliciousScriptOrPlasmoidRule{},
 		webrootWebshellOrHTMLSmugglingRule{},
+		webshellConfirmedTrafficAndC2Rule{},
 		wmiRepositorySuspiciousPersistenceRule{},
 		ntfsHiddenADSPayloadRule{},
 		networkLDAPADReconOrModifyRule{},

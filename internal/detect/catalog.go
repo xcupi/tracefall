@@ -2193,6 +2193,13 @@ var ruleDocs = map[string]RuleDoc{
 		Basis:      "Strict gating ensures routine CMS/framework source files produce zero alerts while surfacing rogue webshells and smuggling pages.",
 		Techniques: []string{"T1505.003", "T1027.006"},
 	},
+	"webshell-confirmed-traffic-and-c2": {
+		Title:        "Confirmed active HTTP traffic and C2 execution against a detected webshell",
+		Detects:      "Cross-artifact correlation linking a statically confirmed server-side webshell file (EventWebShellFile) with HTTP requests targeting that script in network captures or web server logs, including safe decryption of Weevely-family XOR+zlib+Base64 C2 payloads when key material is recovered from the webshell source.",
+		BaseSeverity: "critical", BaseConfidence: "high", MaxSeverity: "critical", MaxConfidence: "high",
+		Basis:      "Requires both a statically confirmed server-side webshell artifact and matching HTTP requests to that script path, eliminating false positives while confirming active remote exploitation.",
+		Techniques: []string{"T1505.003", "T1059"},
+	},
 	"wmi-repository-suspicious-persistence": {
 		Title:        "Suspicious WMI permanent event consumer in OBJECTS.DATA",
 		Detects:      "A WMI Repository snapshot (OBJECTS.DATA) containing a CommandLineEventConsumer or ActiveScriptEventConsumer whose projected command line or script body invokes scripting interpreters, encoded PowerShell, LOLBins, or user-writable staging paths.",

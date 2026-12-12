@@ -132,7 +132,6 @@ var urlPatterns = []pattern{
 	p(SQLInjection, `;\s*(?:drop|insert|update|delete|alter|truncate)\s+\w`),
 	p(SQLInjection, `\bchar\(\s*\d+(?:\s*,\s*\d+)+\s*\)`),
 	p(SQLInjection, `0x[0-9a-f]{8,}`),
-	p(PathTraversal, `(?:\.\.[/\\]){2,}|(?:^|[/\\=])\.\.[/\\]`),
 	p(PathTraversal, `/etc/(?:passwd|shadow|group|hosts)\b|/proc/self/|boot\.ini|win\.ini|\\windows\\system32|c:[/\\]windows`),
 	p(PathTraversal, `/public/plugins/[^?#]*(?:\.\.|/(?:etc/passwd|conf/defaults\.ini|[^/?#]*\.ini)\b)`),
 	p(PathTraversal, `(?:^|[/\\])conf/(?:defaults|custom|grafana)\.ini\b`),
@@ -144,6 +143,12 @@ var urlPatterns = []pattern{
 	p(CommandInjection, `\(\)\s*\{\s*[:\w]*;?\s*\}\s*;`), // () { :;}; (shellshock)
 	p(CrossSiteScripting, `<\s*script|javascript:|\bon(?:error|load|mouseover|focus)\s*=|<\s*(?:img|svg|iframe)[^>]*\s(?:src|onload)|\bdocument\.(?:cookie|domain|write\s*\()|\balert\s*\(`),
 }
+
+// dotDotTraversalRe matches relative directory-traversal sequences ("../" or
+// "..\"). Evaluated with benign static-asset root-containment filtering in
+// ClassifyRequest so ordinary CSS/browser relative image URLs such as
+// "/assets/css/../../images/bg.jpg" do not trigger false positives.
+var dotDotTraversalRe = regexp.MustCompile(`(?i)(?:\.\.[/\\]){2,}|(?:^|[/\\=])\.\.[/\\]`)
 
 // xssPattern matches cross-site scripting constructs in decoded request URLs
 // and referrers.
@@ -266,6 +271,9 @@ func ClassifyRequest(uri, userAgent, referrer string, extra ...string) []string 
 		if pt.re.MatchString(decoded) {
 			found[pt.category] = true
 		}
+	}
+	if !found[PathTraversal] && dotDotTraversalRe.MatchString(decoded) && !isBenignNormalizedStaticPath(decoded) {
+		found[PathTraversal] = true
 	}
 	path := decoded
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
@@ -453,6 +461,58 @@ func IsTomcatManagerDeploy(method, uri, status string) bool {
 		return strings.Contains(path, "/manager/text/deploy")
 	}
 	return false
+}
+
+var benignStaticAssetExts = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".svg": true,
+	".webp": true, ".ico": true, ".woff": true, ".woff2": true, ".ttf": true,
+	".eot": true, ".otf": true, ".css": true, ".js": true, ".map": true,
+}
+
+// isBenignNormalizedStaticPath reports whether a decoded request URI containing
+// "../" is an ordinary in-root relative static asset reference (for example,
+// "/assets/css/../../images/bg.jpg" resolving cleanly to "/images/bg.jpg").
+// Query-parameter traversal, backslash traversal, web-root escapes, and
+// non-static targets always return false.
+func isBenignNormalizedStaticPath(decoded string) bool {
+	if decoded == "" || strings.ContainsAny(decoded, "\\\x00") {
+		return false
+	}
+	pathPart := decoded
+	if idx := strings.IndexAny(decoded, "?#"); idx >= 0 {
+		if strings.Contains(decoded[idx:], "..") {
+			return false
+		}
+		pathPart = decoded[:idx]
+	}
+	if !strings.HasPrefix(pathPart, "/") {
+		return false
+	}
+	depth := 0
+	lastSeg := ""
+	for _, seg := range strings.Split(pathPart, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			depth--
+			if depth < 0 {
+				return false
+			}
+			lastSeg = ""
+		default:
+			depth++
+			lastSeg = seg
+		}
+	}
+	if depth <= 0 || lastSeg == "" {
+		return false
+	}
+	dot := strings.LastIndexByte(lastSeg, '.')
+	if dot <= 0 || dot == len(lastSeg)-1 {
+		return false
+	}
+	return benignStaticAssetExts[strings.ToLower(lastSeg[dot:])]
 }
 
 var (
