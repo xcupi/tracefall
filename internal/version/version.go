@@ -16,7 +16,7 @@
 package version
 
 // Version is the running build's version.
-const Version = "0.23.0"
+const Version = "0.26.0"
 
 // Name is the product name recorded alongside Version, so an export
 // identifies its producer without the reader having to infer it from
