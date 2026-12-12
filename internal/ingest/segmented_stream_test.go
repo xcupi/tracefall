@@ -139,10 +139,10 @@ func TestSegmentedStreamCancellationIsNotAStall(t *testing.T) {
 func TestSegmentedStreamSlowCommitIsNotAStall(t *testing.T) {
 	root, path := segLog(t, 600)
 	calls := 0
-	cov, err := (Subprocess{Exe: selfExe(t), Timeout: time.Second}).RunStream(WithSegmentedStream(context.Background()), mssql.New(), root, path, parsers.ParseContext{}, func(parsers.ParseResult) error {
+	cov, err := (Subprocess{Exe: selfExe(t), Timeout: 3 * time.Second}).RunStream(WithSegmentedStream(context.Background()), mssql.New(), root, path, parsers.ParseContext{}, func(parsers.ParseResult) error {
 		calls++
 		if calls == 2 {
-			time.Sleep(1500 * time.Millisecond)
+			time.Sleep(3500 * time.Millisecond)
 		}
 		return nil
 	})

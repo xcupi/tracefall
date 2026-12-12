@@ -157,19 +157,19 @@ func (Parser) ParseWithContext(absPath string, ctx parsers.ParseContext) (parser
 		extra["resolution"] = w + "x" + h
 	}
 	for src, dst := range map[string]string{
-		"screen mode id":                 "screen_mode_id",
-		"gatewayhostname":                "gateway_hostname",
-		"redirectdrives":                 "redirect_drives",
-		"drivestoredirect":               "drives_to_redirect",
-		"redirectclipboard":              "redirect_clipboard",
-		"prompt for credentials":         "prompt_for_credentials",
-		"authentication level":           "authentication_level",
-		"negotiate security layer":       "negotiate_security_layer",
-		"administrative session":         "administrative_session",
-		"remoteapplicationprogram":       "remote_application_program",
-		"alternate shell":                "alternate_shell",
-		"enablecredsspsupport":           "enable_credssp_support",
-		"session bpp":                    "session_bpp",
+		"screen mode id":           "screen_mode_id",
+		"gatewayhostname":          "gateway_hostname",
+		"redirectdrives":           "redirect_drives",
+		"drivestoredirect":         "drives_to_redirect",
+		"redirectclipboard":        "redirect_clipboard",
+		"prompt for credentials":   "prompt_for_credentials",
+		"authentication level":     "authentication_level",
+		"negotiate security layer": "negotiate_security_layer",
+		"administrative session":   "administrative_session",
+		"remoteapplicationprogram": "remote_application_program",
+		"alternate shell":          "alternate_shell",
+		"enablecredsspsupport":     "enable_credssp_support",
+		"session bpp":              "session_bpp",
 	} {
 		if v := settings[src]; v != "" {
 			extra[dst] = v

@@ -38,13 +38,13 @@ func (r http2RapidResetDoSRule) Evaluate(events []model.Event) []model.Finding {
 		port int
 	}
 	type flowAgg struct {
-		total      int
-		resets     int
-		cancels    int
-		sample     []model.Event
-		authority  string
-		path       string
-		serverHdr  string
+		total     int
+		resets    int
+		cancels   int
+		sample    []model.Event
+		authority string
+		path      string
+		serverHdr string
 	}
 	flows := map[flowKey]*flowAgg{}
 	for _, e := range byType(events, model.EventNetworkHTTP2) {

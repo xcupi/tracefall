@@ -70,7 +70,8 @@ func isFirstPartyMicrosoftSNI(sni string) bool {
 		".microsoft.com", ".live.com", ".office.com", ".office365.com",
 		".officeapps.live.com", ".sfx.ms", ".windowsupdate.com",
 		".msedge.net", ".microsoftonline.com", ".windows.com", ".bing.com",
-		".azureedge.net", ".msecnd.net",
+		".azureedge.net", ".msecnd.net", ".msn.com", ".windows.net",
+		".azure.com", ".msftncsi.com", ".digicert.com",
 	} {
 		if strings.HasSuffix(low, suf) || low == strings.TrimPrefix(suf, ".") {
 			return true

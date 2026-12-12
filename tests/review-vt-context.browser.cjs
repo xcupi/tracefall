@@ -31,13 +31,13 @@ function extract(name){const start=source.indexOf('function '+name+'(');assert.o
   const runURL=base+'/api/cases/'+encodeURIComponent(caseID)+'/enrich/case-review/batches/'+encodeURIComponent(runID)+'/virustotal/'+encodeURIComponent(vtID);
   const runResponse=page.waitForResponse(r=>r.url()===runURL);
   await packet.locator('[data-source-kind="enrichment"]').first().click();assert.ok((await runResponse).ok(),'Frozen run DTO');await page.waitForSelector('dialog .stored-vt-source');await page.keyboard.press('Escape');await page.waitForSelector('dialog',{state:'detached'});
-  assert.equal(await page.locator('.external-card').count(),4);assert.deepEqual(writes,[]);
+  assert.equal(await page.locator('.external-card').count(),5);assert.deepEqual(writes,[]);
   await page.screenshot({path:out+'/integrated-desktop.png',fullPage:true});await page.setViewportSize({width:390,height:1000});await page.waitForTimeout(400);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:out+'/integrated-mobile.png',fullPage:true});
   assert.deepEqual(errors,[]);console.log('PASS read-only seeded embedded-app VT inspection; seed/model execution is a separate parent gate');return;
  }
  await page.setContent('<main id="ext-root"><div id="single"></div><div id="batch"></div><div id="summary"></div></main>');
  await page.addStyleTag({path:assets+'/style.css'});
- const names=['esc','externalCitation','wireExternalCitations','renderReviewClaimGroups','renderCaseReviewSection','wireCaseReviewSection','mountBatchReview','renderNarrativeSection'];
+ const names=['esc','externalCitation','wireExternalCitations','renderReviewClaimGroups','renderReviewPrivacyOmissions','renderCaseReviewSection','wireCaseReviewSection','mountBatchReview','renderNarrativeSection'];
  for(const name of ['renderStoredVTCoverage','renderStoredVTSource'])if(source.includes('function '+name+'('))names.push(name);
  await page.addScriptTag({content:names.map(extract).join('\n')+'\nfunction fmtTime(x){return x||"not recorded";}'});
  await page.evaluate(()=>{

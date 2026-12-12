@@ -469,6 +469,49 @@ func isBenignEdgeAutoLaunchOrCleanupRunKey(valName, valData string) bool {
 	return false
 }
 
+// isBenignSquirrelElectronAutoStartRunKey suppresses standard Squirrel.Windows
+// desktop client Run keys (Slack, Teams, Discord, GitHub Desktop) when the
+// value name, binary path under AppData\Local\<app>, and startup switches match
+// the vendor convention with zero shell metacharacters or path traversal.
+func isBenignSquirrelElectronAutoStartRunKey(valName, valData string) bool {
+	lowName := strings.ToLower(strings.TrimSpace(valName))
+	if !strings.HasPrefix(lowName, "com.squirrel.") {
+		return false
+	}
+	s := strings.TrimSpace(valData)
+	if s == "" || strings.ContainsAny(s, ";&|`<>^\r\n") || strings.Contains(s, "..") {
+		return false
+	}
+	prog, args := splitRunTarget(s)
+	norm := strings.ToLower(strings.ReplaceAll(strings.Trim(strings.TrimSpace(prog), `"`), `\`, "/"))
+	if !strings.Contains(norm, "/appdata/local/") {
+		return false
+	}
+	lowArgs := strings.ToLower(strings.TrimSpace(args))
+	if lowArgs != "" &&
+		!strings.HasPrefix(lowArgs, "--process-start-args") &&
+		!strings.HasPrefix(lowArgs, "--processstart") &&
+		!strings.HasPrefix(lowArgs, "--startup") {
+		return false
+	}
+	allowed := map[string][]string{
+		"com.squirrel.slack.slack":                 {"/appdata/local/slack/slack.exe", "/appdata/local/slack/update.exe"},
+		"com.squirrel.teams.teams":                 {"/appdata/local/microsoft/teams/update.exe"},
+		"com.squirrel.discord.discord":             {"/appdata/local/discord/update.exe"},
+		"com.squirrel.githubdesktop.githubdesktop": {"/appdata/local/githubdesktop/update.exe"},
+	}
+	suffixes, ok := allowed[lowName]
+	if !ok {
+		return false
+	}
+	for _, suf := range suffixes {
+		if strings.HasSuffix(norm, suf) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
 	type key struct{ caseID, host, valueName, valueData string }
 	groups := map[key][]model.Event{}
@@ -481,7 +524,8 @@ func (r newRegistryRunKey) Evaluate(events []model.Event) []model.Finding {
 			isBenignEdgeUpdateAutoStartRunKey(valData) ||
 			isBenignEnterpriseTrayRunKey(valData) ||
 			isBenignWindowsFeedsRunKey(valName, valData) ||
-			isBenignEdgeAutoLaunchOrCleanupRunKey(valName, valData) {
+			isBenignEdgeAutoLaunchOrCleanupRunKey(valName, valData) ||
+			isBenignSquirrelElectronAutoStartRunKey(valName, valData) {
 			continue
 		}
 		h := strings.ToLower(strings.TrimSpace(e.Host))
@@ -2236,6 +2280,15 @@ func isBenignMicrosoftUpdaterTask(e model.Event) bool {
 			return false
 		}
 		return isVerifiedEdgeUpdateBinaryPath(prog, "microsoftedgeupdate.exe")
+	case strings.HasPrefix(name, "googleupdatetaskmachine"):
+		if !strings.Contains(name, "core") && !strings.HasSuffix(name, "ua") && !strings.Contains(name, "ua{") {
+			return false
+		}
+		norm := strings.ToLower(strings.ReplaceAll(strings.Trim(strings.TrimSpace(prog), `"`), `\`, "/"))
+		if rest, ok := stripProgramFilesPrefix(norm); ok && rest == "google/update/googleupdate.exe" {
+			return true
+		}
+		return false
 	default:
 		return false
 	}
@@ -2319,6 +2372,9 @@ func isBenignBuiltInWindowsTask(e model.Event) bool {
 		base = base[idx+1:]
 	}
 	baseNoExt := strings.TrimSuffix(base, ".exe")
+	if baseNoExt == "rundll32" && strings.HasPrefix(taskPath, `\microsoft\windows\`) && isBenignBuiltInWindowsRundll32Task(progTrim, args) {
+		return true
+	}
 	if builtInTaskDisallowedBins[baseNoExt] {
 		return false
 	}
@@ -2336,12 +2392,88 @@ func isBenignBuiltInWindowsTask(e model.Event) bool {
 	if isStandardWindowsBuiltInTaskExePath(progTrim) {
 		return true
 	}
+	if strings.HasPrefix(taskPath, `\microsoft\windows\`) && isStockWindowsBareTaskExe(progTrim) {
+		return true
+	}
 	// Stock Windows Defender scheduled tasks under \Microsoft\Windows\Windows Defender\
 	// invoke the Defender Platform MpCmdRun.exe (non-DownloadFile maintenance flags).
 	if strings.HasPrefix(taskPath, `\microsoft\windows\windows defender\`) && isVerifiedDefenderPlatformServiceInstall(progTrim) {
 		return true
 	}
 	return false
+}
+
+// isStockWindowsBareTaskExe matches a strict allowlist of built-in Windows
+// maintenance executables invoked without a directory prefix in stock
+// \Microsoft\Windows\* Task XML definitions.
+func isStockWindowsBareTaskExe(prog string) bool {
+	if strings.ContainsAny(prog, `/\"';&|`+"`<>^\r\n") {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(prog)) {
+	case "bthudtask.exe", "gpupdate.exe", "dfdts.exe", "cliprenew.exe",
+		"lpremove.exe", "defrag.exe", "winsat.exe", "tzsync.exe",
+		"sihclient.exe", "usoclient.exe", "devicecensus.exe",
+		"compattelrunner.exe", "wermgr.exe", "cleanmgr.exe":
+		return true
+	default:
+		return false
+	}
+}
+
+var stockWindowsTaskRundll32DLLs = map[string]bool{
+	"acproxy.dll": true, "aeinv.dll": true, "aepic.dll": true,
+	"appxdeploymentclient.dll": true, "bfe.dll": true, "devobj.dll": true,
+	"dfdts.dll": true, "diagtrack.dll": true, "dimsjob.dll": true,
+	"ndfapi.dll": true, "netprofm.dll": true, "pcacli.dll": true,
+	"pcadm.dll": true, "pnpui.dll": true, "provengine.dll": true,
+	"scecli.dll": true, "shell32.dll": true, "srumsvc.dll": true,
+	"storageusage.dll": true, "sysmain.dll": true, "upnphost.dll": true,
+	"userenv.dll": true, "wdi.dll": true, "wininet.dll": true,
+	"winsrv.dll": true, "wsclient.dll": true, "wscapi.dll": true,
+	"startupcan.dll": true, "nduprov.dll": true, "winshfhc.dll": true,
+}
+
+// isBenignBuiltInWindowsRundll32Task strictly verifies stock Windows
+// \Microsoft\Windows\* tasks that invoke System32 rundll32.exe against a known
+// stock System32 DLL with no URLs, UNC paths, scripts, or user-writable paths.
+func isBenignBuiltInWindowsRundll32Task(prog, args string) bool {
+	normProg := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(prog), `\`, "/"))
+	isSys32Rundll := normProg == "%windir%/system32/rundll32.exe" ||
+		normProg == "%systemroot%/system32/rundll32.exe" ||
+		normProg == "rundll32.exe" ||
+		(len(normProg) >= 3 && normProg[0] >= 'a' && normProg[0] <= 'z' && normProg[1] == ':' && normProg[2:] == "/windows/system32/rundll32.exe")
+	if !isSys32Rundll {
+		return false
+	}
+	lowArgs := strings.ToLower(strings.TrimSpace(args))
+	if lowArgs == "" || strings.ContainsAny(lowArgs, ";&|`<>^\r\n") || strings.Contains(lowArgs, "..") {
+		return false
+	}
+	for _, bad := range builtInTaskSuspiciousTokens {
+		if strings.Contains(" "+lowArgs+" ", bad) {
+			return false
+		}
+	}
+	// Strip optional leading "/d " flag used by stock Windows rundll32 tasks.
+	rest := strings.TrimSpace(strings.TrimPrefix(lowArgs, "/d "))
+	dllSpec, _, _ := strings.Cut(rest, ",")
+	dllSpec = strings.Trim(strings.TrimSpace(dllSpec), `"`)
+	if dllSpec == "" {
+		return false
+	}
+	dllNorm := strings.ReplaceAll(dllSpec, `\`, "/")
+	// Must be either a bare stock DLL name or strictly inside System32.
+	if strings.Contains(dllNorm, "/") {
+		okPrefix := strings.HasPrefix(dllNorm, "%windir%/system32/") ||
+			strings.HasPrefix(dllNorm, "%systemroot%/system32/") ||
+			(len(dllNorm) >= 3 && dllNorm[0] >= 'a' && dllNorm[0] <= 'z' && dllNorm[1] == ':' && strings.HasPrefix(dllNorm[2:], "/windows/system32/"))
+		if !okPrefix {
+			return false
+		}
+		dllNorm = dllNorm[strings.LastIndexByte(dllNorm, '/')+1:]
+	}
+	return stockWindowsTaskRundll32DLLs[dllNorm]
 }
 
 func isStandardWindowsBuiltInTaskExePath(rawPath string) bool {

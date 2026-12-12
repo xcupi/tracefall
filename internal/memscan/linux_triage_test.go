@@ -100,10 +100,10 @@ func TestPoolTag_Truncated15ByteEProcessNameAndKUserBuild(t *testing.T) {
 	copy(blk[4:8], tagProE)
 	win := blk[16:]
 	imgOff := 0x300
-	binary.LittleEndian.PutUint64(win[0x20:0x28], ft)               // CreateTime
-	binary.LittleEndian.PutUint64(win[imgOff-0x168:], 4208)         // PID
-	binary.LittleEndian.PutUint64(win[imgOff-0x68:], 684)           // PPID
-	copy(win[imgOff:], "EndpointAgent.\x00")                        // 14 chars + NUL
+	binary.LittleEndian.PutUint64(win[0x20:0x28], ft)       // CreateTime
+	binary.LittleEndian.PutUint64(win[imgOff-0x168:], 4208) // PID
+	binary.LittleEndian.PutUint64(win[imgOff-0x68:], 684)   // PPID
+	copy(win[imgOff:], "EndpointAgent.\x00")                // 14 chars + NUL
 
 	sc := New(Options{DisableYaraLite: true, DisableDeepCarve: true})
 	var evs []model.Event

@@ -55,7 +55,7 @@ const close=s=>new Promise(r=>s.close(r));
   const d=await api(`/cases/${c.id}/evidence`,{method:'POST',multipart:{file:{name:'synthetic.zip',mimeType:'application/zip',buffer:zip}}});
   await api(`/cases/${c.id}/evidence/${d.collection.collection_id}/import`,{method:'POST',data:{source_file_ids:d.source_files.map(s=>s.id)}});
   console.log('Import complete');await page.goto(`${base}/#/cases/${c.id}/external`,{waitUntil:'domcontentloaded'});await page.waitForSelector('#external-review');console.log('Review mounted');
-  assert.equal(await page.locator('.external-card').count(),4);
+  assert.equal(await page.locator('.external-card').count(),5);
   await page.locator('#batch-review > summary').click();await page.waitForFunction(()=>!document.querySelector('#br-build').disabled);
   await page.click('#br-build');await page.waitForSelector('#br-run-id');
   const id=await page.locator('#br-run-id').innerText();const plan=await api(b+'/'+id);

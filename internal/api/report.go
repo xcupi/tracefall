@@ -46,6 +46,7 @@ const (
 	maxAuditEntries         = 500
 	maxFailedListed         = 100
 	maxInvestigationsListed = 50
+	maxCorrelationsListed   = 50
 	maxDetailRunes          = 300
 )
 
@@ -320,16 +321,39 @@ func (s *Service) assembleReportData(in reportInputs) report.Data {
 	}
 
 	cs := append([]model.Correlation(nil), in.correlations...)
-	sort.Slice(cs, func(i, j int) bool {
+	corrPriority := func(t string) int {
+		switch {
+		case strings.HasSuffix(t, "_chain") && t != model.CorrelationProcessChain:
+			return 3
+		case t == model.CorrelationProcessChain || t == model.CorrelationEntity:
+			return 2
+		default:
+			return 1
+		}
+	}
+	sort.SliceStable(cs, func(i, j int) bool {
+		if pi, pj := corrPriority(cs[i].Type), corrPriority(cs[j].Type); pi != pj {
+			return pi > pj
+		}
 		if !cs[i].FirstSeen.Equal(cs[j].FirstSeen) {
 			return cs[i].FirstSeen.Before(cs[j].FirstSeen)
 		}
 		return cs[i].ID < cs[j].ID
 	})
-	for i, c := range cs {
-		out := report.Correlation{Number: fmt.Sprintf("C-%03d", i+1), ID: c.ID, Type: c.Type, Title: c.Title, Description: c.Description, FirstSeen: reportTime(c.FirstSeen), LastSeen: reportTime(c.LastSeen), EventCount: len(c.EventIDs)}
+	for _, c := range cs {
 		for _, id := range c.EventIDs {
 			cited[id] = true
+		}
+	}
+	corrShown := cs
+	corrOmitted := 0
+	if len(corrShown) > maxCorrelationsListed {
+		corrOmitted = len(corrShown) - maxCorrelationsListed
+		corrShown = corrShown[:maxCorrelationsListed]
+	}
+	for i, c := range corrShown {
+		out := report.Correlation{Number: fmt.Sprintf("C-%03d", i+1), ID: c.ID, Type: c.Type, Title: c.Title, Description: c.Description, FirstSeen: reportTime(c.FirstSeen), LastSeen: reportTime(c.LastSeen), EventCount: len(c.EventIDs)}
+		for _, id := range c.EventIDs {
 			e, ok := lookup(id)
 			if !ok {
 				out.MissingEvents++
@@ -342,6 +366,10 @@ func (s *Service) assembleReportData(in reportInputs) report.Data {
 			}
 		}
 		d.Correlations = append(d.Correlations, out)
+	}
+	if corrOmitted > 0 {
+		d.Limitations = append(d.Limitations,
+			fmt.Sprintf("%d lower-ranked correlation(s) are not listed in section 6; complete list is in correlations.json.", corrOmitted))
 	}
 	d.Investigations = reportInvestigations(in, &d)
 	caseEvents := make([]model.Event, 0, len(evByID))

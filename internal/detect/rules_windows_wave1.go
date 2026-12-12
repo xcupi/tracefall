@@ -209,7 +209,22 @@ func (wmiPermanentSubscription5861Rule) Inputs() model.EventFilter {
 }
 
 func (r wmiPermanentSubscription5861Rule) Evaluate(events []model.Event) []model.Finding {
-	var findings []model.Finding
+	type wmiKey struct {
+		caseID  string
+		host    string
+		eventID int
+		target  string
+	}
+	type wmiGroup struct {
+		caseID string
+		host   string
+		evID   int
+		target string
+		events []model.Event
+	}
+	groups := map[wmiKey]*wmiGroup{}
+	var order []wmiKey
+
 	for _, e := range byType(events, model.EventWMIActivity) {
 		if e.EventID != 5861 && e.EventID != 5859 {
 			continue
@@ -217,23 +232,45 @@ func (r wmiPermanentSubscription5861Rule) Evaluate(events []model.Event) []model
 		if isStockWMISubscription(e) {
 			continue
 		}
+		target := strings.TrimSpace(firstNonEmpty(e.Extra["consumer"], e.Extra["filter_name"], e.Extra["query"], e.Extra["possible_cause"], e.Extra["ess"], e.Extra["namespace"]))
+		hostKey := strings.ToLower(strings.TrimSpace(e.Host))
+		if i := strings.IndexByte(hostKey, '.'); i > 0 {
+			hostKey = hostKey[:i]
+		}
+		k := wmiKey{caseID: e.CaseID, host: hostKey, eventID: e.EventID, target: strings.ToLower(target)}
+		g, ok := groups[k]
+		if !ok {
+			g = &wmiGroup{caseID: e.CaseID, host: strings.TrimSpace(e.Host), evID: e.EventID, target: target}
+			groups[k] = g
+			order = append(order, k)
+		}
+		if len(strings.TrimSpace(e.Host)) > len(g.host) {
+			g.host = strings.TrimSpace(e.Host)
+		}
+		g.events = append(g.events, e)
+	}
 
+	var findings []model.Finding
+	for _, k := range order {
+		g := groups[k]
+		first := g.events[0]
 		sev := model.SeverityHigh
 		conf := model.ConfidenceHigh
 		actionDesc := "permanent WMI event subscription binding (Event ID 5861)"
-		if e.EventID == 5859 {
+		if g.evID == 5859 {
 			sev = model.SeverityMedium
 			conf = model.ConfidenceMedium
 			actionDesc = "permanent WMI event filter registration (Event ID 5859)"
 		}
-
-		target := firstNonEmpty(e.Extra["consumer"], e.Extra["filter_name"], e.Extra["query"], e.Extra["possible_cause"], e.Extra["ess"], e.Extra["namespace"])
-		title := fmt.Sprintf("WMI permanent event subscription registered on %s (Event %d)", orDash(e.Host), e.EventID)
+		title := fmt.Sprintf("WMI permanent event subscription registered on %s (Event %d)", orDash(g.host), g.evID)
+		if len(g.events) > 1 {
+			title = fmt.Sprintf("WMI permanent event subscription registered on %s (Event %d, %d observations)", orDash(g.host), g.evID, len(g.events))
+		}
 		desc := fmt.Sprintf(
-			"WMI-Activity Operational logged a %s at %s on host %s (user %s, namespace %s, details: %s). "+
+			"WMI-Activity Operational logged %d %s event(s) starting at %s on host %s (user %s, namespace %s, details: %s). "+
 				"Permanent WMI EventFilters and EventConsumers persist across reboots and execute payloads as SYSTEM.",
-			actionDesc, fmtTime(e.Timestamp), orDash(e.Host), orDash(e.User), orDash(e.Extra["namespace"]), orDash(target))
-		findings = append(findings, newFinding(e.CaseID, r.ID(), title, sev, conf, desc, []string{"T1546.003"}, []model.Event{e}))
+			len(g.events), actionDesc, fmtTime(first.Timestamp), orDash(g.host), orDash(first.User), orDash(first.Extra["namespace"]), orDash(g.target))
+		findings = append(findings, newFinding(g.caseID, r.ID(), title, sev, conf, desc, []string{"T1546.003"}, g.events))
 	}
 	return findings
 }
@@ -251,6 +288,7 @@ func isStockWMISubscription(e model.Event) bool {
 	for _, benign := range []string{
 		"scm event log consumer",
 		"scm event log filter",
+		"msft_scmeventlogevent",
 		"bvtfilter",
 		"bvtconsumer",
 		"tslogonevents.vbs",

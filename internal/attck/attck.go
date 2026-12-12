@@ -1107,6 +1107,41 @@ var registry = map[string]Technique{
 		Tactic: "Credential Access",
 		URL:    "https://attack.mitre.org/techniques/T1552/002/",
 	},
+	"T1210": {
+		ID: "T1210", Name: "Exploitation of Remote Services",
+		Tactic: "Lateral Movement",
+		URL:    "https://attack.mitre.org/techniques/T1210/",
+	},
+	"T1222.002": {
+		ID: "T1222.002", Name: "File and Directory Permissions Modification: Linux and Mac File and Directory Permissions Modification",
+		Tactic: "Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1222/002/",
+	},
+	"T1548.002": {
+		ID: "T1548.002", Name: "Abuse Elevation Control Mechanism: Bypass User Account Control",
+		Tactic: "Privilege Escalation, Defense Evasion",
+		URL:    "https://attack.mitre.org/techniques/T1548/002/",
+	},
+	"T1555": {
+		ID: "T1555", Name: "Credentials from Password Stores",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1555/",
+	},
+	"T1555.004": {
+		ID: "T1555.004", Name: "Credentials from Password Stores: Windows Credential Manager",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1555/004/",
+	},
+	"T1555.005": {
+		ID: "T1555.005", Name: "Credentials from Password Stores: Password Managers",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1555/005/",
+	},
+	"T1558": {
+		ID: "T1558", Name: "Steal or Forge Kerberos Tickets",
+		Tactic: "Credential Access",
+		URL:    "https://attack.mitre.org/techniques/T1558/",
+	},
 }
 
 // Lookup returns the technique metadata for id, and whether it was found.

@@ -111,12 +111,12 @@ func (p *Parser) parsePlayStoreAppState(absPath, evPath string) (parsers.ParseRe
 		ref := fmt.Sprintf("playstore_appstate:%d:%s", idx, pkg)
 		idx++
 		extra := map[string]string{
-			"platform":          "android",
-			"app":               "google_play_store",
-			"record_kind":       "playstore_appstate",
-			"package_name":      pkg,
-			"timestamp_field":   tsField,
-			"evidence_meaning":  "Google Play Store localappstate.db recorded package download/installation metadata on this Android device.",
+			"platform":         "android",
+			"app":              "google_play_store",
+			"record_kind":      "playstore_appstate",
+			"package_name":     pkg,
+			"timestamp_field":  tsField,
+			"evidence_meaning": "Google Play Store localappstate.db recorded package download/installation metadata on this Android device.",
 		}
 		if account != "" {
 			extra["account"] = account

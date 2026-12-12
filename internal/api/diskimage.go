@@ -1110,9 +1110,9 @@ type diskExtractor struct {
 	// (*.LOG1, *.LOG2, *.LOG), by lower-cased cataloged path. It is consulted
 	// only for the exact name HIVE + suffix in the hive's own directory and
 	// volume, so a log of another hive, directory or volume is never reached.
-	logs          map[string][]companionLog
+	logs           map[string][]companionLog
 	sqliteSidecars map[string][]companionLog
-	logsTruncated bool
+	logsTruncated  bool
 	// logCount is how many entries logs holds; companionIndexLimit is the cap
 	// that applied (maxCompanionIndex when the index was built).
 	logCount            int

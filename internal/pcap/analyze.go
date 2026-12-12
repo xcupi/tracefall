@@ -421,17 +421,17 @@ type flow struct {
 }
 
 type analyzer struct {
-	lim        Limits
-	an         *Analysis
-	convs      map[convKey]*Conversation
-	flows      map[pair]*flow
-	pendDNS    map[dnsKey]*DNSRecord
-	pendOrder  []dnsKey
-	ntpReq     map[ntpKey]time.Time
-	arpTable   map[netip.Addr]string
-	icmpPairs  map[icmpKey]*ICMPRecord
-	wifi       *wifiState
-	keyLog     *KeyLog
+	lim          Limits
+	an           *Analysis
+	convs        map[convKey]*Conversation
+	flows        map[pair]*flow
+	pendDNS      map[dnsKey]*DNSRecord
+	pendOrder    []dnsKey
+	ntpReq       map[ntpKey]time.Time
+	arpTable     map[netip.Addr]string
+	icmpPairs    map[icmpKey]*ICMPRecord
+	wifi         *wifiState
+	keyLog       *KeyLog
 	tunnelSeen   map[string]bool
 	wgInitSeen   map[convKey]uint32
 	ftpDataWatch map[ftpDataKey]int

@@ -614,6 +614,9 @@ func (r firewallSuspiciousRule) Evaluate(events []model.Event) []model.Finding {
 		}
 
 		normHost := strings.ToUpper(strings.TrimSpace(e.Host))
+		if dot := strings.IndexByte(normHost, '.'); dot > 0 {
+			normHost = normHost[:dot]
+		}
 		key := strings.Join([]string{e.CaseID, normHost, groupRuleKey}, "\x00")
 		g := groups[key]
 		if g == nil {
@@ -627,7 +630,7 @@ func (r firewallSuspiciousRule) Evaluate(events []model.Event) []model.Finding {
 			groups[key] = g
 			order = append(order, key)
 		}
-		if g.host == "" && strings.TrimSpace(e.Host) != "" {
+		if len(strings.TrimSpace(e.Host)) > len(g.host) {
 			g.host = strings.TrimSpace(e.Host)
 		}
 		if g.ruleName == "" && ruleName != "" {

@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"syscall"
 	"tracefall/internal/fsvol"
 )
 
@@ -154,7 +153,7 @@ func (x *exporter) visit(f fsvol.File) error {
 					if err != nil {
 						m.SHA256 = ""
 						m.ExtentSHA256 = ""
-						if e := syscall.Unlinkat(x.out.fd, name); e != nil {
+						if e := x.out.Remove(name); e != nil {
 							err = fmt.Errorf("%v; partial cleanup: %w", err, e)
 						}
 					} else {

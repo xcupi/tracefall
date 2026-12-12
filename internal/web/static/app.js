@@ -2700,7 +2700,12 @@ function eventDetailValue(e) {
     extra.data_url ||
     extra.message;
 
-  return e.command_line || shellItem || launched || p16 ||
+  const usnDetail =
+    e.artifact_type === "ntfs_usnjrnl" && e.file_path
+      ? `${e.file_path}${extra.usn_reason_flags || extra.reason_flags ? ` [${extra.usn_reason_flags || extra.reason_flags}]` : ""}`
+      : "";
+
+  return e.command_line || shellItem || launched || p16 || usnDetail ||
     e.registry_path || url || target || cloudOrAppleDetail || e.file_path || e.network_dest || "";
 }
 
@@ -3907,7 +3912,10 @@ async function checkHealth() {
   }
 }
 
+let routeRenderGen = 0;
+
 function route() {
+  const gen = ++routeRenderGen;
   const hash = window.location.hash.replace(/^#/, "") || "/";
   updateGlobalSearchTrigger();
   if (hash === "/settings/integrations") {
@@ -3924,7 +3932,7 @@ function route() {
   // segment (the investigation ID).
   const invMatch = hash.match(/^\/cases\/([^/]+)\/investigations\/([^/]+)$/);
   if (invMatch) {
-    renderInvestigationDetail(invMatch[1], invMatch[2]);
+    renderInvestigationDetail(invMatch[1], invMatch[2], gen);
     return;
   }
   const caseMatch = hash.match(/^\/cases\/([^/]+)(?:\/(\w+))?$/);
@@ -3938,11 +3946,12 @@ function route() {
     // chrome isn't mounted).
     if (renderedCaseId === caseId && renderedTab !== null) {
       switchTab(caseId, tab).then((handled) => {
-        if (!handled) renderCaseDetail(caseId, tab);
+        if (gen !== routeRenderGen) return;
+        if (!handled) renderCaseDetail(caseId, tab, gen);
       });
       return;
     }
-    renderCaseDetail(caseId, tab);
+    renderCaseDetail(caseId, tab, gen);
     return;
   }
   renderedCaseId = null;
@@ -5213,7 +5222,7 @@ let deleteInFlight = false;
 
 // ---------------- Case detail ----------------
 
-async function renderCaseDetail(caseId, tab) {
+async function renderCaseDetail(caseId, tab, gen = ++routeRenderGen) {
   app.innerHTML = `<p class="empty">Loading case...</p>`;
   let data, collections, findings, attackTechniques, investigations;
   try {
@@ -5225,9 +5234,11 @@ async function renderCaseDetail(caseId, tab) {
       api(`/cases/${caseId}/investigations`).catch(() => []),
     ]);
   } catch (e) {
+    if (gen !== routeRenderGen) return;
     app.innerHTML = errorBox(e);
     return;
   }
+  if (gen !== routeRenderGen) return;
   const c = data.case;
   const summary = data.summary;
   currentCollections = collections;
@@ -5643,7 +5654,7 @@ function renderOverviewTab(content, caseId) {
         ${severityBadge("medium")} ${summary.investigation_severity_counts.medium || 0}
         ${severityBadge("low")} ${summary.investigation_severity_counts.low || 0}
       </div>
-      ${renderInvestigationList(caseId, investigations.slice(0, 5))}
+      ${renderInvestigationList(caseId, sortInvestigationsForUI(investigations, "risk").slice(0, 5))}
     </div>
 
     <div class="panel">
@@ -7345,7 +7356,7 @@ function renderCaseReviewSection(rv) {
   const running = rv.run?.state === "running";
   const l = rv.latest;
   const coverage = (c) => { const n = key => Number.isSafeInteger(c?.[key]) && c[key] >= 0 ? String(c[key]) : "not recorded"; return c ? `<p class="small review-coverage"><strong>Bounded partial selection:</strong> ${n("events_included")} of ${n("events_total")} parsed events included; ${n("events_omitted")} omitted. ${n("findings_included")} of ${n("findings_total")} findings (${n("findings_omitted")} omitted); ${n("correlations_included")} of ${n("correlations_total")} correlations (${n("correlations_omitted")} omitted); ${n("sources_included")} of ${n("sources_total")} source coverage records (${n("sources_omitted")} omitted). ${n("undated_total")} undated events in the case. Missing supporting references: ${n("missing_supporting_refs")}; available supporting events omitted: ${n("supporting_refs_omitted")}; unflagged observations included: ${n("unflagged_included")}; source parse coverage not recorded: ${n("parse_coverage_not_recorded")}. Global source statuses: ${n("sources_imported")} imported, ${n("sources_failed")} parse failures, ${n("sources_unsupported")} unsupported, ${n("sources_not_imported")} supported but not imported.</p>` : ""; };
-  let why = !rv.configured ? "Set up a provider in Settings → Integrations." : !rv.allowed ? "Choose pseudonymized egress for an external destination." : rv.events === 0 ? "No parsed events are available." : running ? "A bounded review is running." : "Inspect a preview before starting.";
+  let why = rv.unavailable_error ? rv.unavailable_error : !rv.configured ? "Set up a provider in Settings → Integrations." : !rv.allowed ? "Choose pseudonymized egress for an external destination." : rv.events === 0 ? "No parsed events are available." : running ? "A bounded review is running." : "Inspect a preview before starting.";
   return `<h3>AI Case Review <span class="external-optional">Optional · bounded</span></h3>
     <p class="small"><strong>Optional AI commentary, not a finding or evidence.</strong> A single request reviews selected parsed findings, correlations, supporting events, context and unflagged observations. It never changes findings or severity.</p>
     <p class="small muted">Not exhaustive case analysis; no raw-image coverage. Use the separate parsed-case batch section below to plan multiple bounded requests. Unknown or tied times do not establish order; unknown hosts are acquisition-scoped. Validation checks references, entities and numbers, not semantic truth.</p>
@@ -7362,7 +7373,7 @@ function renderCaseReviewSection(rv) {
     </details>
     <p id="rv-permission" class="small"><strong>3. Transmission permission:</strong> Provider login is not consent. ${!rv.configured ? "No provider is active." : rv.local ? "Local destination; explicitly starting is still required. No external acknowledgement is needed." : rv.allowed ? "Case policy permits pseudonymized facts, but each external request still requires the current preview and your acknowledgement." : "Case policy blocks external case facts. A successful privacy check cannot override it."} Choosing a policy or inspecting a preview never starts a request. Revocation cancels an in-flight external review where possible; bytes already delivered cannot be recalled.</p>
     ${rv.configured && !rv.local ? `<p class="external-notice small"><strong>Before sending:</strong> ${esc(rv.notice || "Check this provider's terms and data controls.")}</p><p class="small"><label><input type="checkbox" id="rv-ack"> I reviewed the preview and provider terms and authorize this one bounded request.</label></p>` : ""}
-    <p><button type="button" class="secondary" id="rv-preview" ${running || rv.events === 0 ? "disabled" : ""}>Inspect pre-send preview</button>
+    <p><button type="button" class="secondary" id="rv-preview" ${running || rv.events === 0 || rv.unavailable_error ? "disabled" : ""}>Inspect pre-send preview</button>
     <button type="button" id="rv-start" disabled>Start bounded review</button>
     <button type="button" class="secondary" id="rv-cancel" ${running ? "" : "hidden"}>Stop review</button></p>
     <p id="rv-why" class="small muted">${esc(why)}</p><p id="rv-msg" class="small" role="status"></p>
@@ -7746,12 +7757,26 @@ async function renderExternalTab(content, caseId, refresh) {
   const batchRoot = previousBatch?.dataset.caseId === String(caseId) ? previousBatch : null;
   const initialPlaceholder = refresh ? null : document.createElement("p");
   if (initialPlaceholder) { initialPlaceholder.className="empty"; initialPlaceholder.textContent="Loading..."; content.replaceChildren(initialPlaceholder); }
-  const [eg, vt, nv, rv] = await Promise.all([
+  let rvErr = null;
+  const [eg, vt, nv, rvRaw] = await Promise.all([
     api(`/cases/${caseId}/egress`),
     api(`/cases/${caseId}/enrich/virustotal`),
     api(`/cases/${caseId}/enrich/narrative`),
-    api(`/cases/${caseId}/enrich/case-review`),
+    api(`/cases/${caseId}/enrich/case-review`).catch((e) => {
+      rvErr = e;
+      return null;
+    }),
   ]);
+  const rv = rvRaw || {
+    configured: !!nv?.configured,
+    allowed: !!nv?.allowed,
+    local: !!nv?.local,
+    destination: nv?.destination || "",
+    model: nv?.model || "",
+    egress_level: eg?.level || "none",
+    events: 0,
+    unavailable_error: rvErr ? (rvErr.message || String(rvErr)) : "Bounded case review status unavailable.",
+  };
   // A response from a page we left must not repaint the next tab.
   if (!content.isConnected || (refresh ? document.getElementById("ext-root") !== previousRoot : content.firstElementChild !== initialPlaceholder)) return;
   const batchFocus = batchRoot?.contains(document.activeElement) ? document.activeElement : null;
@@ -7937,6 +7962,7 @@ async function renderExternalTab(content, caseId, refresh) {
 async function renderAuditTab(content, caseId) {
   content.innerHTML = `<p class="empty">Loading audit history...</p>`;
   const events = await api(`/cases/${caseId}/audit`);
+  if (!content.isConnected) return;
   if (events.length === 0) {
     content.innerHTML = `<p class="empty">No audit events yet.</p>`;
     return;
@@ -11634,41 +11660,90 @@ function renderInvestigationList(caseId, investigations) {
   </div>`;
 }
 
+function sortInvestigationsForUI(list, mode = "risk") {
+  const sevRank = { critical: 4, high: 3, medium: 2, low: 1 };
+  const tsVal = (x) => {
+    const t = x ? new Date(x).getTime() : NaN;
+    return Number.isFinite(t) ? t : 0;
+  };
+  return [...(list || [])].sort((a, b) => {
+    if (mode === "oldest") {
+      const ta = tsVal(a.start_time), tb = tsVal(b.start_time);
+      if (ta !== tb) return ta - tb;
+    } else if (mode === "newest") {
+      const ta = tsVal(a.start_time), tb = tsVal(b.start_time);
+      if (ta !== tb) return tb - ta;
+    } else {
+      const sd = (b.risk_score ?? b.score ?? 0) - (a.risk_score ?? a.score ?? 0);
+      if (sd !== 0) return sd;
+      const sr = (sevRank[b.severity] || 0) - (sevRank[a.severity] || 0);
+      if (sr !== 0) return sr;
+      const tb = tsVal(b.start_time), ta = tsVal(a.start_time);
+      if (tb !== ta) return tb - ta;
+    }
+    return String(a.investigation_id || a.id || "").localeCompare(String(b.investigation_id || b.id || ""));
+  });
+}
+
 async function renderInvestigationsTab(content, caseId) {
   content.innerHTML = `<p class="empty">Loading investigations...</p>`;
-  const investigations = await api(`/cases/${caseId}/investigations`);
+  const rawInvestigations = await api(`/cases/${caseId}/investigations`);
+  if (!content.isConnected) return;
+  let sortMode = "risk";
   content.innerHTML = `
-    <div class="row between"><h2 id="investigations-heading">Investigations (${investigations.length})</h2></div>
+    <div class="row between">
+      <h2 id="investigations-heading">Investigations (${rawInvestigations.length})</h2>
+      <label class="small muted row" style="gap:6px">Sort
+        <select id="investigations-sort" aria-label="Sort investigations">
+          <option value="risk" selected>Highest risk</option>
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+        </select>
+      </label>
+    </div>
     ${renderFilterBar("iv", {
       scope: caseId,
       search: "Search investigations...",
       severity: true,
       confidence: true,
-      technique: filterOptions(investigations.flatMap((i) => i.attack_techniques || [])),
+      technique: filterOptions(rawInvestigations.flatMap((i) => i.attack_techniques || [])),
     })}
     <div id="investigations-body"></div>
   `;
   pagerFor("iv", { scope: caseId, sizes: [10, 25, 50, 100], defaultSize: 10 });
 
   const rerender = () => {
+    if (!content.isConnected) return;
     const filters = readFilterBar("iv");
-    const filtered = investigations.filter((inv) => {
+    const sorted = sortInvestigationsForUI(rawInvestigations, sortMode);
+    const filtered = sorted.filter((inv) => {
       if (!selMatches(filters.severity, inv.severity)) return false;
       if (!selMatches(filters.confidence, inv.confidence)) return false;
       if (!selMatchesAny(filters.technique, inv.attack_techniques)) return false;
       if (filters.q && !investigationSearchHaystack(inv).includes(filters.q)) return false;
       return true;
     });
-    document.getElementById("investigations-heading").textContent = `Investigations (${filtered.length} of ${investigations.length})`;
+    const heading = content.querySelector("#investigations-heading");
+    const body = content.querySelector("#investigations-body");
+    if (!heading || !body) return;
+    heading.textContent = `Investigations (${filtered.length} of ${rawInvestigations.length})`;
     // Only the current page reaches the DOM: a case can hold a thousand
     // investigations, and rendering them all is what makes the tab slow
     // to open and impossible to scan.
     const page = paginate("iv", filtered);
-    document.getElementById("investigations-body").innerHTML =
+    body.innerHTML =
       filtered.length === 0
         ? `<p class="empty">No investigations match the current filters.</p>`
         : renderInvestigationList(caseId, page.items) + renderPager("iv", page, { noun: "investigations", label: "Investigations pagination" });
   };
+  const sortSel = content.querySelector("#investigations-sort");
+  if (sortSel) {
+    sortSel.addEventListener("change", () => {
+      sortMode = sortSel.value || "risk";
+      resetPage("iv");
+      rerender();
+    });
+  }
   // A filter change alters the result set, so page 7 of the old result
   // is meaningless against the new one -- back to page 1. Pagination
   // itself must NOT reset the filters, which is why only this direction
@@ -11691,7 +11766,7 @@ async function renderInvestigationsTab(content, caseId) {
 // correlation IDs, rather than building a second, parallel
 // implementation of any of them -- exactly the "reuse the existing
 // timeline/event model" requirement.
-async function renderInvestigationDetail(caseId, investigationId) {
+async function renderInvestigationDetail(caseId, investigationId, gen = ++routeRenderGen) {
   app.innerHTML = `<p class="empty">Loading investigation...</p>`;
   let detail, collections, statuses;
   try {
@@ -11701,9 +11776,11 @@ async function renderInvestigationDetail(caseId, investigationId) {
       api(`/cases/${caseId}/analyst-status`).catch(() => []),
     ]);
   } catch (e) {
+    if (gen !== routeRenderGen) return;
     app.innerHTML = errorBox(e);
     return;
   }
+  if (gen !== routeRenderGen) return;
   currentCollections = collections;
   const statusIdx = buildStatusIndex(statuses);
 
@@ -11856,6 +11933,7 @@ function isChainCorrelationType(t) {
 async function renderAttackTab(content, caseId) {
   content.innerHTML = `<p class="empty">Loading ATT&amp;CK coverage...</p>`;
   const techniques = await api(`/cases/${caseId}/attack`);
+  if (!content.isConnected) return;
   if (techniques.length === 0) {
     content.innerHTML = `<p class="empty">No ATT&amp;CK techniques mapped yet. Run analysis first.</p>`;
     return;
@@ -11992,6 +12070,7 @@ async function renderCorrelationsTab(content, caseId) {
     api(`/cases/${caseId}/correlations`),
     api(`/cases/${caseId}/findings`).catch(() => []),
   ]);
+  if (!content.isConnected) return;
   if (corrs.length === 0) {
     const analyzed = overviewData && overviewData.c && (overviewData.c.status === "analyzed" || overviewData.c.analyzed_at);
     content.innerHTML = analyzed
@@ -11999,26 +12078,65 @@ async function renderCorrelationsTab(content, caseId) {
       : `<p class="empty">No correlations yet. Run analysis first.</p>`;
     return;
   }
-  const eventsById = await fetchEventsById(caseId, corrs.flatMap((c) => c.event_ids || []))
-    .catch(() => ({}));
   const eventFindingIdx = buildEventFindingIndex(findings);
   const chains = corrs.filter((c) => isChainCorrelationType(c.correlation_type));
   const others = corrs.filter((c) => !isChainCorrelationType(c.correlation_type));
+  const eventsById = {};
+  let pageRenderSeq = 0;
 
   content.innerHTML = `
     <h2>Correlated activity (${corrs.length})</h2>
     ${chains.length ? `<h3 class="tactic-heading">Activity chains (${chains.length})</h3><div id="activity-chains"></div>` : ""}
-    ${others.length ? `<h3 class="tactic-heading" style="margin-top:16px">Other correlations (${others.length})</h3><div id="other-correlations"></div>` : ""}
+    ${others.length ? `<h3 class="tactic-heading" style="margin-top:16px">Other correlations (${others.length})</h3><div id="other-correlations"></div><div id="other-correlations-pager"></div>` : ""}
   `;
+
   if (chains.length) {
-    const container = document.getElementById("activity-chains");
-    chains.forEach((c) => container.appendChild(renderActivityChain(caseId, c, eventsById, eventFindingIdx)));
+    const chainIds = chains.flatMap((c) => c.event_ids || []);
+    const resolved = await fetchEventsById(caseId, chainIds).catch(() => ({}));
+    if (!content.isConnected) return;
+    Object.assign(eventsById, resolved);
+    const container = content.querySelector("#activity-chains");
+    if (container) {
+      chains.forEach((c) => container.appendChild(renderActivityChain(caseId, c, eventsById, eventFindingIdx)));
+    }
   }
+
   if (others.length) {
-    const container = document.getElementById("other-correlations");
-    others.forEach((c) => container.appendChild(renderCorrelationCard(c, eventsById, eventFindingIdx, caseId)));
+    pagerFor("corr", { scope: caseId, sizes: [10, 25, 50, 100], defaultSize: 25 });
+    // If a global-search jump targets an item in `others`, jump to its page first.
+    if (pendingSearchJump && pendingSearchJump.type === "correlation" && pendingSearchJump.caseId === caseId) {
+      const idx = others.findIndex((c) => c.correlation_id === pendingSearchJump.id);
+      if (idx >= 0) {
+        const st = pagerFor("corr", { scope: caseId, sizes: [10, 25, 50, 100], defaultSize: 25 });
+        st.page = Math.floor(idx / st.size) + 1;
+      }
+    }
+    const renderOthersPage = async () => {
+      const seq = ++pageRenderSeq;
+      const container = content.querySelector("#other-correlations");
+      const pagerHost = content.querySelector("#other-correlations-pager");
+      if (!container || !content.isConnected) return;
+      const page = paginate("corr", others);
+      const missingIds = page.items.flatMap((c) => (c.event_ids || []).slice(0, 100)).filter((id) => !eventsById[id]);
+      if (missingIds.length) {
+        const fetched = await fetchEventsById(caseId, missingIds).catch(() => ({}));
+        if (!content.isConnected || seq !== pageRenderSeq) return;
+        Object.assign(eventsById, fetched);
+      }
+      container.replaceChildren();
+      page.items.forEach((c) => container.appendChild(renderCorrelationCard(c, eventsById, eventFindingIdx, caseId)));
+      if (pagerHost) {
+        pagerHost.innerHTML = renderPager("corr", page, { noun: "correlations", label: "Correlations pagination" });
+      }
+      applyPendingCorrelationJump(caseId, content);
+    };
+    wirePager("corr", content, () => {
+      renderOthersPage().catch(() => {});
+    });
+    await renderOthersPage();
+  } else {
+    applyPendingCorrelationJump(caseId, content);
   }
-  applyPendingCorrelationJump(caseId, content);
 }
 
 function renderCorrelationCard(c, eventsById, eventFindingIdx, caseId) {
@@ -13406,3 +13524,9 @@ function highlightEvidenceFileRow(container, fileId) {
   const row = container.querySelector(`.evidence-file-row[data-file-id="${globalSearchEscapeSelector(fileId)}"]`);
   if (row) pulseSearchHighlight(row);
 }
+
+window.addEventListener("unhandledrejection", (ev) => {
+  if (ev && ev.reason && ev.reason.name === "AbortError") {
+    ev.preventDefault();
+  }
+});

@@ -36,6 +36,17 @@ var werOffensiveBinaries = []string{
 
 func (r windowsWERSuspiciousCrashRule) Evaluate(events []model.Event) []model.Finding {
 	var findings []model.Finding
+	type werStagingKey struct{ caseID, host, app string }
+	type werStagingGroup struct {
+		caseID  string
+		host    string
+		appName string
+		appPath string
+		events  []model.Event
+	}
+	stagingGroups := map[werStagingKey]*werStagingGroup{}
+	var stagingOrder []werStagingKey
+
 	for _, e := range byType(events, model.EventApplicationCrash) {
 		appPath := firstNonEmpty(e.ProcessPath, e.Extra["app_path"], e.FilePath)
 		appName := firstNonEmpty(e.ProcessName, e.Extra["app_name"])
@@ -76,15 +87,23 @@ func (r windowsWERSuspiciousCrashRule) Evaluate(events []model.Event) []model.Fi
 			continue
 		}
 
-		// 3. Binary crashing from a user-writable staging directory (excluding normal per-user app install roots).
+		// 3. Binary crashing from a user-writable staging directory (aggregated per host+binary).
 		if isSuspiciousWERPath(lowerPath) {
-			title := fmt.Sprintf("Suspicious staging-path binary crash in WER: %s", orDash(appName))
-			desc := fmt.Sprintf(
-				"Windows Error Reporting recorded a crash of %s executed from a staging/user-writable location (%s) at %s on host %s (faulting module: %s, exception: %s).",
-				orDash(appName), appPath, fmtTime(e.Timestamp), orDash(e.Host),
-				orDash(e.Extra["faulting_module"]), orDash(e.Extra["exception_code"]))
-			findings = append(findings, newFinding(e.CaseID, r.ID(), title, model.SeverityMedium, model.ConfidenceMedium,
-				desc, []string{"T1204.002"}, []model.Event{e}))
+			hk := strings.ToLower(strings.TrimSpace(e.Host))
+			if i := strings.IndexByte(hk, '.'); i > 0 {
+				hk = hk[:i]
+			}
+			k := werStagingKey{caseID: e.CaseID, host: hk, app: lowerName}
+			g, ok := stagingGroups[k]
+			if !ok {
+				g = &werStagingGroup{caseID: e.CaseID, host: strings.TrimSpace(e.Host), appName: appName, appPath: appPath}
+				stagingGroups[k] = g
+				stagingOrder = append(stagingOrder, k)
+			}
+			if len(strings.TrimSpace(e.Host)) > len(g.host) {
+				g.host = strings.TrimSpace(e.Host)
+			}
+			g.events = append(g.events, e)
 			continue
 		}
 
@@ -98,6 +117,21 @@ func (r windowsWERSuspiciousCrashRule) Evaluate(events []model.Event) []model.Fi
 			findings = append(findings, newFinding(e.CaseID, r.ID(), title, model.SeverityMedium, model.ConfidenceMedium,
 				desc, []string{"T1574.002"}, []model.Event{e}))
 		}
+	}
+
+	for _, k := range stagingOrder {
+		g := stagingGroups[k]
+		first := g.events[0]
+		title := fmt.Sprintf("Suspicious staging-path binary crash in WER: %s", orDash(g.appName))
+		if len(g.events) > 1 {
+			title = fmt.Sprintf("Suspicious staging-path binary crash in WER: %s (%d crashes)", orDash(g.appName), len(g.events))
+		}
+		desc := fmt.Sprintf(
+			"Windows Error Reporting recorded %d crash(es) of %s executed from a staging/user-writable location (%s) starting at %s on host %s (faulting module: %s, exception: %s).",
+			len(g.events), orDash(g.appName), g.appPath, fmtTime(first.Timestamp), orDash(g.host),
+			orDash(first.Extra["faulting_module"]), orDash(first.Extra["exception_code"]))
+		findings = append(findings, newFinding(g.caseID, r.ID(), title, model.SeverityMedium, model.ConfidenceMedium,
+			desc, []string{"T1204.002"}, g.events))
 	}
 	return findings
 }

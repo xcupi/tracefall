@@ -307,6 +307,7 @@ var routineTimestompPathFragments = []string{
 	`\programdata\microsoft\windows defender\`,
 	`\programdata\microsoft\identitycrl\`,
 	`\programdata\microsoft\crypto\`,
+	`\inetcache\`,
 	`\$recycle.bin\`,
 }
 
@@ -344,6 +345,8 @@ var osBinaryDirFragments = []string{
 	`\windows\syswow64\`,
 	`\windows\systemapps\`,
 	`\windows\immersivecontrolpanel\`,
+	`\windows\shellexperiences\`,
+	`\windows\shellcomponents\`,
 }
 
 var timestompHighInterestExts = map[string]bool{

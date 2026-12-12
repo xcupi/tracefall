@@ -16,12 +16,7 @@
 package version
 
 // Version is the running build's version.
-//
-// Phase numbering rather than semver: Tracefall is developed in
-// numbered phases, each of which changes what the tool can prove, and
-// naming the phase is more informative to a forensic reviewer than an
-// invented release number would be.
-const Version = "0.11.0-phase11"
+const Version = "0.23.0"
 
 // Name is the product name recorded alongside Version, so an export
 // identifies its producer without the reader having to infer it from

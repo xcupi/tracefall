@@ -17,9 +17,9 @@ func TestHPACKHuffmanAndRSTStream(t *testing.T) {
 
 	// Build client HTTP/2 preface + HEADERS (indexed :method GET + literal Huffman :authority) + RST_STREAM (CANCEL=0x8).
 	var hblock []byte
-	hblock = append(hblock, 0x82)       // :method GET (static 2)
-	hblock = append(hblock, 0x84)       // :path / (static 4)
-	hblock = append(hblock, 0x41)       // literal incremental indexing :authority (static 1)
+	hblock = append(hblock, 0x82) // :method GET (static 2)
+	hblock = append(hblock, 0x84) // :path / (static 4)
+	hblock = append(hblock, 0x41) // literal incremental indexing :authority (static 1)
 	hblock = append(hblock, 0x80|byte(len(huffAuthority)))
 	hblock = append(hblock, huffAuthority...)
 

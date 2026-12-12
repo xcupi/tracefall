@@ -485,9 +485,17 @@ func (r networkSuspiciousTLSCertOrJA3Rule) Evaluate(events []model.Event) []mode
 				sev, conf = model.SeverityHigh, model.ConfidenceHigh
 			}
 		} else if label, ok := knownOffensiveJA3S[ja3s]; ok {
-			reasonKey = "ja3s:" + ja3s
-			reason = fmt.Sprintf("known offensive TLS server JA3S fingerprint %s (%s)", ja3s, label)
-			sev, conf = model.SeverityHigh, model.ConfidenceHigh
+			// Standard Windows/Azure TLS 1.2 ServerHello cipher/extension tuples
+			// share JA3S ae4edc6faf64d08308082ad26be60767 with default Team Server
+			// stacks; suppress first-party Microsoft SNIs unless corroborated by
+			// an offensive certificate subject.
+			if ja3s == "ae4edc6faf64d08308082ad26be60767" && isFirstPartyMicrosoftSNI(sni) {
+				// fall through to cert checks
+			} else {
+				reasonKey = "ja3s:" + ja3s
+				reason = fmt.Sprintf("known offensive TLS server JA3S fingerprint %s (%s)", ja3s, label)
+				sev, conf = model.SeverityHigh, model.ConfidenceHigh
+			}
 		} else if tok := matchedCertToken(subjLow); tok != "" {
 			reasonKey = "cert_cn:" + tok
 			reason = fmt.Sprintf("known offensive framework certificate subject %q", subj)

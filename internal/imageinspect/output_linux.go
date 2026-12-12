@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package imageinspect provides read-only NTFS inspection and bounded exports.
 package imageinspect
 
@@ -43,7 +45,9 @@ func NewOutput(path string) (*Output, error) {
 	}
 	return &Output{fd: fd}, nil
 }
+
 func (o *Output) Close() error { return syscall.Close(o.fd) }
+
 func (o *Output) Create(name string) (*os.File, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
 		return nil, fmt.Errorf("unsafe output name %q", name)
@@ -53,4 +57,12 @@ func (o *Output) Create(name string) (*os.File, error) {
 		return nil, err
 	}
 	return os.NewFile(uintptr(fd), name), nil
+}
+
+// Remove unlinks a single entry inside the output directory without following symlinks.
+func (o *Output) Remove(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+		return fmt.Errorf("unsafe output name %q", name)
+	}
+	return syscall.Unlinkat(o.fd, name)
 }

@@ -58,3 +58,49 @@ func TestTemporalClustersExcludeUndated(t *testing.T) {
 		}
 	}
 }
+
+func TestTemporalClustersExcludesBulkNTFSAndCapsLargeBursts(t *testing.T) {
+	base := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
+
+	// Bulk NTFS metadata churn ($MFT + $UsnJrnl) must not create noisy bursts.
+	var ntfsEvents []model.Event
+	for i := 0; i < 20; i++ {
+		at := model.ArtifactMFT
+		if i%2 == 1 {
+			at = model.ArtifactUsnJournal
+		}
+		ntfsEvents = append(ntfsEvents, model.Event{
+			ID:           "ntfs-" + string(rune('a'+i)),
+			ArtifactType: at,
+			Timestamp:    base.Add(time.Duration(i) * time.Second),
+		})
+	}
+	if got := BuildTemporalClusters("case01", refsOf(ntfsEvents)); len(got) != 0 {
+		t.Fatalf("expected 0 temporal clusters for bulk NTFS churn, got %d", len(got))
+	}
+
+	// A single 800-event non-NTFS burst must be bounded to temporalMaxEventIDs (500).
+	var big []model.Event
+	for i := 0; i < 800; i++ {
+		at := model.ArtifactWindowsEventLog
+		if i%2 == 1 {
+			at = model.ArtifactPrefetch
+		}
+		big = append(big, model.Event{
+			ID:           "e-" + time.Duration(i).String(),
+			Host:         "WKSTN-01",
+			ArtifactType: at,
+			Timestamp:    base.Add(time.Duration(i) * time.Second),
+		})
+	}
+	got := BuildTemporalClusters("case01", refsOf(big))
+	if len(got) != 1 {
+		t.Fatalf("expected 1 bounded burst, got %d", len(got))
+	}
+	if len(got[0].EventIDs) != temporalMaxEventIDs {
+		t.Fatalf("expected EventIDs capped at %d, got %d", temporalMaxEventIDs, len(got[0].EventIDs))
+	}
+	if !strings.Contains(got[0].Description, "bounded to first 500 of 800 observed events") {
+		t.Errorf("expected truncation note in description, got %q", got[0].Description)
+	}
+}

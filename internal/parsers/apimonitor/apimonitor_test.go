@@ -149,10 +149,10 @@ func TestAPIMonitorParseStructuredBinaryProcessInfoAndMonitoringLog(t *testing.T
 	// which previously got concatenated onto imagePath as "cmd.exeA" by raw UTF-16 scanning.
 	cmd := `cmd /c ntdsutil "ac in ntds" ifm "cr fu C:\Temp\export.dat" q q`
 	var pinfo bytes.Buffer
-	_ = binary.Write(&pinfo, binary.LittleEndian, uint32(1))               // version
-	_ = binary.Write(&pinfo, binary.LittleEndian, uint32(0))               // slot 0
-	_ = binary.Write(&pinfo, binary.LittleEndian, uint32(7332))            // PID
-	_ = binary.Write(&pinfo, binary.LittleEndian, uint64(0x7ff7afe60000))  // ImageBase
+	_ = binary.Write(&pinfo, binary.LittleEndian, uint32(1))              // version
+	_ = binary.Write(&pinfo, binary.LittleEndian, uint32(0))              // slot 0
+	_ = binary.Write(&pinfo, binary.LittleEndian, uint32(7332))           // PID
+	_ = binary.Write(&pinfo, binary.LittleEndian, uint64(0x7ff7afe60000)) // ImageBase
 	writeLenPrefixedUTF16(&pinfo, `C:\Windows\system32\cmd.exe`)
 	writeLenPrefixedUTF16(&pinfo, cmd)
 	writeLenPrefixedUTF16(&pinfo, "Windows Command Processor")

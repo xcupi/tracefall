@@ -327,9 +327,9 @@ func (a *analyzer) parseHTTP2Buffers(f *flow, cPlain, sPlain []byte, decrypted b
 // hpackDecoder implements RFC 7541 HPACK header block decoding with static
 // table, dynamic table eviction, and Appendix B Huffman decoding.
 type hpackDecoder struct {
-	dyn      [][2]string // newest entry at index 0
-	dynSize  int
-	maxSize  int
+	dyn     [][2]string // newest entry at index 0
+	dynSize int
+	maxSize int
 }
 
 func newHPACKDecoder(maxSize int) *hpackDecoder {

@@ -29,9 +29,9 @@ func TestMAVLinkParser_TlogEndToEnd(t *testing.T) {
 	// 1. HEARTBEAT (disarmed STABILIZE)
 	hb1 := make([]byte, 9)
 	binary.LittleEndian.PutUint32(hb1[0:4], 0) // STABILIZE
-	hb1[4] = 2                                // QUADROTOR
-	hb1[5] = 3                                // ARDUPILOTMEGA
-	hb1[6] = 0x01                             // disarmed
+	hb1[4] = 2                                 // QUADROTOR
+	hb1[5] = 3                                 // ARDUPILOTMEGA
+	hb1[6] = 0x01                              // disarmed
 	raw = append(raw, buildV1Frame(base, 1, 1, msgHeartbeat, hb1)...)
 
 	// 2. HEARTBEAT (armed AUTO)

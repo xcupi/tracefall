@@ -505,6 +505,10 @@ tr:hover td { background: rgba(var(--w),0.02); }
   margin-bottom: var(--space-2);
   background: var(--bg-panel);
 }
+.bulk-bar-host:empty {
+  background: transparent;
+  pointer-events: none;
+}
 .bulk-bar-host > * { width: 100%; }
 .bulk-bar-host .bulk-action-bar { height: var(--bulk-bar-h); }
 
@@ -3546,6 +3550,7 @@ details > summary { cursor: pointer; }
 .global-search-item {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 3px;
   width: 100%;
   padding: 9px 16px;
@@ -3557,6 +3562,7 @@ details > summary { cursor: pointer; }
   text-align: left;
   cursor: pointer;
   box-shadow: none;
+  overflow: hidden;
 }
 .global-search-item:hover,
 .global-search-item.is-active {
@@ -3567,6 +3573,7 @@ details > summary { cursor: pointer; }
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   min-width: 0;
 }
 .global-search-item-title {
@@ -3588,6 +3595,8 @@ details > summary { cursor: pointer; }
 .global-search-item-snippet {
   font-size: 12px;
   color: var(--text-dim);
+  width: 100%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

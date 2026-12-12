@@ -331,13 +331,25 @@ func (s *Service) ExportFindingsCSV(caseID string, w io.Writer) error {
 }
 
 // writeFindingsCSV is the shared writer behind ExportFindingsCSV and the
-// report bundle's findings.csv. See writeTimelineCSV.
+// report bundle's findings.csv. Findings are ordered most severe first
+// (matching report.html and the dashboard Findings view), then by first_seen
+// ascending and ID ascending for determinism.
 func writeFindingsCSV(findings []model.Finding, statusIdx map[string]model.AnalystStatus, w io.Writer) error {
+	ordered := append([]model.Finding(nil), findings...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ri, rj := severityRank[ordered[i].Severity], severityRank[ordered[j].Severity]; ri != rj {
+			return ri > rj
+		}
+		if !ordered[i].FirstSeen.Equal(ordered[j].FirstSeen) {
+			return ordered[i].FirstSeen.Before(ordered[j].FirstSeen)
+		}
+		return ordered[i].ID < ordered[j].ID
+	})
 	cw := csv.NewWriter(w)
 	if err := cw.Write(findingsCSVHeader); err != nil {
 		return err
 	}
-	for _, f := range findings {
+	for _, f := range ordered {
 		status, note := model.ReviewNew, ""
 		if a, ok := statusIdx[f.ID]; ok {
 			status, note = a.Status, a.Note

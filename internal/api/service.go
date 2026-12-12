@@ -3036,12 +3036,12 @@ func (s *Service) DeleteSourceFiles(caseID string, sourceFileIDs []string) (Dele
 		}
 		res.AnalysisInvalidated = inv
 
-		remaining, err := s.store.ListEvents(caseID)
+		remainingCount, err := s.store.CountEvents(caseID)
 		if err != nil {
 			return DeletedEvidenceResult{}, fmt.Errorf("checking remaining events: %w", err)
 		}
 		status := model.CaseStatusIngested
-		if len(remaining) == 0 {
+		if remainingCount == 0 {
 			status = model.CaseStatusCreated
 		}
 		if err := s.store.UpdateCaseStatus(caseID, status); err != nil {
