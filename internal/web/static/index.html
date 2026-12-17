@@ -9,9 +9,16 @@
 </head>
 <body>
   <header class="topbar">
-    <a href="#/" class="brand">Tracefall <span class="brand-sub">forensic triage</span></a>
+    <a href="#/" class="brand">
+      <svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+        <rect width="28" height="28" rx="7" fill="currentColor"/>
+        <path d="M6.5 8h15M10 14h8m-4 0v7" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
+        <circle cx="21.5" cy="14" r="1.4" fill="white"/>
+      </svg>
+      Tracefall <span class="brand-sub">forensic triage</span>
+    </a>
     <div class="topbar-right">
-      <button type="button" id="global-search-trigger" class="global-search-trigger" aria-label="Quick search" aria-haspopup="dialog" aria-controls="global-search-modal" title="Quick search (Ctrl+K or /)">
+      <button type="button" id="global-search-trigger" class="global-search-trigger" aria-label="Quick search" aria-haspopup="dialog" aria-controls="global-search-modal" aria-keyshortcuts="Control+k Meta+k /" title="Quick search (Ctrl+K, Cmd+K or /)">
         <svg class="global-search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.8"/><path d="M13.5 13.5L17.5 17.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         <span class="global-search-trigger-label">Search case...</span>
         <kbd class="global-search-kbd">Ctrl K</kbd>
@@ -28,9 +35,12 @@
   <main id="app" class="app"></main>
   <div id="global-search-modal" class="global-search-backdrop hidden" role="dialog" aria-modal="true" aria-label="Search case" aria-hidden="true">
     <div class="global-search-dialog">
+      <div class="search-context">
+        <strong>Quick search</strong><span id="global-search-scope"></span>
+      </div>
       <div class="global-search-header">
         <svg class="global-search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.8"/><path d="M13.5 13.5L17.5 17.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-        <input id="global-search-input" class="global-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="Search IP, user, file, command, hash, GUID, rule, IOC..." aria-label="Search query" />
+        <input id="global-search-input" class="global-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="Search IP, user, file, command, hash, GUID, rule, IOC..." aria-label="Search query" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="global-search-results" aria-describedby="global-search-scope" />
         <button type="button" id="global-search-close" class="global-search-close secondary small" aria-label="Close search">Esc</button>
       </div>
       <div id="global-search-tabs" class="global-search-tabs" role="tablist" aria-label="Search categories"></div>

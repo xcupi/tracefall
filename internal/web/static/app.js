@@ -290,7 +290,7 @@ function renderTimezoneControl() {
   if (!host) return;
   const zones = timezoneOptions();
   host.innerHTML = `
-    <label class="tz-label" for="tz-select">Timezone</label>
+    <label class="tz-label" for="tz-select">${shellIcon("clock")}<span class="sr-only">Timezone</span></label>
     <select id="tz-select" class="tz-select" title="Timezone used to display every timestamp. Stored evidence timestamps are always UTC and are never changed by this.">
       ${zones
         .map((z) => `<option value="${esc(z)}" ${z === displayTimezone ? "selected" : ""}>${esc(timezoneOptionLabel(z))}</option>`)
@@ -1648,15 +1648,12 @@ function techniquesForFindings(findings) {
 // mapping (real MITRE data already resolved server-side by
 // internal/attck) so findings can be grouped the same way the ATT&CK tab
 // groups them.
-function buildInvestigationSummary(caseObj, summary, findings, attackTechniques) {
-  if (summary.collections === 0) {
-    return `<p class="muted small">No evidence has been added to this case yet.</p>`;
+function buildInvestigationSummary(summary, findings, attackTechniques) {
+  if (!Array.isArray(findings) || (!findings.length && summary.findings !== 0)) {
+    return `<p class="small">Finding details unavailable. Open Findings to retry.</p>`;
   }
-  if (findings.length === 0) {
-    const analyzed = caseObj.status === "analyzed";
-    return `<p class="small">${summary.imported_source_files} imported source file(s) across ${summary.collections} evidence collection(s), ${summary.events} event(s) total. ${
-      analyzed ? "Analysis found no findings against the current evidence." : "Evidence has not been analyzed yet -- run analysis to check for findings."
-    }</p>`;
+  if (!findings.length) {
+    return `<p class="small">This run produced no findings. Check evidence coverage before drawing conclusions.</p>`;
   }
 
   const tacticByTechnique = {};
@@ -1664,36 +1661,13 @@ function buildInvestigationSummary(caseObj, summary, findings, attackTechniques)
 
   const findingsByTactic = {};
   findings.forEach((f) => {
-    const tactics = new Set();
-    (f.attack_techniques || []).forEach((tid) => splitTactics(tacticByTechnique[tid]).forEach((t) => tactics.add(t)));
-    tactics.forEach((t) => (findingsByTactic[t] = (findingsByTactic[t] || 0) + 1));
+    const mapped = new Set();
+    (f.attack_techniques || []).forEach((tid) => splitTactics(tacticByTechnique[tid]).forEach((t) => mapped.add(t)));
+    mapped.forEach((t) => (findingsByTactic[t] = (findingsByTactic[t] || 0) + 1));
   });
-  const tacticFragments = CANONICAL_TACTICS.filter((t) => findingsByTactic[t]).map((t) => `${findingsByTactic[t]} ${t.toLowerCase()}`);
-
-  const critical = summary.severity_counts.critical || 0;
-  const high = summary.severity_counts.high || 0;
+  const tacticList = CANONICAL_TACTICS.filter((t) => findingsByTactic[t]).map((t) => `${t} (${fmtCount(findingsByTactic[t])})`);
   const highConfidence = findings.filter((f) => f.confidence === "high").length;
-
-  const parts = [];
-  let headline = `${findings.length} finding(s) were observed across ${summary.collections} evidence collection(s)`;
-  if (tacticFragments.length) headline += ` (${tacticFragments.join(", ")})`;
-  headline += ".";
-  parts.push(headline);
-
-  if (highConfidence > 0) {
-    parts.push(`${highConfidence} of these are high-confidence.`);
-  }
-  if (critical > 0 || high > 0) {
-    const bits = [];
-    if (critical > 0) bits.push(`${critical} critical`);
-    if (high > 0) bits.push(`${high} high-severity`);
-    parts.push(`${bits.join(" and ")} finding(s) warrant immediate review.`);
-  }
-  if (summary.technique_count > 0) {
-    parts.push(`${summary.technique_count} distinct ATT&amp;CK technique(s) and ${summary.correlations} correlation(s) (including reconstructed activity chains, where evidenced) are mapped to this case.`);
-  }
-
-  return `<p class="small">${parts.join(" ")}</p>`;
+  return `<p class="small"><strong>Findings in this run.</strong>${highConfidence ? ` High confidence: ${fmtCount(highConfidence)}.` : ""}${tacticList.length ? ` Mapped tactics: ${tacticList.join(", ")}. A finding can map to multiple tactics.` : ""}</p>`;
 }
 
 // ---------------- Shared filter bar (Timeline + Findings) ----------------
@@ -1934,6 +1908,19 @@ function renderFilterBar(prefix, cfg) {
                 value="${esc(state.q)}" />
        </div>`
     : "";
+
+  if (prefix === "tl") return `
+    <div class="filter-bar" id="tl-filter-bar">
+      ${searchBox}
+      ${dateBtn}
+      <button type="button" id="tl-more" class="secondary" aria-expanded="false" aria-controls="tl-facets">
+        <svg class="shell-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>
+        Filters
+      </button>
+      <button type="button" class="secondary small" id="tl-f-clear">Clear all</button>
+      <div id="tl-facets" hidden>${dropdowns}</div>
+    </div>
+    <div class="filter-chips-host" id="tl-filter-chips"></div>`;
 
   return `
     ${searchBox}
@@ -2318,14 +2305,21 @@ function wireFilterBar(prefix, onChange) {
 
     dateDD.querySelector('[data-act="apply-date"]').addEventListener("click", (e) => {
       e.stopPropagation();
+      const old = state.raw;
+      state.raw = {};
       ["from-d", "from-t", "to-d", "to-t"].forEach((s) => {
         const el = document.getElementById(`${prefix}-f-${s}`);
         state.raw[s] = el ? el.value : "";
       });
-      state.from = readDateTime(prefix, "from");
-      state.to = readDateTime(prefix, "to");
+      // A displayed wall time can name two instants when clocks go back.
+      // Reapplying an unchanged Timeline bound must keep the original instant.
+      for (const side of ["from", "to"]) {
+        if (prefix === "tl" && ["d", "t"].every(k => old[`${side}-${k}`] === state.raw[`${side}-${k}`])) continue;
+        state[side] = readDateTime(prefix, side);
+      }
       dateDD.querySelector(".filter-pop").hidden = true;
       dateDD.querySelector(".filter-trigger").setAttribute("aria-expanded", "false");
+      if (prefix === "tl") dateDD.querySelector(".filter-trigger").focus();
       refreshFilterBar(prefix, onChange);
     });
     dateDD.querySelector('[data-act="clear-date"]').addEventListener("click", (e) => {
@@ -2348,6 +2342,12 @@ function wireFilterBar(prefix, onChange) {
   document.getElementById(`${prefix}-filter-chips`).addEventListener("click", (e) => {
     const chip = e.target.closest(".filter-chip");
     if (!chip) return;
+    if (prefix === "tl") {
+      const field = chip.dataset.field;
+      const trigger = field === "__search" ? "tl-f-q" : `tl-f-${field === "__date" ? "date" : field}-btn`;
+      const target = document.getElementById(trigger);
+      (target?.offsetWidth ? target : document.getElementById("tl-more")).focus();
+    }
     if (chip.dataset.field === "__search") {
       state.q = "";
       const q = document.getElementById(`${prefix}-f-q`);
@@ -2810,10 +2810,15 @@ function geoYToLat(y, zoom) {
   return (180 / Math.PI) * Math.atan(Math.sinh(n));
 }
 
-// geoViewport converts between screen pixels in the map element and
-// world pixels at the current zoom.
-function geoViewport(el) {
+// Canvas and marker offsets are local CSS pixels; pointer coordinates are viewport pixels.
+function geoMapRect(el) {
   const rect = el.getBoundingClientRect();
+  const scale = el.currentCSSZoom || 1;
+  return { width: rect.width / scale, height: rect.height / scale, left: rect.left, top: rect.top, scale };
+}
+
+function geoViewport(el) {
+  const rect = geoMapRect(el);
   const cx = geoLonToX(geoState.centerLon, geoState.zoom);
   const cy = geoLatToY(geoState.centerLat, geoState.zoom);
   return {
@@ -2895,17 +2900,21 @@ async function renderGeoMapTab(content, caseId) {
     return;
   }
 
+  if (!content.isConnected) return;
   geoState.result = result;
   geoState.photos = result.photos || [];
+  geoState.selected = geoState.photos.find((p) => p.event_id === geoState.selected?.event_id) || null;
 
   content.innerHTML = geoMapShell(result);
   wireGeoMap(content, caseId);
+  geoRenderSide(content);
 
   // Fit and first paint after layout: both measure the map element, and
   // measuring it in the same turn that created it can read a width the
   // grid has not resolved yet.
   geoAfterLayout(() => {
-    const live = document.querySelector(".geo-wrap");
+    if (!content.isConnected) return;
+    const live = content.querySelector(".geo-wrap");
     if (!live) return;
     if (geoState.photos.length > 0 && !geoState.hasFitted) {
       geoFitToPhotos(live);
@@ -2974,9 +2983,13 @@ function geoMapShell(result) {
     <section class="geo-wrap">
       ${geoIntro(result)}
       ${geoFilterBar(result)}
+      <div class="geo-legend" id="geo-legend">
+        <span>Pin: stored GPS</span><span>Number: grouped photos</span><span>✓ Selected photo</span>
+        <span>Country: derived offline</span>
+      </div>
       <div class="geo-layout">
         <div class="geo-map" id="geo-map" tabindex="0" role="application"
-             aria-label="Map of photographs with EXIF GPS coordinates">
+             aria-label="Map of photographs with EXIF GPS coordinates" aria-describedby="geo-legend">
           <canvas id="geo-canvas"></canvas>
           <div class="geo-markers" id="geo-markers"></div>
           <div class="geo-controls">
@@ -3072,7 +3085,7 @@ function geoRender(root) {
   // Rather than trust a suspicious rect, retry on the next frame. The
   // ResizeObserver below is the steady-state mechanism; this is what
   // stops a bad first measurement from being baked in before it runs.
-  const rect = el.getBoundingClientRect();
+  const rect = geoMapRect(el);
   if (rect.width < 50 || rect.height < 50) {
     if (!geoState.pendingFrame) {
       geoState.pendingFrame = true;
@@ -3087,7 +3100,6 @@ function geoRender(root) {
 
   geoDrawBasemap(el);
   geoDrawMarkers(el);
-  geoRenderSide(root);
   const attrib = root.querySelector("#geo-attrib");
   if (attrib && geoState.basemap && geoState.basemap.dataset) {
     const d = geoState.basemap.dataset;
@@ -3095,6 +3107,12 @@ function geoRender(root) {
     attrib.title = geoState.basemap.note || "";
   }
 }
+
+// Auto theme changes update CSS immediately; the existing canvas needs repainting.
+window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+  const map = document.getElementById("geo-map");
+  if (map) geoDrawBasemap(map);
+});
 
 // geoDrawBasemap paints the country outlines to the canvas.
 //
@@ -3104,7 +3122,7 @@ function geoDrawBasemap(el) {
   const canvas = el.querySelector("#geo-canvas");
   if (!canvas || !geoState.basemap) return;
 
-  const rect = el.getBoundingClientRect();
+  const rect = geoMapRect(el);
   const dpr = window.devicePixelRatio || 1;
   const w = Math.max(1, Math.round(rect.width));
   const h = Math.max(1, Math.round(rect.height));
@@ -3202,7 +3220,7 @@ function geoDrawMarkers(el) {
   const host = el.querySelector("#geo-markers");
   if (!host) return;
 
-  const rect = el.getBoundingClientRect();
+  const rect = geoMapRect(el);
   const clusters = geoCluster(el);
   const parts = [];
 
@@ -3211,12 +3229,12 @@ function geoDrawMarkers(el) {
     // thousands of photos still produces a handful of elements.
     if (c.x < -120 || c.x > rect.width + 120 || c.y < -120 || c.y > rect.height + 120) continue;
 
+    const sel = geoState.selected && c.photos.includes(geoState.selected);
     if (c.photos.length === 1) {
       const p = c.photos[0];
       geoPreloadThumb(p);
-      const sel = geoState.selected && geoState.selected.event_id === p.event_id;
       parts.push(`
-        <button type="button" class="geo-marker${sel ? " selected" : ""}"
+        <button type="button" class="geo-marker${sel ? " selected" : ""}" aria-current="${!!sel}" aria-label="${esc(p.filename)}"
                 style="left:${c.x}px;top:${c.y}px"
                 data-event-id="${esc(p.event_id)}"
                 title="${esc(p.filename)}">
@@ -3229,10 +3247,11 @@ function geoDrawMarkers(el) {
       const lead = c.photos[0];
       geoPreloadThumb(lead);
       parts.push(`
-        <button type="button" class="geo-marker geo-cluster"
+        <button type="button" class="geo-marker geo-cluster${sel ? " selected" : ""}" aria-current="${!!sel}"
+                aria-label="${c.photos.length} grouped photos${sel ? `, includes ${esc(geoState.selected.filename)}` : ""}"
                 style="left:${c.x}px;top:${c.y}px"
                 data-cluster="${esc(c.photos.map((p) => p.event_id).join(","))}"
-                title="${c.photos.length} photos here - click to zoom in">
+                title="Explore ${c.photos.length} grouped photos">
           <span class="geo-marker-img">${geoThumbTag(lead)}
             <span class="geo-cluster-count">${c.photos.length}</span>
           </span>
@@ -3240,7 +3259,13 @@ function geoDrawMarkers(el) {
         </button>`);
     }
   }
+  const focused = host.contains(document.activeElement) ? document.activeElement.dataset : null;
   host.innerHTML = parts.join("");
+  if (focused) {
+    const match = [...host.children].find((m) => focused.eventId
+      ? m.dataset.eventId === focused.eventId : m.dataset.cluster === focused.cluster);
+    (match || el).focus({ preventScroll: true });
+  }
 }
 
 // geoThumbCache remembers which thumbnails have been requested, and
@@ -3319,10 +3344,14 @@ function geoRenderSide(root) {
 
   if (!geoState.selected) {
     const n = geoState.photos.length;
+    if (!n) {
+      side.innerHTML = `<div class="geo-card geo-card-empty" role="status"><h3>No photos match these filters.</h3><p>Clear the filters to see all photos with GPS.</p></div>`;
+      return;
+    }
     side.innerHTML = `
       <div class="geo-card geo-card-empty">
         <h3>${n} photo${n === 1 ? "" : "s"} on the map</h3>
-        <p>Select a marker to see the image, its EXIF metadata and its provenance.</p>
+        <p>Select a pin or filename to inspect the photo and its source.</p>
         ${geoSortedList()}
       </div>`;
     return;
@@ -3344,9 +3373,11 @@ function geoRenderSide(root) {
 
   side.innerHTML = `
     <div class="geo-card">
-      <button type="button" class="geo-card-close" id="geo-card-close" aria-label="Close">&times;</button>
+      <div class="geo-selected">
+        <h3 class="geo-card-name">${esc(p.filename)}</h3>
+        <button type="button" class="secondary small geo-card-close" id="geo-card-close">All photos</button>
+      </div>
       ${thumb}
-      <h3 class="geo-card-name">${esc(p.filename)}</h3>
 
       <div class="img-section">Observed &mdash; stored in the file</div>
       ${row("GPS", `${p.latitude}, ${p.longitude}`)}
@@ -3379,6 +3410,11 @@ function geoRenderSide(root) {
       <p class="cred-note">The position is what this image CONTAINS. The country is derived from that
       coordinate by Tracefall and is not stored in the image.</p>
     </div>`;
+  wireDetailCells(side);
+  side.querySelectorAll(".detail-copy-btn").forEach((btn) => {
+    const label = btn.closest(".cred-field").querySelector(".cred-label").textContent;
+    btn.setAttribute("aria-label", `Copy ${label}`);
+  });
 }
 
 // geoSortedList is the "many photos" fallback: a plain list, ordered the
@@ -3405,7 +3441,7 @@ function geoSortedList() {
     ${
       untimed > 0
         ? `<p class="cred-note">${untimed} photo${untimed === 1 ? " has" : "s have"} no recorded time.
-           ${untimed === 1 ? "It is" : "They are"} listed after the timed ones, in filename order &mdash;
+           In chronological view, ${untimed === 1 ? "it is" : "they are"} shown after timed photos, in filename order &mdash;
            not placed in a sequence the evidence does not support.</p>`
         : ""
     }`;
@@ -3447,8 +3483,9 @@ function wireGeoMap(root, caseId) {
   });
   el.addEventListener("pointermove", (e) => {
     if (!geoState.dragging) return;
-    const dx = e.clientX - geoState.dragging.x;
-    const dy = e.clientY - geoState.dragging.y;
+    const scale = el.currentCSSZoom || 1;
+    const dx = (e.clientX - geoState.dragging.x) / scale;
+    const dy = (e.clientY - geoState.dragging.y) / scale;
     if (Math.abs(dx) + Math.abs(dy) > 2) geoState.dragging.moved = true;
     geoState.dragging.x = e.clientX;
     geoState.dragging.y = e.clientY;
@@ -3536,8 +3573,12 @@ function wireGeoMap(root, caseId) {
       return;
     }
     if (e.target.closest("#geo-card-close")) {
+      const id = geoState.selected?.event_id;
       geoState.selected = null;
       geoRender(root);
+      geoRenderSide(root);
+      const list = root.querySelectorAll(".geo-list-item");
+      ([...list].find((item) => item.dataset.eventId === id) || list[0])?.focus();
       return;
     }
     if (e.target.closest("#geo-view-image")) {
@@ -3550,26 +3591,25 @@ function wireGeoMap(root, caseId) {
   });
 
   // Filters.
-  const reload = () => renderGeoMapTab(root, caseId);
-  const bind = (id, key, evt) =>
-    root.querySelector(id)?.addEventListener(evt, (e) => {
-      geoState.filters[key] = e.target.value.trim();
-      reload();
-    });
-  bind("#geo-f-country", "country", "change");
-  bind("#geo-f-from", "from", "change");
-  bind("#geo-f-to", "to", "change");
-  root.querySelector("#geo-f-filename")?.addEventListener("change", (e) => {
-    geoState.filters.filename = e.target.value.trim();
-    reload();
+  const reload = async (id) => {
+    await renderGeoMapTab(root, caseId);
+    root.querySelector(id)?.focus({ preventScroll: true });
+  };
+  const bind = (id, key) => root.querySelector(id)?.addEventListener("change", (e) => {
+    geoState.filters[key] = e.target.value.trim();
+    reload(id);
   });
+  bind("#geo-f-country", "country");
+  bind("#geo-f-from", "from");
+  bind("#geo-f-to", "to");
+  bind("#geo-f-filename", "filename");
   root.querySelector("#geo-f-sort")?.addEventListener("change", (e) => {
     geoState.sort = e.target.value;
     geoRenderSide(root);
   });
   root.querySelector("#geo-f-clear")?.addEventListener("click", () => {
     geoState.filters = { country: "", collection: "", filename: "", from: "", to: "" };
-    reload();
+    reload("#geo-f-clear");
   });
 
   // The canvas must follow the element's size.
@@ -3595,9 +3635,9 @@ function geoZoomAt(el, delta, clientX, clientY) {
     return;
   }
   // Keep the geographic point under the cursor fixed across the zoom.
-  const rect = el.getBoundingClientRect();
-  const px = clientX - rect.left;
-  const py = clientY - rect.top;
+  const rect = geoMapRect(el);
+  const px = (clientX - rect.left) / rect.scale;
+  const py = (clientY - rect.top) / rect.scale;
   const vp = geoViewport(el);
   const lon = geoXToLon(vp.originX + px, before);
   const lat = geoYToLat(vp.originY + py, before);
@@ -3626,7 +3666,7 @@ function geoFitToPhotos(root) {
   geoState.centerLon = (minLon + maxLon) / 2;
   geoState.centerLat = (minLat + maxLat) / 2;
 
-  const rect = el.getBoundingClientRect();
+  const rect = geoMapRect(el);
   // Find the largest zoom at which every photo still fits, with margin
   // for the marker artwork itself.
   let best = GEO_MAP_MIN_ZOOM;
@@ -3653,7 +3693,7 @@ function geoZoomToCluster(root, eventIds) {
     (p) => p.latitude === members[0].latitude && p.longitude === members[0].longitude
   );
   if (allSame || geoState.zoom >= GEO_MAP_MAX_ZOOM) {
-    geoShowClusterMembers(root, members);
+    geoShowClusterMembers(root, members, allSame);
     return;
   }
 
@@ -3662,16 +3702,21 @@ function geoZoomToCluster(root, eventIds) {
   geoFitToPhotos(root);
   geoState.photos = saved;
   geoRender(root);
+  root.querySelector("#geo-map")?.focus({ preventScroll: true });
 }
 
-function geoShowClusterMembers(root, members) {
+function geoShowClusterMembers(root, members, allSame) {
   const side = root.querySelector("#geo-side");
   if (!side) return;
   geoState.selected = null;
+  geoDrawMarkers(root.querySelector("#geo-map"));
   side.innerHTML = `
     <div class="geo-card geo-card-empty">
-      <h3>${members.length} photos at this location</h3>
-      <p>These photographs record the same coordinate, so zooming cannot separate them.</p>
+      <div class="geo-selected">
+        <h3>${members.length} grouped photos</h3>
+        <button type="button" class="secondary small" id="geo-card-close">All photos</button>
+      </div>
+      <p>${allSame ? "These photographs record the same coordinate, so zooming cannot separate them." : "At maximum zoom these photos still overlap. Check each coordinate separately."}</p>
       <ol class="geo-list">
         ${members
           .map(
@@ -3685,6 +3730,7 @@ function geoShowClusterMembers(root, members) {
           .join("")}
       </ol>
     </div>`;
+  side.querySelector(".geo-list-item")?.focus();
 }
 
 function geoSelect(root, eventId, opts) {
@@ -3696,6 +3742,8 @@ function geoSelect(root, eventId, opts) {
     geoState.centerLat = p.latitude;
   }
   geoRender(root);
+  geoRenderSide(root);
+  root.querySelector("#geo-card-close")?.focus();
 }
 
 // ---------------- Lightbox ----------------
@@ -3712,7 +3760,7 @@ function geoOpenLightbox(p) {
     p.source_file_id
   )}/content`;
 
-  const host = document.createElement("div");
+  const host = document.createElement("dialog");
   host.className = "geo-lightbox";
   host.setAttribute("role", "dialog");
   host.setAttribute("aria-modal", "true");
@@ -3740,6 +3788,7 @@ function geoOpenLightbox(p) {
     <p class="geo-lb-foot">Original evidence bytes, served unmodified. SHA-256 ${esc(p.sha256 || "unknown")}</p>`;
 
   document.body.appendChild(host);
+  host.showModal();
   document.body.classList.add("geo-lb-open");
 
   const img = host.querySelector("#geo-lb-img");
@@ -3770,14 +3819,18 @@ function geoOpenLightbox(p) {
   img.src = src;
 
   const close = () => {
+    host.close();
     host.remove();
     document.body.classList.remove("geo-lb-open");
-    document.removeEventListener("keydown", onKey);
+    document.getElementById("geo-view-image")?.focus();
   };
-  const onKey = (e) => {
-    if (e.key === "Escape") close();
-  };
-  document.addEventListener("keydown", onKey);
+  host.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    }
+  });
+  host.addEventListener("cancel", close);
 
   host.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-lb]");
@@ -3907,9 +3960,11 @@ async function checkHealth() {
   try {
     const health = await api("/healthz");
     connStatus.textContent = "connected";
+    connStatus.classList.remove("is-disconnected");
     document.getElementById("lan-warning").classList.toggle("hidden", !health.lan_exposed);
   } catch (e) {
     connStatus.textContent = "disconnected";
+    connStatus.classList.add("is-disconnected");
   }
 }
 
@@ -3936,12 +3991,15 @@ function route() {
     renderInvestigationDetail(invMatch[1], invMatch[2], gen);
     return;
   }
-  const caseMatch = hash.match(/^\/cases\/([^/]+)(?:\/(\w+))?$/);
+  // Photo Map links carry an event ID. Reuse the same selection and
+  // provenance handling as Quick Search, scoped to this case.
+  const eventLink = hash.match(/^\/cases\/([^/?]+)\/(summary|timeline)\?event=([\w-]+)$/);
+  const caseMatch = eventLink || hash.match(/^\/cases\/([^/]+)(?:\/(\w+))?$/);
   if (caseMatch) {
-    const [, caseId, rawTab] = caseMatch;
-    // Overview is the landing view now that it is a destination rather
-    // than several screens of scrolling above every other view.
-    const tab = rawTab || "overview";
+    const [, caseId, rawTab, eventId] = caseMatch;
+    // Older Quick Search links used /timeline; the sidebar key is /summary.
+    const tab = rawTab === "timeline" ? "summary" : rawTab || "overview";
+    if (eventId) pendingSearchJump = { caseId, type: "event", id: eventId };
     // Same case already on screen: swap just the tab body. Falls through
     // to a full render when switchTab declines (different case, or the
     // chrome isn't mounted).
@@ -4043,7 +4101,15 @@ window.addEventListener("beforeunload", (e) => {
 async function refreshLifecycleLocks(caseId) {
   try {
     const data = await api(`/cases/${caseId}`);
+    if (caseId !== renderedCaseId) return;
     applyLifecycleLocks(data);
+    // Refresh the two saved labels from the same response as the lock banner.
+    // The analysis badge belongs to the displayed results, not this edit.
+    const badges = document.querySelector(".case-header .case-state-badges");
+    if (badges && data.case) {
+      badges.querySelector(".case-state").outerHTML = caseWorkflowBadge(data.case.case_status);
+      badges.querySelector(".prio").outerHTML = casePriorityBadge(data.case.priority);
+    }
   } catch (e) {
     /* a failed refresh leaves the controls as they were; the server
        still refuses anything it should refuse */
@@ -4104,7 +4170,7 @@ function renderLockBanner() {
 
 function integrationSettingsLink(className = "", label = "Settings") {
   if (authState.enabled && authState.role !== "admin") return "";
-  return `<a class="${esc(className)}" href="#/settings/integrations">${esc(label)}</a>`;
+  return `<a class="${esc(className)}" href="#/settings/integrations">${className === "sidenav-item" ? shellIcon("settings") : ""}${esc(label)}</a>`;
 }
 
 function renderVTIntegrationForm(st) {
@@ -4191,12 +4257,12 @@ function renderLLMIntegrationForm(st) {
   return `<section class="panel integration-settings" aria-labelledby="llm-integration-title">
     <h2 id="llm-integration-title">LLM API Integration</h2>
     <p id="llm-state" role="status"><strong>${st.configured ? "Configured" : "Not configured"}</strong> · ${managed ? "Managed by server environment" : st.configured ? "Saved on this server" : "No API key saved"}${destNote}</p>
-    <p class="small muted">API-key-only OpenAI-compatible provider (OpenAI, Gemini OpenAI-compatible endpoint, OpenRouter, custom OpenAI-compatible router, or local Ollama/llama.cpp). Powers optional executive narrative synthesis, deep case review, and interactive evidence-cited Q&amp;A beyond deterministic findings.</p>
+    <p class="small muted">Use an OpenAI-compatible endpoint with an API key for optional summaries, case reviews and Q&amp;A. AI drafts are not engine findings or evidence.</p>
     <p class="small" id="llm-privacy-note"><strong>Mandatory pseudonymization:</strong> All case data (hostnames, usernames, domains, emails, IPs, SIDs, hashes, and paths) is pseudonymized before sending and secrets are removed. Each external case request still requires case egress level <code>pseudonymized</code> and explicit analyst acknowledgement.</p>
     ${managed ? `<p class="external-notice">Active LLM settings are managed by server environment variables (<code>TRACEFALL_LLM_API_KEY</code>, <code>TRACEFALL_LLM_MODEL</code>, <code>TRACEFALL_LLM_BASE_URL</code>, <code>TRACEFALL_LLM_PROVIDER</code>, <code>TRACEFALL_LLM_REASONING_EFFORT</code>). Change or remove them in the server environment and restart to edit here.</p>` : ""}
     <form id="llm-settings-form" autocomplete="off">
       <div class="row">
-        <div style="flex:1;min-width:220px">
+        <div style="flex:1;min-width:0">
           <label for="llm-provider-preset">Provider preset (API key only)</label>
           <select id="llm-provider-preset" ${st.editable ? "" : "disabled"}>
             ${presets.map((p) => `<option value="${esc(p.id)}" data-base-url="${esc(p.base_url)}" data-model-placeholder="${esc(p.model_placeholder)}"${p.id === selectedPreset ? " selected" : ""}>${esc(p.label)}</option>`).join("")}
@@ -4204,19 +4270,20 @@ function renderLLMIntegrationForm(st) {
         </div>
       </div>
       <div class="row" style="align-items:flex-start;margin-top:8px">
-        <div style="flex:1 1 220px;min-width:200px">
+        <div style="flex:1 1 100%;min-width:0">
           <label for="llm-base-url">Base URL</label>
           <input type="url" id="llm-base-url" spellcheck="false" autocapitalize="off" placeholder="https://api.openai.com/v1" value="${esc(st.base_url || "")}" ${st.editable ? "" : "disabled"} />
         </div>
-        <div style="flex:1.2 1 240px;min-width:220px">
+        <div style="flex:1 1 300px;min-width:0">
           <label for="llm-model">Model</label>
           <div class="row" style="gap:8px;align-items:center">
-            <input type="text" id="llm-model" style="flex:1 1 140px;min-width:0;width:auto" spellcheck="false" autocapitalize="off" placeholder="${esc(modelPlaceholder)}" value="${esc(st.model || "")}" required ${st.editable ? "" : "disabled"} />
-            <button id="llm-load-models" type="button" class="secondary" ${st.configured ? "" : "disabled"}>Load models</button>
+            <input type="text" id="llm-model" style="flex:1 1 280px;min-width:0;width:auto" spellcheck="false" autocapitalize="off" placeholder="${esc(modelPlaceholder)}" value="${esc(st.model || "")}" required ${st.editable ? "" : "disabled"} />
+            <button id="llm-load-models" aria-describedby="llm-load-note" type="button" class="secondary" ${st.configured ? "" : "disabled"}>Load models</button>
           </div>
+          <div class="small muted" id="llm-load-note">Check the Base URL first. Load models contacts that endpoint with the entered or saved API key, but no case data.</div>
           <select id="llm-model-select" hidden style="margin-top:6px;width:100%" aria-label="Available models from endpoint" ${st.editable ? "" : "disabled"}></select>
         </div>
-        <div style="flex:0 1 190px;min-width:160px">
+        <div style="flex:1 1 180px;min-width:0">
           <label for="llm-reasoning-effort">Reasoning effort</label>
           <select id="llm-reasoning-effort" style="width:100%" ${st.editable ? "" : "disabled"}>
             ${effortOptions.map((o) => `<option value="${esc(o.value)}"${o.value === effortVal ? " selected" : ""}>${esc(o.label)}</option>`).join("")}
@@ -4461,7 +4528,14 @@ async function renderLLMIntegration(root) {
 
 async function renderIntegrationSettings() {
   const app = document.getElementById("app");
-  app.innerHTML = `<div id="integration-settings-root"><p><a href="#/">All Cases</a> / Settings / Integrations</p><h1>Integrations</h1><div id="llm-settings-content">Loading configuration…</div><div id="vt-settings-content">Loading configuration…</div></div>`;
+  app.innerHTML = `<div id="integration-settings-root">
+    <header><a href="#/">All Cases</a> / Settings / Integrations
+      <h1>Integrations</h1>
+      <p>Optional server settings. Saving credentials does not contact a provider or grant case permission. Manage each case in Outside services.</p>
+    </header>
+    <div id="llm-settings-content">Loading configuration…</div>
+    <div id="vt-settings-content">Loading configuration…</div>
+  </div>`;
   const root = document.getElementById("integration-settings-root");
   const content = root.querySelector("#vt-settings-content");
   if (authState.enabled && authState.role !== "admin") {
@@ -4538,139 +4612,258 @@ async function renderIntegrationSettings() {
 }
 
 async function renderCaseList() {
+  const gen = routeRenderGen;
+  const folder = `<svg class="case-folder" width="32" height="30" viewBox="0 0 32 30" fill="none" aria-hidden="true">
+    <path d="M2 8a3 3 0 0 1 3-3h7l3 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3Z" fill="currentColor" fill-opacity=".38"/>
+    <rect x="6" y="10" width="20" height="10" rx="1.5" fill="var(--bg-panel)"/>
+    <path d="M2 15a2 2 0 0 1 2-2h24a2 2 0 0 1 2 2v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3Z" fill="currentColor"/>
+    <path d="M7 18h7" stroke="var(--bg-panel)" stroke-width="1.6" stroke-linecap="round"/>
+  </svg>`;
   app.innerHTML = `
-    <div class="panel new-case-panel">
-      <h2>New case</h2>
-      <div class="new-case-form">
-        <div class="field">
-          <label for="new-case-name">Name</label>
-          <div class="input-wrap">
-            <input id="new-case-name" placeholder="e.g. WKSTN-042 Phishing Triage" />
-            <span id="new-case-name-icon" class="input-error-icon hidden">!</span>
+    <section class="case-workspace" aria-labelledby="cases-heading">
+      <header class="cases-heading">
+        <h1 id="cases-heading">All cases</h1>
+        <button type="button" id="new-case-toggle" aria-expanded="false" aria-controls="new-case-panel">
+          <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 4v12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          New case
+        </button>
+      </header>
+      <form id="new-case-panel" class="new-case-panel" aria-labelledby="new-case-title" novalidate hidden>
+        <h2 id="new-case-title">New case</h2>
+        <div class="new-case-form">
+          <div class="field">
+            <label for="new-case-name">Case name</label>
+            <div class="input-wrap">
+              <input id="new-case-name" required aria-describedby="new-case-hint new-case-error" placeholder="e.g. Workstation triage" />
+              <span id="new-case-name-icon" class="input-error-icon hidden" aria-hidden="true">!</span>
+            </div>
+            <div id="new-case-error" role="alert"></div>
           </div>
-          <div id="new-case-error"></div>
+          <div class="field">
+            <label for="new-case-desc">Description <span>(optional)</span></label>
+            <input id="new-case-desc" placeholder="Describe the scope of this investigation" />
+          </div>
         </div>
-        <div class="field">
-          <label for="new-case-desc">Description</label>
-          <input id="new-case-desc" placeholder="optional" />
+        <p class="field-info-note" id="new-case-hint">Case names must be unique. Capitalization and spaces at either end don’t count.</p>
+        <label class="optin-checkbox" for="new-case-allow-ai">
+          <input type="checkbox" id="new-case-allow-ai" />
+          <span>Allow AI narrative and additional review (optional)
+            <span class="case-ai-note">Hostnames, users, IPs, hashes and paths are pseudonymized before sending.</span>
+          </span>
+        </label>
+        <div class="new-case-actions">
+          <button type="submit" id="create-case-btn">Create case</button>
+          <button type="button" class="secondary" id="new-case-cancel">Cancel</button>
         </div>
-      </div>
-      <p class="field-info-note">Case names must be unique (case-insensitive, trimmed of leading/trailing spaces).</p>
-      <label class="optin-checkbox small" for="new-case-allow-ai">
-        <input type="checkbox" id="new-case-allow-ai" />
-        <span>Allow pseudonymized AI narrative &amp; additional review (optional &mdash; hostnames, users, IPs, hashes, and paths are pseudonymized before sending)</span>
-      </label>
-      <div class="new-case-actions">
-        <button id="create-case-btn">Create case</button>
-      </div>
-    </div>
-    <div class="panel">
-      <div class="row between">
-        <h2>Cases</h2>
-        <div id="case-selection-controls" class="row hidden">
-          <button type="button" class="secondary small" id="case-select-all-btn">Select All</button>
-          <button type="button" class="secondary small" id="case-clear-btn">Clear Selection</button>
+      </form>
+      <div class="cases-surface">
+        <div id="case-selection-controls" hidden>
+          <div id="case-filters" role="group" aria-label="Filter by case status"></div>
+          <label class="case-priority-filter">
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M4 8h8m-6 4h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            <select id="case-priority-filter" aria-label="Filter by priority">
+              <option value="">All priorities</option>
+              <option value="critical">Critical</option><option value="high">High</option>
+              <option value="medium">Medium</option><option value="low">Low</option>
+            </select>
+          </label>
         </div>
+        <div id="case-bulk-bar"></div>
+        <div id="case-list" class="case-list"></div>
+        <p id="case-result-count" class="sr-only" role="status"></p>
       </div>
-      <div id="case-bulk-bar" class="bulk-bar-host"></div>
-      <div id="case-list" class="case-list"><p class="empty">Loading...</p></div>
-    </div>
-  `;
+    </section>`;
 
+  const form = document.getElementById("new-case-panel");
+  const toggle = document.getElementById("new-case-toggle");
+  const cancel = document.getElementById("new-case-cancel");
+  const submit = document.getElementById("create-case-btn");
   const nameInput = document.getElementById("new-case-name");
-  // Editing the name after a rejected submit invalidates whatever error
-  // is showing (duplicate or otherwise) -- clear it immediately rather
-  // than leaving a stale red border/message next to what the user is now
-  // typing. Full revalidation still happens on the next submit.
-  nameInput.addEventListener("input", clearNameFieldError);
+  const descInput = document.getElementById("new-case-desc");
+  const aiInput = document.getElementById("new-case-allow-ai");
+  const list = document.getElementById("case-list");
+  const controls = document.getElementById("case-selection-controls");
+  const filters = document.getElementById("case-filters");
+  const priority = document.getElementById("case-priority-filter");
+  const count = document.getElementById("case-result-count");
 
-  document.getElementById("create-case-btn").addEventListener("click", async () => {
-    const name = nameInput.value.trim();
-    const description = document.getElementById("new-case-desc").value.trim();
-    const allow_pseudonymized_ai = !!document.getElementById("new-case-allow-ai")?.checked;
+  function showForm(open) {
+    if (submit.disabled) return;
+    form.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    (open ? nameInput : toggle).focus();
+  }
+  toggle.addEventListener("click", () => showForm(form.hidden));
+  form.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !ev.isComposing && !ev.defaultPrevented) showForm(false);
+  });
+  cancel.addEventListener("click", () => {
+    form.reset();
+    clearError();
+    showForm(false);
+  });
+  function clearError() {
+    nameInput.removeAttribute("aria-invalid");
     clearNameFieldError();
+  }
+  function rejectName(err) {
+    setNameFieldError(err);
+    nameInput.setAttribute("aria-invalid", "true");
+    nameInput.focus();
+  }
+  nameInput.addEventListener("input", clearError);
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (submit.disabled) return;
+    const name = nameInput.value.trim();
+    const description = descInput.value.trim();
+    const allow_pseudonymized_ai = aiInput.checked;
+    clearError();
     if (!name) {
-      setNameFieldError(new Error("Name is required"));
+      rejectName(new Error("Name is required"));
       return;
     }
+    const fields = [toggle, nameInput, descInput, aiInput, cancel, submit];
+    fields.forEach((el) => (el.disabled = true));
+    submit.textContent = "Creating…";
     try {
       const c = await api("/cases", { method: "POST", body: JSON.stringify({ name, description, allow_pseudonymized_ai }) });
-      window.location.hash = `#/cases/${c.id}`;
+      if (gen === routeRenderGen && form.isConnected) window.location.hash = `#/cases/${c.id}`;
     } catch (e) {
-      setNameFieldError(e);
+      if (gen !== routeRenderGen || !form.isConnected) return;
+      fields.forEach((el) => (el.disabled = false));
+      submit.textContent = "Create case";
+      rejectName(e);
     }
   });
 
-  try {
-    const cases = await api("/cases");
-    const list = document.getElementById("case-list");
-    const selControls = document.getElementById("case-selection-controls");
-    if (cases.length === 0) {
-      if (selControls) selControls.classList.add("hidden");
-      list.innerHTML = `<p class="empty">No cases yet. Create one above to get started.</p>`;
+  async function loadCases() {
+    list.innerHTML = `<div class="case-placeholder" role="status">Loading cases…</div>`;
+    let cases;
+    try {
+      cases = await api("/cases");
+      if (!Array.isArray(cases)) throw new Error("Unexpected case list response.");
+    } catch (e) {
+      if (!list.isConnected) return;
+      list.innerHTML = `<div class="case-placeholder" role="alert"><h2>Could not load cases</h2>
+        ${errorBox(e)}<button class="secondary" type="button">Try again</button></div>`;
+      list.querySelector("button").addEventListener("click", loadCases);
       return;
     }
-    if (selControls) selControls.classList.remove("hidden");
-    list.innerHTML = cases
-      .map(
-        (c) => `
-      <div class="case-card-row">
-        <input type="checkbox" class="case-checkbox" data-id="${esc(c.id)}" aria-label="Select case ${esc(c.name)}" />
-        <a class="case-card" href="#/cases/${c.id}">
-          <div class="case-card-info">
-            <span class="case-card-name">${esc(c.name)}</span>
-            ${c.description ? `<div class="muted small case-card-meta">${esc(c.description)}</div>` : ""}
-            <div class="muted small mono case-card-meta">${esc(c.id)} &middot; created ${fmtTime(c.created_at)}</div>
+    if (gen !== routeRenderGen || !list.isConnected) return;
+    if (cases.length === 0) {
+      list.innerHTML = `<div class="case-placeholder" role="status">${folder}<h2>No cases yet</h2>
+        <p>Choose New case to start an investigation and organize its evidence.</p></div>`;
+      return;
+    }
+
+    // Counts reflect the priority filter. Keep the API's ordering and use the
+    // same status, priority and analysis helpers as the case detail page.
+    const states = ["All", "Open", "Investigating", "Contained", "Closed"];
+    let status = "";
+    controls.hidden = false;
+    filters.innerHTML = states.map((label, i) => `
+      <button type="button" data-status="${i ? label.toLowerCase() : ""}">${label} <span></span></button>`).join("");
+    filters.addEventListener("click", (ev) => {
+      const button = ev.target.closest("button");
+      if (!button || status === button.dataset.status) return;
+      status = button.dataset.status;
+      drawList();
+    });
+    priority.addEventListener("change", drawList);
+
+    function drawList() {
+      const pool = priority.value ? cases.filter((c) => (c.priority || "medium") === priority.value) : cases;
+      const matches = (c, key) => !key || (c.case_status || "open") === key;
+      for (const button of filters.children) {
+        const key = button.dataset.status;
+        button.setAttribute("aria-pressed", String(key === status));
+        button.querySelector("span").textContent = fmtCount(pool.filter((c) => matches(c, key)).length);
+      }
+      const shown = pool.filter((c) => matches(c, status));
+      count.textContent = `${shown.length} of ${cases.length} cases shown`;
+      if (!shown.length) {
+        list.innerHTML = `<div class="case-placeholder">${folder}<h2>No matching cases</h2>
+          <button type="button" class="secondary">Clear filters</button></div>`;
+        list.querySelector("button").addEventListener("click", () => {
+          priority.value = status = "";
+          drawList();
+          filters.firstElementChild.focus();
+        });
+        return;
+      }
+      list.innerHTML = `
+        <div class="case-columns">
+          <label class="case-check"><input type="checkbox" id="case-select-all-btn" aria-label="Select all ${shown.length} visible cases" />
+            <span>Select all (${fmtCount(shown.length)})</span></label>
+          <div class="case-column-labels" aria-hidden="true">
+            <span>Case</span><span>Status</span><span>Priority</span><span>Analysis</span><span>Created</span>
           </div>
-          <div class="case-card-col">${caseWorkflowBadge(c.case_status)}</div>
-          <div class="case-card-col">${casePriorityBadge(c.priority)}</div>
-          <div class="case-card-col">${analysisStateBadge(c)}</div>
-        </a>
-      </div>`
-      )
-      .join("");
-    wireCaseSelection();
-  } catch (e) {
-    document.getElementById("case-list").innerHTML = errorBox(e);
+        </div>
+        <div role="list" aria-label="Cases">${shown.map((c) => `
+          <div class="case-card-row" role="listitem">
+            <label class="case-check">
+              <input type="checkbox" class="case-checkbox" data-id="${esc(c.id)}" aria-label="Select case ${esc(c.name)}" />
+            </label>
+            <a class="case-card" href="#/cases/${esc(c.id)}">
+              <div class="case-card-info">
+                ${folder}
+                <div class="case-card-text">
+                  <span class="case-card-name">${esc(c.name)}</span>
+                  ${c.description ? `<div class="case-card-meta">${esc(c.description)}</div>` : ""}
+                  <div class="case-card-id"><span class="sr-only">Case ID: </span>${esc(c.id)}</div>
+                </div>
+              </div>
+              <div class="case-signals">
+                <div class="case-card-col"><span class="sr-only">Status: </span>${caseWorkflowBadge(c.case_status)}</div>
+                <div class="case-card-col"><span class="sr-only">Priority: </span>${casePriorityBadge(c.priority)}</div>
+                <div class="case-card-col"><span class="sr-only">Analysis: </span>${analysisStateBadge(c)}</div>
+              </div>
+              <div class="case-created"><span>Created </span>${esc(fmtTime(c.created_at))}</div>
+              <svg class="case-open" width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="m7 4 5 5-5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+          </div>`).join("")}</div>`;
+      wireCaseSelection();
+    }
+    drawList();
   }
+  await loadCases();
 }
 
-// wireCaseSelection powers the case list's checkbox selection and bulk
-// delete bar. The bar (with its Delete Selected count) is only ever
-// injected into the DOM while at least one case is checked, per "bulk
-// action bar appears only when items are selected."
+// Selection belongs only to the rows on screen. While selecting, replace
+// the filter strip with actions so no hidden case can be deleted.
 function wireCaseSelection() {
-  const checkboxes = () => Array.from(document.querySelectorAll(".case-checkbox"));
+  const boxes = Array.from(document.querySelectorAll("#case-list .case-checkbox"));
+  const master = document.getElementById("case-select-all-btn");
+  const controls = document.getElementById("case-selection-controls");
   const bulkBar = document.getElementById("case-bulk-bar");
+  const count = document.getElementById("case-result-count");
 
   function update() {
-    const selected = checkboxes()
-      .filter((cb) => cb.checked)
-      .map((cb) => cb.dataset.id);
-    // The host reserves its height either way (.bulk-bar-host), so
-    // showing/hiding the bar never shifts the list beneath it.
-    // Suppressed entirely for a non-admin: the bar's only action is a
-    // delete, which the server would refuse.
-    if (selected.length === 0 || !canDelete()) {
-      bulkBar.innerHTML = "";
+    const selected = boxes.filter((cb) => cb.checked).map((cb) => cb.dataset.id);
+    master.indeterminate = selected.length > 0 && selected.length < boxes.length;
+    master.checked = selected.length === boxes.length;
+    controls.hidden = selected.length > 0;
+    count.textContent = `${selected.length} of ${boxes.length} selected`;
+    if (!selected.length) {
+      bulkBar.replaceChildren();
       return;
     }
     bulkBar.innerHTML = `
-      <div class="bulk-action-bar">
-        <span>${selected.length} case(s) selected</span>
-        <button type="button" class="danger" id="case-delete-selected-btn">Delete Selected (${selected.length})</button>
-      </div>`;
-    document.getElementById("case-delete-selected-btn").addEventListener("click", (ev) =>
+      <strong>${fmtCount(selected.length)} of ${fmtCount(boxes.length)} selected</strong>
+      <button type="button" class="secondary" id="case-clear-btn">Clear selection</button>
+      ${canDelete() ? `<button type="button" class="danger" id="case-delete-selected-btn">Delete selected (${fmtCount(selected.length)})</button>` : ""}`;
+    document.getElementById("case-clear-btn").addEventListener("click", () => {
+      boxes.forEach((cb) => (cb.checked = false));
+      update();
+      master.focus();
+    });
+    document.getElementById("case-delete-selected-btn")?.addEventListener("click", (ev) =>
       confirmAndDeleteCases(selected, undefined, ev.currentTarget));
   }
-
-  checkboxes().forEach((cb) => cb.addEventListener("change", update));
-  document.getElementById("case-select-all-btn").addEventListener("click", () => {
-    checkboxes().forEach((cb) => (cb.checked = true));
-    update();
-  });
-  document.getElementById("case-clear-btn").addEventListener("click", () => {
-    checkboxes().forEach((cb) => (cb.checked = false));
+  boxes.forEach((cb) => cb.addEventListener("change", update));
+  master.addEventListener("change", () => {
+    boxes.forEach((cb) => (cb.checked = master.checked));
     update();
   });
 }
@@ -5230,9 +5423,9 @@ async function renderCaseDetail(caseId, tab, gen = ++routeRenderGen) {
     [data, collections, findings, attackTechniques, investigations] = await Promise.all([
       api(`/cases/${caseId}`),
       api(`/cases/${caseId}/evidence`),
-      api(`/cases/${caseId}/findings`).catch(() => []),
-      api(`/cases/${caseId}/attack`).catch(() => []),
-      api(`/cases/${caseId}/investigations`).catch(() => []),
+      api(`/cases/${caseId}/findings`).catch(() => null),
+      api(`/cases/${caseId}/attack`).catch(() => null),
+      api(`/cases/${caseId}/investigations`).catch(() => null),
     ]);
   } catch (e) {
     if (gen !== routeRenderGen) return;
@@ -5243,19 +5436,11 @@ async function renderCaseDetail(caseId, tab, gen = ++routeRenderGen) {
   const c = data.case;
   const summary = data.summary;
   currentCollections = collections;
-  // Evidence changed since the last successful analysis (imported or
-  // deleted) but findings/correlations from that older analysis are still
-  // what summary/findings/investigations below reflect -- shown on every
-  // tab (not just the "Run analysis" panel down by Evidence Collections)
-  // so a reviewer glancing at Findings/Investigations/ATT&CK can't mistake
-  // stale numbers for current ones. See renderAnalysisAction's identical
-  // condition, which additionally offers the "Re-run analysis" action.
-  // Invalidated analysis is not stale analysis: stale means results
-  // still describe evidence the case holds, and after a deletion it
-  // holds none of it. The backend decides -- see Summary.AnalysisInvalidated.
+  // A previous run can have zero findings. Use its timestamp too, as in
+  // the case list, but never present invalidated results as merely stale.
   const invalidated = !!summary.analysis_invalidated;
   const staleAnalysis =
-    !invalidated && c.status !== "analyzed" && (summary.findings > 0 || summary.correlations > 0);
+    !invalidated && c.status !== "analyzed" && (!!c.analyzed_at || summary.findings > 0 || summary.correlations > 0);
 
   // ---- Application shell (Phase 10B) ----
   //
@@ -5273,7 +5458,7 @@ async function renderCaseDetail(caseId, tab, gen = ++routeRenderGen) {
   app.innerHTML = `
     <div class="app-shell">
       ${renderSidebar(caseId, c, tab)}
-      <div class="app-main" id="app-main">
+      <div class="app-main" id="app-main" tabindex="-1">
         ${renderCaseHeader(caseId, c, summary, staleAnalysis, invalidated)}
         <div id="tab-content"><p class="empty">Loading...</p></div>
       </div>
@@ -5283,7 +5468,7 @@ async function renderCaseDetail(caseId, tab, gen = ++routeRenderGen) {
   // Data the Overview view needs but that is fetched once, here, with
   // the rest of the case. Held so switching away and back does not
   // refetch what has not changed.
-  overviewData = { c, summary, collections, findings, attackTechniques, investigations };
+  overviewData = { c, summary, collections, findings, attackTechniques, investigations, staleAnalysis, invalidated };
 
   wireSidebar(caseId);
   wireCaseMetadataControls(caseId);
@@ -5301,6 +5486,7 @@ async function renderCaseDetail(caseId, tab, gen = ++routeRenderGen) {
     )
   );
 
+  if (renderedCaseId !== caseId) tabScroll.delete("summary");
   renderedCaseId = caseId;
   renderedTab = tab;
   await renderTabContent(caseId, tab, collections);
@@ -5336,6 +5522,30 @@ const CASE_NAV = [
   { key: "audit", label: "Audit History" },
 ];
 
+// Local line icons stay decorative. The anchors and labels in CASE_NAV
+// remain the complete navigation model, also used by keyboard and touch.
+const SHELL_ICONS = {
+  overview: "M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z",
+  evidence: "M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11H3zM3 10h18",
+  summary: "M6 3v3m0 4v4m0 4v3M4 8a2 2 0 1 0 4 0 2 2 0 1 0-4 0M4 16a2 2 0 1 0 4 0 2 2 0 1 0-4 0M12 8h9m-9 8h6",
+  findings: "M5 21V4c5-4 9 4 15 0v10c-6 4-10-4-15 0",
+  investigations: "M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15.5 15.5 21 21M8 11l2 2 3-4",
+  correlations: "M9 14l6-6M8 10l-3 3a4 4 0 0 0 6 6l3-3m-4-8 3-3a4 4 0 0 1 6 6l-3 3",
+  attack: "M3 4h18v16H3zM3 10h18M9 4v16m6-16v16m0-5h6M3 15h6",
+  geomap: "M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Zm-5 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z",
+  external: "M10 4H4v16h16v-6M13 3h8v8M21 3 10 14",
+  audit: "M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2",
+  cases: "M3 8h18v13H3zM6 5h12M9 2h6",
+  settings: "M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z",
+  close: "M6 6l12 12m0-12L6 18",
+  download: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
+  clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
+};
+
+function shellIcon(key) {
+  return `<svg class="shell-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${SHELL_ICONS[key]}"/></svg>`;
+}
+
 // renderSidebar draws the application navigation.
 //
 // It is a real <nav> of <a href> elements: these DO change location
@@ -5345,18 +5555,19 @@ function renderSidebar(caseId, c, tab) {
   const item = (n) => {
     const active = n.key === tab;
     return `<a class="sidenav-item${active ? " active" : ""}" data-tab="${n.key}"
-               href="#/cases/${caseId}/${n.key}"${active ? ' aria-current="page"' : ""}>${n.label}</a>`;
+               href="#/cases/${caseId}/${n.key}"${active ? ' aria-current="page"' : ""}>${shellIcon(n.key)}<span>${n.label}</span></a>`;
   };
   return `
     <a class="skip-link" href="#app-main">Skip to main content</a>
     <button type="button" class="sidebar-toggle" id="sidebar-toggle"
-            aria-expanded="false" aria-controls="sidebar" aria-label="Open navigation menu">
+            aria-expanded="false" aria-controls="sidebar" aria-describedby="sidebar-current" aria-label="Open navigation menu">
       <span class="sidebar-toggle-bars" aria-hidden="true"></span>
       <span>Menu</span>
+      <span id="sidebar-current">${esc(CASE_NAV.find((n) => n.key === tab)?.label || "")}</span>
     </button>
     <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
     <aside class="sidebar" id="sidebar">
-      <div class="sidebar-brand">Tracefall</div>
+      <button type="button" class="secondary" id="sidebar-close" aria-label="Close navigation menu">${shellIcon("close")}</button>
       <nav class="sidenav" aria-label="Case navigation">
         <div class="sidenav-group">
           <div class="sidenav-heading" id="sidenav-case-heading">Case</div>
@@ -5365,7 +5576,7 @@ function renderSidebar(caseId, c, tab) {
         </div>
         <div class="sidenav-group">
           <div class="sidenav-heading">System</div>
-          <a class="sidenav-item" href="#/">All Cases</a>
+          <a class="sidenav-item" href="#/">${shellIcon("cases")}All Cases</a>
           ${integrationSettingsLink("sidenav-item")}
         </div>
       </nav>
@@ -5384,10 +5595,19 @@ function wireSidebar(caseId) {
   const scrim = document.getElementById("sidebar-scrim");
   if (!toggle || !sidebar) return;
 
+  // This is a focus jump, not a new hash route.
+  document.querySelector(".skip-link").addEventListener("click", (e) => {
+    e.preventDefault();
+    document.getElementById("app-main").focus();
+  });
+  document.getElementById("sidebar-close").addEventListener("click", closeSidebarAndRestoreFocus);
+  sidebar.addEventListener("keydown", (e) => {
+    if (document.body.classList.contains("sidebar-open")) keepTabInside(e, sidebar);
+  });
   toggle.addEventListener("click", () => setSidebarOpen(!document.body.classList.contains("sidebar-open")));
   scrim.addEventListener("click", () => closeSidebarAndRestoreFocus());
   sidebar.addEventListener("click", (e) => {
-    if (e.target.closest("a")) setSidebarOpen(false);
+    if (e.target.closest("a") && document.body.classList.contains("sidebar-open")) closeSidebarAndRestoreFocus();
   });
 }
 
@@ -5410,13 +5630,34 @@ function setSidebarOpen(open) {
     toggle.setAttribute("aria-label", open ? "Close navigation menu" : "Open navigation menu");
   }
   if (scrim) scrim.hidden = !open;
-  if (open && sidebar) sidebar.querySelector(".sidenav-item")?.focus();
+  if (open && sidebar) (sidebar.querySelector('[aria-current="page"]') || sidebar.querySelector(".sidenav-item"))?.focus();
 }
 
 function closeSidebarAndRestoreFocus() {
   setSidebarOpen(false);
   document.getElementById("sidebar-toggle")?.focus();
 }
+
+// Only contain Tab while an overlay is open. Search rebuilds its results,
+// so look up the focusable controls on each Tab rather than caching them.
+function keepTabInside(event, host) {
+  if (event.key !== "Tab" || !host) return;
+  const stops = Array.from(host.querySelectorAll('a[href], button:enabled, input:enabled'))
+    .filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
+  const first = stops[0];
+  const last = stops[stops.length - 1];
+  if (event.target === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+}
+
+window.matchMedia("(max-width: 900px)").addEventListener("change", (event) => {
+  const sidebar = document.getElementById("sidebar");
+  if (!sidebar) return;
+  if (event.matches && sidebar.contains(document.activeElement)) closeSidebarAndRestoreFocus();
+  else setSidebarOpen(false);
+});
 
 // Registered ONCE for the life of the page, not per render -- see
 // setSidebarOpen. Re-registering per render accumulated a listener for
@@ -5518,30 +5759,34 @@ function renderCaseHeader(caseId, c, summary, staleAnalysis, invalidated) {
     <header class="case-header">
       <div class="case-header-top">
         <div class="case-identity">
-          <h1>${esc(c.name)}</h1>
-          ${c.description ? `<div class="muted small">${esc(c.description)}</div>` : ""}
-          <div class="muted small mono case-id">${esc(c.id)}</div>
+          <div class="case-title-line">
+            <h1>${esc(c.name)}</h1>
+            <span class="muted small mono case-id">${esc(c.id)}</span>
+          </div>
+          ${c.description ? `<div class="case-description muted small">${esc(c.description)}</div>` : ""}
         </div>
         <div class="case-header-actions">
           ${renderCaseStateBadges(c, staleAnalysis, invalidated)}
-          <div class="dropdown">
-            <button type="button" class="secondary small" id="export-case-btn"
-                    aria-haspopup="true" aria-expanded="false" aria-controls="export-menu">Export &#9662;</button>
-            <div id="export-menu" class="dropdown-menu hidden" role="menu" aria-labelledby="export-case-btn">
-              <a role="menuitem" href="/api/cases/${caseId}/export" target="_blank" rel="noopener">Case JSON</a>
-              <a role="menuitem" href="/api/cases/${caseId}/export/timeline.csv" target="_blank" rel="noopener">Timeline CSV</a>
-              <a role="menuitem" href="/api/cases/${caseId}/export/findings.csv" target="_blank" rel="noopener">Findings CSV</a>
-              <div class="dropdown-divider" role="separator"></div>
-              <a role="menuitem" href="/api/cases/${caseId}/export/iocs.csv" target="_blank" rel="noopener">IOCs (CSV)</a>
-              <a role="menuitem" href="/api/cases/${caseId}/export/iocs.stix.json" target="_blank" rel="noopener">IOCs (STIX 2.1)</a>
-              <a role="menuitem" href="/api/cases/${caseId}/export/iocs.txt" target="_blank" rel="noopener">IOCs (Defanged TXT)</a>
-              <div class="dropdown-divider" role="separator"></div>
-              <a role="menuitem" href="/api/cases/${caseId}/report.html" target="_blank" rel="noopener">Forensic report (HTML)</a>
-              <a role="menuitem" href="/api/cases/${caseId}/report.pdf" target="_blank" rel="noopener">Forensic report (PDF)</a>
-              <a role="menuitem" href="/api/cases/${caseId}/report.zip">Report bundle (ZIP + hash manifest)</a>
+          <div class="case-tools">
+            <div class="dropdown">
+              <button type="button" class="secondary small" id="export-case-btn"
+                      aria-haspopup="true" aria-expanded="false" aria-controls="export-menu">${shellIcon("download")}Export &#9662;</button>
+              <div id="export-menu" class="dropdown-menu hidden" role="menu" aria-labelledby="export-case-btn">
+                <a role="menuitem" href="/api/cases/${caseId}/export" target="_blank" rel="noopener">Case JSON</a>
+                <a role="menuitem" href="/api/cases/${caseId}/export/timeline.csv" target="_blank" rel="noopener">Timeline CSV</a>
+                <a role="menuitem" href="/api/cases/${caseId}/export/findings.csv" target="_blank" rel="noopener">Findings CSV</a>
+                <div class="dropdown-divider" role="separator"></div>
+                <a role="menuitem" href="/api/cases/${caseId}/export/iocs.csv" target="_blank" rel="noopener">IOCs (CSV)</a>
+                <a role="menuitem" href="/api/cases/${caseId}/export/iocs.stix.json" target="_blank" rel="noopener">IOCs (STIX 2.1)</a>
+                <a role="menuitem" href="/api/cases/${caseId}/export/iocs.txt" target="_blank" rel="noopener">IOCs (Defanged TXT)</a>
+                <div class="dropdown-divider" role="separator"></div>
+                <a role="menuitem" href="/api/cases/${caseId}/report.html" target="_blank" rel="noopener">Forensic report (HTML)</a>
+                <a role="menuitem" href="/api/cases/${caseId}/report.pdf" target="_blank" rel="noopener">Forensic report (PDF)</a>
+                <a role="menuitem" href="/api/cases/${caseId}/report.zip">Report bundle (ZIP + hash manifest)</a>
+              </div>
             </div>
+            ${canDelete() ? `<button type="button" class="danger small" id="delete-case-btn">Delete Case</button>` : ""}
           </div>
-          ${canDelete() ? `<button type="button" class="danger small" id="delete-case-btn">Delete Case</button>` : ""}
         </div>
       </div>
 
@@ -5570,7 +5815,7 @@ function renderCaseHeader(caseId, c, summary, staleAnalysis, invalidated) {
           </div>
           <div class="case-fact">
             <dt class="muted small">Last analyzed</dt>
-            <dd class="small">${c.analyzed_at ? esc(fmtTime(c.analyzed_at)) : "Never analyzed"}</dd>
+            <dd class="small">${invalidated ? "Invalidated" : c.analyzed_at ? esc(fmtTime(c.analyzed_at)) : staleAnalysis || c.status === "analyzed" ? NO_TIMESTAMP_LABEL : "Never analyzed"}</dd>
           </div>
         </dl>
       </div>
@@ -5579,54 +5824,131 @@ function renderCaseHeader(caseId, c, summary, staleAnalysis, invalidated) {
       <div id="case-lock-banner"></div>
       ${
         invalidated
-          ? `<div class="stale-banner">
+          ? `<div class="stale-banner" role="status">
         <strong>Analysis invalidated: its evidence was deleted</strong>
-        <div>The evidence this case's findings, correlations, investigations and ATT&amp;CK results were derived from has been deleted, so none of them is current and none is shown. The previous run is retained in this case's history, marked invalidated, and can still be inspected there. Re-run analysis to produce results for the evidence the case holds now.</div>
+        <div>Past findings, correlations, investigations and ATT&amp;CK results are no longer valid. The previous run remains in the case history.${summary.collections > 0 ? " Run analysis on the remaining evidence for new results." : ""}</div>
       </div>`
           : staleAnalysis
-          ? `<div class="stale-banner">
+          ? `<div class="stale-banner" role="status">
         <strong>Evidence changed since last analysis</strong>
-        <div>The findings, correlations, investigations, and ATT&amp;CK techniques shown on every view are from the analysis run at ${esc(fmtTime(c.analyzed_at))} and do not reflect evidence added or removed since. Re-run analysis (Overview &rarr; Evidence Collections) before treating these as current.</div>
+        <div>Findings, correlations, investigations and ATT&amp;CK techniques on every view reflect the previous run${c.analyzed_at ? ` (${esc(fmtTime(c.analyzed_at))})` : ""}, not the current evidence. Re-run analysis in Overview before treating these results as current.</div>
       </div>`
           : ""
       }
     </header>`;
 }
 
-// renderOverviewTab is the case's landing view: the panels that used to
-// sit permanently above the tab strip. Everything it renders and wires
-// is unchanged -- only where it lives has moved.
+// Missing counts and runs without results must not look like measured zeroes.
+function overviewCount(value) {
+  return Number.isFinite(value) ? fmtCount(value) : "N/A";
+}
+
+function overviewSeverity(kind, counts) {
+  return `<div class="overview-severity" data-severity-for="${kind}">${Object.keys(SEVERITY_RANK)
+    .map((level) => `<span data-level="${level}"${counts?.[level] > 0 ? "" : ' class="muted"'}>${severityBadge(level)} <strong>${overviewCount(counts?.[level])}</strong></span>`)
+    .join("")}</div>`;
+}
+
 function renderOverviewTab(content, caseId) {
   if (!overviewData) {
     content.innerHTML = `<p class="empty">Loading...</p>`;
     return;
   }
-  const { c, summary, collections, findings, attackTechniques, investigations } = overviewData;
+  const { c, summary, collections, findings, attackTechniques, investigations, staleAnalysis, invalidated } = overviewData;
+  const current = !invalidated && c.status === "analyzed";
+  const hasResults = current || staleAnalysis;
+  content.classList.add("case-overview");
 
   const completedBanner =
-    latestCompletedPipelineJob && latestCompletedPipelineJob.caseId === caseId
+    latestCompletedPipelineJob && latestCompletedPipelineJob.caseId === caseId && current
       ? renderPipelineOutcome(latestCompletedPipelineJob.job)
       : "";
+  const evidence = `
+    <section class="panel overview-evidence">
+      <div class="row between">
+        <h2>Evidence Collections</h2>
+        <button type="button" id="add-evidence-btn">+ Add Evidence</button>
+        <div id="tab-lock-banner"></div>
+      </div>
+      ${renderAddEvidenceForm(caseId, false)}
+      <div id="memory-watch-list"></div>
+      <div id="collections-list">${renderCollectionsList(caseId, collections)}</div>
+    </section>`;
+  const analysis = `<div class="panel" id="analysis-panel">${renderAnalysisAction(c, summary, staleAnalysis)}</div>`;
+  const stat = (label, value) =>
+    `<div class="stat"><div class="n">${overviewCount(value)}</div><div class="l">${label}</div></div>`;
+  const resultStats = hasResults ? `
+    <div class="overview-stats">
+      ${stat("Findings", summary.findings)}
+      ${stat("Investigations", summary.investigations)}
+      ${stat("Correlations", summary.correlations)}
+      ${stat("ATT&amp;CK techniques", summary.technique_count)}
+    </div>` : `<p class="muted small">${invalidated ? "No valid results for the current evidence." : "Results will appear after analysis."}</p>`;
+  const metrics = `
+    <section class="panel overview-summary">
+      ${hasResults ? `
+        <div class="overview-breakdown">
+          <div>
+            <div class="row between overview-heading">
+              <h2>Findings by severity</h2>
+              <a href="#/cases/${caseId}/findings">Review findings &rarr;</a>
+            </div>
+            ${overviewSeverity("findings", summary.severity_counts)}
+          </div>
+          <div>
+            <div class="row between overview-heading">
+              <h2>Investigations by severity</h2>
+              <a href="#/cases/${caseId}/investigations">View all investigations &rarr;</a>
+            </div>
+            ${overviewSeverity("investigations", summary.investigation_severity_counts)}
+          </div>
+        </div>
+        <p class="overview-context small">Investigations group related activity. Their severity can differ from that of individual findings.</p>` : ""}
+      <div class="summary-grid">
+        <div>
+          <h3>${staleAnalysis ? "Previous analysis results" : "Analysis results"}</h3>
+          ${resultStats}
+        </div>
+        <div>
+          <h3>Evidence coverage</h3>
+          <div class="overview-stats">
+            ${stat("Collections", summary.collections)}
+            ${stat("Imported source files", summary.imported_source_files)}
+            ${stat("Events", summary.events)}
+          </div>
+        </div>
+      </div>
+    </section>`;
 
+  const top = hasResults ? sortInvestigationsForUI(investigations, "risk").slice(0, 5) : [];
+  const priority = hasResults ? `
+    <section class="panel" id="investigations-panel">
+      <div class="row between overview-heading">
+        <h2>Priority investigations${staleAnalysis ? " (previous run)" : ""}</h2>
+        ${top.length ? `<span class="small muted">Highest risk first</span>` : ""}
+      </div>
+      ${top.length ? renderInvestigationList(caseId, top) : `<p class="muted small">${
+        investigations && summary.investigations === 0 ? "This run produced no investigations." : "Investigation details unavailable. Open Investigations to retry."
+      }</p>`}
+      <div class="investigation-summary">${buildInvestigationSummary(summary, findings, attackTechniques)}</div>
+    </section>` : "";
+
+
+  // Keep visual and keyboard order together. Each form mounts only once.
   content.innerHTML = `
     <div id="pipeline-outcome-banner">${completedBanner}</div>
+    ${!collections.length ? evidence : ""}
+    ${!current ? analysis : ""}
+    ${metrics}
+    ${priority}
+    ${current ? analysis : ""}
+    ${collections.length ? evidence : ""}
+
     <div class="panel">
-      <div class="summary-grid">
-        <div class="stat"><div class="n">${summary.collections}</div><div class="l">Collections</div></div>
-        <div class="stat"><div class="n">${summary.imported_source_files}</div><div class="l">Imported source files</div></div>
-        <div class="stat"><div class="n">${summary.events}</div><div class="l">Events</div></div>
-        <div class="stat"><div class="n">${summary.findings}</div><div class="l">Findings</div></div>
-        <div class="stat"><div class="n">${summary.correlations}</div><div class="l">Correlations</div></div>
-        <div class="stat"><div class="n">${summary.technique_count}</div><div class="l">ATT&amp;CK techniques</div></div>
-        <div class="stat"><div class="n">${summary.investigations}</div><div class="l">Investigations</div></div>
-      </div>
-      <div class="row" style="margin-top:10px">
-        ${severityBadge("critical")} ${summary.severity_counts.critical || 0}
-        ${severityBadge("high")} ${summary.severity_counts.high || 0}
-        ${severityBadge("medium")} ${summary.severity_counts.medium || 0}
-        ${severityBadge("low")} ${summary.severity_counts.low || 0}
-      </div>
-      <div class="investigation-summary">${buildInvestigationSummary(c, summary, findings, attackTechniques)}</div>
+      <h2>Analyst Notes &amp; Tags</h2>
+      <p class="muted small">Analyst observations and labels do not change the detection results.</p>
+      <div id="case-notes"></div>
+      <div id="case-tags"></div>
     </div>
 
     <div class="panel ai-overview-card" id="overview-ai-synthesis">
@@ -5636,40 +5958,6 @@ function renderOverviewTab(content, caseId) {
       </div>
       <p class="muted small">Checking optional AI synthesis status...</p>
     </div>
-
-    <div class="panel">
-      <h2>Analyst Notes &amp; Tags</h2>
-      <p class="muted small">Free-text observations and labels an analyst adds -- never generated by Tracefall, never affecting the deterministic findings/investigations above.</p>
-      <div id="case-notes"></div>
-      <div id="case-tags"></div>
-    </div>
-
-    <div class="panel" id="investigations-panel">
-      <div class="row between">
-        <h2>Investigations</h2>
-        ${investigations.length ? `<a class="small" href="#/cases/${caseId}/investigations">View all &rarr;</a>` : ""}
-      </div>
-      <div class="row" style="margin-top:2px; margin-bottom:10px">
-        ${severityBadge("critical")} ${summary.investigation_severity_counts.critical || 0}
-        ${severityBadge("high")} ${summary.investigation_severity_counts.high || 0}
-        ${severityBadge("medium")} ${summary.investigation_severity_counts.medium || 0}
-        ${severityBadge("low")} ${summary.investigation_severity_counts.low || 0}
-      </div>
-      ${renderInvestigationList(caseId, sortInvestigationsForUI(investigations, "risk").slice(0, 5))}
-    </div>
-
-    <div class="panel">
-      <div class="row between">
-        <h2>Evidence Collections</h2>
-        <button id="add-evidence-btn">+ Add Evidence</button>
-      </div>
-      <div id="tab-lock-banner"></div>
-      ${renderAddEvidenceForm(caseId, false)}
-      <div id="memory-watch-list"></div>
-      <div id="collections-list">${renderCollectionsList(caseId, collections)}</div>
-    </div>
-
-    <div class="panel" id="analysis-panel">${renderAnalysisAction(c, summary)}</div>
   `;
 
   const bannerCont = document.querySelector("#pipeline-outcome-banner #import-continue-btn");
@@ -5714,7 +6002,7 @@ async function renderOverviewAISynthesis(box, caseId) {
           <h2>AI-Assisted Executive Synthesis <span class="external-optional">Optional &middot; Not yet requested</span></h2>
           <a class="btn-secondary small" href="#/cases/${caseId}/external">${configured ? "Generate AI Synthesis or Ask AI &rarr;" : "Configure LLM / Outside services &rarr;"}</a>
         </div>
-        <p class="muted small">Deterministic analysis above is complete and never depends on AI. When needed, use <strong>Outside services</strong> to generate a pseudonymized kill-chain synthesis, bounded case review, or interactive evidence-cited Q&amp;A (Ask Tracefall AI).</p>`;
+        <p class="muted small">Detection and correlation do not depend on AI. Optional drafts and cited Q&amp;A are available through <strong>Outside services</strong>.</p>`;
       return;
     }
     const primary = nvOk ? nv.latest : rv.latest;
@@ -5826,12 +6114,19 @@ function applyTabLifecycleLocks() {
   // reopened case permanently stripped now that it also runs against an
   // already-rendered one.
   const form = document.getElementById("add-evidence-form");
-  if (form && locked) form.classList.add("hidden");
+  if (form && locked) {
+    form.classList.add("hidden");
+    if (addBtn) syncEvidenceToggle(addBtn, form);
+  }
 
-  document.querySelectorAll(".evidence-file-delete-btn").forEach((b) => (b.hidden = locked));
+  document.querySelectorAll(".evidence-file-delete-btn, #evidence-delete-selected-btn, .collection-danger, #evidence-select-all-btn, #evidence-clear-btn")
+    .forEach((b) => (b.hidden = locked || !canDelete()));
+  document.querySelectorAll(".evidence-file-checkbox").forEach((cb) => (cb.disabled = locked || !canDelete()));
 
   const host = document.getElementById("tab-lock-banner");
-  if (host) host.innerHTML = renderLockBanner();
+  if (host) host.innerHTML = host.closest(".overview-evidence")
+    ? (locked ? `<span class="lock-banner">Changes locked</span>` : "")
+    : renderLockBanner();
 }
 
 // switchTab handles a tab change within the case already on screen.
@@ -5853,12 +6148,19 @@ async function switchTab(caseId, tab) {
 
   tabScroll.set(renderedTab, window.scrollY);
   renderedTab = tab;
+  const jumping = pendingSearchJump?.caseId === caseId && (
+    (tab === "summary" && pendingSearchJump.type === "event") ||
+    (tab === "findings" && pendingSearchJump.type === "finding") ||
+    (tab === "correlations" && pendingSearchJump.type === "correlation")
+  );
 
   document.querySelectorAll(".sidenav-item[data-tab]").forEach((a) => {
     const active = a.dataset.tab === tab;
     a.classList.toggle("active", active);
-    if (active) a.setAttribute("aria-current", "page");
-    else a.removeAttribute("aria-current");
+    if (active) {
+      a.setAttribute("aria-current", "page");
+      document.getElementById("sidebar-current").textContent = a.textContent;
+    } else a.removeAttribute("aria-current");
   });
 
   // Hold the content box at its current height while the new tab loads,
@@ -5873,7 +6175,7 @@ async function switchTab(caseId, tab) {
   }
 
   const saved = tabScroll.get(tab);
-  if (saved !== undefined) {
+  if (saved !== undefined && !jumping && renderedTab === tab && renderedCaseId === caseId) {
     // Only restore if the new content is actually tall enough; otherwise
     // leave the browser's own clamped position rather than fighting it.
     const max = document.documentElement.scrollHeight - window.innerHeight;
@@ -6008,6 +6310,17 @@ function wirePager(prefix, container, onChange) {
   if (!container || container.dataset[key]) return;
   container.dataset[key] = "1";
 
+  // Review lists replace their pager synchronously along with the rows.
+  const redraw = (control) => {
+    const restore = control === document.activeElement && control.closest(".case-review");
+    onChange();
+    if (!restore || control.isConnected) return;
+    const size = document.getElementById(`pager-size-${prefix}`);
+    const action = control.dataset.pageAction;
+    const button = action && size?.closest(".pager").querySelector(`[data-page-action="${action}"]:enabled`);
+    (button || size)?.focus();
+  };
+
   container.addEventListener("click", (e) => {
     const b = e.target.closest(`.pager-btn[data-pager="${prefix}"]`);
     if (!b || b.disabled) return;
@@ -6020,7 +6333,7 @@ function wirePager(prefix, container, onChange) {
       case "next": st.page = st.page + 1; break;
       case "last": st.page = totalPages; break;
     }
-    onChange();
+    redraw(b);
   });
 
   container.addEventListener("change", (e) => {
@@ -6032,7 +6345,7 @@ function wirePager(prefix, container, onChange) {
     // A page-size change re-cuts the whole result, so the old page
     // number means nothing against the new pages.
     st.page = 1;
-    onChange();
+    redraw(sel);
   });
 }
 
@@ -6235,25 +6548,41 @@ function memoryWatchHashLine(w) {
 function renderAddEvidenceForm(caseId, expanded) {
   return `
       <div id="add-evidence-form" class="add-evidence-form${expanded ? "" : " hidden"}">
-        <h3>Upload evidence</h3>
-        <p class="muted small">Upload one or more disk images (raw/DD, E01, VHD, VHDX or VMDK), AD1 logical images, KAPE ZIP collections, or memory images for Volatility analysis. Disk readers support NTFS, FAT/exFAT and ext2/3/4. Formats are checked from their contents, not just their extension. By default, all uploaded evidence files are imported into this case, correlated together, analysed, and packaged into a forensic report automatically. Unsupported files, missing dependencies and parse failures are reported; a successful upload does not mean every artifact was analysed.</p>
-        <div id="upload-dropzone" class="upload-dropzone">
-          <div class="upload-dropzone-row">
-            <input type="file" id="upload-file" multiple aria-label="Evidence files to upload" accept=".zip,.ad1,.e01,.dd,.raw,.img,.001,.vhd,.vhdx,.vmdk,.vmem,.mem,.dmp,.dump,.lime,application/zip" />
-            <button id="upload-btn">Upload Evidence</button>
+        <fieldset class="intake-controls" id="upload-controls">
+          <legend class="sr-only">Upload evidence</legend>
+          <div class="intake-grid">
+            <div>
+              <h3><label for="upload-file">Evidence files</label></h3>
+              <div id="upload-dropzone" class="upload-dropzone">
+                <div class="upload-dropzone-row">
+                  <input type="file" id="upload-file" multiple aria-label="Evidence files to upload" accept=".zip,.ad1,.e01,.dd,.raw,.img,.001,.vhd,.vhdx,.vmdk,.vmem,.mem,.dmp,.dump,.lime,application/zip" />
+                </div>
+                <p class="small muted">Drop files here or choose them together. A new selection replaces the list.</p>
+              </div>
+              <details class="intake-formats small">
+                <summary>Supported formats</summary>
+                <p>Disk images (raw/DD, E01, VHD, VHDX or VMDK), AD1 logical images, KAPE ZIP collections and memory images for Volatility analysis. Disk readers support NTFS, FAT/exFAT and ext2/3/4. Tracefall checks the contents, not just the extension.</p>
+              </details>
+              <div id="upload-selected-files" class="upload-file-list"></div>
+            </div>
+            <div class="upload-options">
+              <h3>After upload</h3>
+              <label class="optin-checkbox" for="upload-auto-analyze"><input type="checkbox" id="upload-auto-analyze" checked />
+                <span><strong>Automatic analysis</strong><span class="small muted">Import supported files, correlate evidence across the case and generate forensic report. Turn off to select sources manually.</span></span>
+              </label>
+              <label class="optin-checkbox" for="upload-allow-ai"><input type="checkbox" id="upload-allow-ai" />
+                <span><strong>Allow AI narrative and review (optional)</strong><span class="small muted" id="upload-allow-ai-label">Hostnames, users, IPs, hashes and paths are pseudonymized before sending. AI text is not evidence.</span></span>
+              </label>
+              <p class="small" id="upload-mode-note" role="status"></p>
+              <button type="button" id="upload-btn" aria-describedby="upload-mode-note" disabled>Upload Evidence</button>
+            </div>
           </div>
-          <p class="muted small" style="margin:8px 0 0">Drop multiple evidence files here or select them together to correlate them within this case.</p>
-          <div id="upload-selected-files" class="upload-file-list"></div>
-        </div>
-        <div class="upload-options">
-          <label class="optin-checkbox small" for="upload-auto-analyze"><input type="checkbox" id="upload-auto-analyze" checked /><span>Automatically import all supported files, run analysis, and generate forensic report after upload</span></label>
-          <label class="optin-checkbox small" for="upload-allow-ai"><input type="checkbox" id="upload-allow-ai" /><span id="upload-allow-ai-label">Allow pseudonymized AI narrative &amp; additional review (optional &mdash; hostnames, users, IPs, hashes, and paths are pseudonymized before sending)</span></label>
-        </div>
-        <div id="upload-error"></div>
+        </fieldset>
+        <div id="upload-error" role="alert"></div>
         <div id="upload-progress"></div>
 
-        <details style="margin-top:16px">
-          <summary class="muted small" style="cursor:pointer">Advanced: ingest from a local path instead</summary>
+        <details class="intake-local">
+          <summary>Advanced: ingest from a local path instead</summary>
           <p class="muted small">For evidence already on the Tracefall server, enter an allowed directory or image path. VHD/VHDX and VMDK images with companion files should be imported from a directory containing all required files. The server must allow access to that location.</p>
           <div class="row">
             <div style="flex:1"><input id="ingest-path" aria-label="Local server evidence path" placeholder="/path/to/evidence or /path/to/image.vhdx" /></div>
@@ -6596,7 +6925,7 @@ function renderCollectionsList(caseId, collections) {
     // a failed discovery creates no collection (see
     // internal/store.Store.CreateCollectionWithSourceFiles), so the case
     // correctly remains empty rather than showing a phantom FAILED row.
-    return `<p class="empty">No evidence yet. Add evidence to begin discovery -- click "+ Add Evidence" to upload a KAPE package or an AD1 forensic image.</p>`;
+    return `<p class="muted small">This case has no evidence collections.</p>`;
   }
   let collectionNumber = 0;
   return collections
@@ -6685,8 +7014,10 @@ function wirePendingScanRefresh(caseId, root) {
 // field that's genuinely unknown (e.g. no events imported yet) renders
 // as "Unknown", never a guess.
 function wireCollectionIntegrity(caseId, root) {
-  root.querySelectorAll(".collection-card").forEach((card) => {
+  root.querySelectorAll(".collection-card, .evidence-collection").forEach((card) => {
     card.addEventListener("click", async (event) => {
+      const toggle = event.target.closest(".evidence-integrity-toggle");
+      if (!toggle && card.classList.contains("evidence-collection")) return;
       // The whole card is the expand/collapse target, so any control
       // INSIDE it -- pager buttons, the page-size and status selects, the
       // integrity copy/expand controls -- would otherwise bubble up and
@@ -6696,13 +7027,14 @@ function wireCollectionIntegrity(caseId, root) {
       // Ignoring clicks that originate from an interactive element covers
       // the controls added since as well as those present today, rather
       // than each new control having to remember to stop propagation.
-      if (event.target.closest("button, select, input, textarea, a, label, .pager")) return;
+      if (!toggle && event.target.closest("button, select, input, textarea, a, label, .pager")) return;
       // A pending memory scan has no collection row, so there is no
       // integrity detail to load; the card is progress only.
       if (card.dataset.pendingScan) return;
 
       const detail = card.querySelector(".collection-integrity-detail");
       const open = detail.classList.contains("open");
+      if (toggle) toggle.setAttribute("aria-expanded", String(!open));
       if (open) {
         detail.classList.remove("open");
         return;
@@ -6721,7 +7053,7 @@ function wireCollectionIntegrity(caseId, root) {
             <div><span class="muted small">Event time range</span><div class="small">${cd.earliest_event ? esc(fmtTime(cd.earliest_event)) + " &rarr; " + esc(fmtTime(cd.latest_event)) : "Unknown"}${cd.undated_events ? `<div class="muted small" title="These events are real observations, but their artifact records no time, so they fall outside the range above rather than being placed on it.">+ ${cd.undated_events} event(s) with no timestamp</div>` : ""}</div></div>
           </div>
           ${renderIntegrityVerifyPanel(caseId, cd)}
-          ${renderDeleteCollectionControl(cd)}
+          ${toggle ? "" : renderDeleteCollectionControl(cd)}
           <div class="muted small" style="margin-top:8px">Parser coverage</div>
           ${
             cd.parser_coverage && cd.parser_coverage.length
@@ -6884,6 +7216,23 @@ function wireCaseMetadataControls(caseId) {
   });
 }
 
+// Keep the form and its draft intact on a failed write. Don't steal focus
+// if the analyst has already moved to another part of the investigation.
+async function saveAnnotation(container, path, options, refresh) {
+  if (container.hasAttribute("aria-busy")) return;
+  container.setAttribute("aria-busy", "true");
+  try {
+    await api(path, options);
+    const restore = container.contains(document.activeElement);
+    await refresh();
+    if (restore && document.activeElement === document.body) container.querySelector("input")?.focus();
+  } catch (err) {
+    container.querySelector('[role="alert"]').innerHTML = errorBox(err);
+  } finally {
+    container.removeAttribute("aria-busy");
+  }
+}
+
 // renderNotesSection is reused for every target type Phase 6 supports
 // (case, collection, source file, event, finding, investigation) --
 // container gets a small add-note form plus the existing notes list,
@@ -6918,25 +7267,21 @@ async function renderNotesSection(container, caseId, targetType, targetId) {
       <input type="text" class="note-input" name="analyst-note" aria-label="Add analyst note" placeholder="Add a note..." style="flex:1" />
       <button type="button" class="secondary add-note-btn">Add Note</button>
     </div>
-    <div class="note-error"></div>
+    <div class="note-error" role="alert"></div>
   `;
+  const refresh = () => renderNotesSection(container, caseId, targetType, targetId);
   container.querySelectorAll(".delete-note-btn").forEach((btn) =>
-    btn.addEventListener("click", async () => {
-      await api(`/cases/${caseId}/notes/${btn.dataset.id}`, { method: "DELETE" });
-      renderNotesSection(container, caseId, targetType, targetId);
+    btn.addEventListener("click", () => {
+      saveAnnotation(container, `/cases/${caseId}/notes/${btn.dataset.id}`, { method: "DELETE" }, refresh);
     })
   );
   const addBtn = container.querySelector(".add-note-btn");
   const input = container.querySelector(".note-input");
-  addBtn.addEventListener("click", async () => {
+  addBtn.addEventListener("click", () => {
     const text = input.value.trim();
     if (!text) return;
-    try {
-      await api(`/cases/${caseId}/notes`, { method: "POST", body: JSON.stringify({ target_type: targetType, target_id: targetId, note: text }) });
-      renderNotesSection(container, caseId, targetType, targetId);
-    } catch (e) {
-      container.querySelector(".note-error").innerHTML = errorBox(e);
-    }
+    const body = JSON.stringify({ target_type: targetType, target_id: targetId, note: text });
+    saveAnnotation(container, `/cases/${caseId}/notes`, { method: "POST", body }, refresh);
   });
 }
 
@@ -6958,7 +7303,7 @@ async function renderTagsSection(container, caseId, targetType, targetId) {
   container.innerHTML = `
     <h3 class="small" style="margin:10px 0 4px">Tags</h3>
     <div class="row" style="flex-wrap:wrap; gap:6px">
-      ${tags.map((t) => `<span class="badge conf tag-chip" data-tag="${esc(t.tag)}">${esc(t.tag)} &times;</span>`).join("")}
+      ${tags.map((t) => `<button type="button" class="secondary small badge conf tag-chip" aria-label="Remove tag ${esc(t.tag)}" data-tag="${esc(t.tag)}">${esc(t.tag)} &times;</button>`).join("")}
     </div>
     <div class="row" style="margin-top:6px; flex-wrap:wrap; gap:6px">
       ${COMMON_TAGS.filter((t) => !existing.has(t))
@@ -6969,21 +7314,18 @@ async function renderTagsSection(container, caseId, targetType, targetId) {
       <input type="text" class="tag-input" name="custom-tag" aria-label="Add custom tag" placeholder="custom tag..." style="flex:1" />
       <button type="button" class="secondary add-custom-tag-btn">Add Tag</button>
     </div>
+    <div role="alert"></div>
   `;
-  const addTag = async (tag) => {
+  const saveTag = (tag, method = "POST") => {
     if (!tag) return;
-    await api(`/cases/${caseId}/tags`, { method: "POST", body: JSON.stringify({ target_type: targetType, target_id: targetId, tag }) });
-    renderTagsSection(container, caseId, targetType, targetId);
+    const body = JSON.stringify({ target_type: targetType, target_id: targetId, tag });
+    saveAnnotation(container, `/cases/${caseId}/tags`, { method, body },
+      () => renderTagsSection(container, caseId, targetType, targetId));
   };
-  container.querySelectorAll(".tag-chip").forEach((chip) =>
-    chip.addEventListener("click", async () => {
-      await api(`/cases/${caseId}/tags`, { method: "DELETE", body: JSON.stringify({ target_type: targetType, target_id: targetId, tag: chip.dataset.tag }) });
-      renderTagsSection(container, caseId, targetType, targetId);
-    })
-  );
-  container.querySelectorAll(".add-common-tag-btn").forEach((btn) => btn.addEventListener("click", () => addTag(btn.dataset.tag)));
+  container.querySelectorAll(".tag-chip").forEach((chip) => chip.addEventListener("click", () => saveTag(chip.dataset.tag, "DELETE")));
+  container.querySelectorAll(".add-common-tag-btn").forEach((btn) => btn.addEventListener("click", () => saveTag(btn.dataset.tag)));
   const customInput = container.querySelector(".tag-input");
-  container.querySelector(".add-custom-tag-btn").addEventListener("click", () => addTag(customInput.value.trim().toLowerCase()));
+  container.querySelector(".add-custom-tag-btn").addEventListener("click", () => saveTag(customInput.value.trim().toLowerCase()));
 }
 
 // renderStatusControl renders a small "Analyst Assessment" box (status
@@ -6991,34 +7333,50 @@ async function renderTagsSection(container, caseId, targetType, targetId) {
 // a visually separate box from the engine's severity/confidence badges
 // it sits next to, per Phase 6's "make the distinction... visually
 // obvious" requirement.
-function renderStatusControl(caseId, kind, targetId, current) {
+function renderStatusControl(caseId, kind, targetId, statusIdx) {
+  if (!statusIdx) return h(`<div class="analyst-assessment" role="status">Analyst assessment unavailable. Reload to retry.</div>`);
+  const current = statusIdx[targetId];
+  // A filter redraw must not discard a pending edit or its error message.
+  if (current?.draft) return current.draft;
   const statuses = kind === "finding" ? FINDING_STATUSES : INVESTIGATION_STATUSES;
   const statusId = `assessment-status-${esc(kind)}-${esc(targetId)}`;
   const noteId = `assessment-note-${esc(kind)}-${esc(targetId)}`;
   const box = h(`
     <div class="analyst-assessment">
-      <div class="muted small" style="text-transform:uppercase; letter-spacing:.03em">Analyst Assessment</div>
+      <label class="review-label" for="${statusId}">Analyst Assessment</label>
       <div class="analyst-assessment-row">
         <select id="${statusId}" name="assessment_status" aria-label="Analyst assessment status" class="filter-input status-select">
           ${statuses.map((s) => `<option value="${s}" ${current && current.status === s ? "selected" : ""}>${STATUS_LABELS[s] || s}</option>`).join("")}
         </select>
         <input id="${noteId}" name="assessment_note" aria-label="Assessment reason" type="text" class="analyst-note-input" placeholder="Reason (optional)" value="${esc((current && current.note) || "")}" />
       </div>
-      <div class="analyst-status-saved muted small" style="display:none; margin-top:4px">Saved.</div>
+      <div class="analyst-status-saved small" role="status"></div>
     </div>
   `);
   const select = box.querySelector(".status-select");
   const noteInput = box.querySelector(".analyst-note-input");
   const saved = box.querySelector(".analyst-status-saved");
-  const save = async () => {
-    const endpoint = kind === "finding" ? `/cases/${caseId}/findings/${targetId}/status` : `/cases/${caseId}/investigations/${targetId}/status`;
-    await api(endpoint, { method: "PATCH", body: JSON.stringify({ status: select.value, note: noteInput.value }) });
-    saved.style.display = "block";
-    setTimeout(() => (saved.style.display = "none"), 1500);
+  const endpoint = kind === "finding" ? `/cases/${caseId}/findings/${targetId}/status` : `/cases/${caseId}/investigations/${targetId}/status`;
+  // A reason edit and a status change can overlap. Submit each snapshot in order.
+  let pending = Promise.resolve();
+  const save = () => {
+    const body = JSON.stringify({ status: select.value, note: noteInput.value });
+    const edit = { draft: box };
+    statusIdx[targetId] = edit;
+    saved.textContent = "Saving…";
+    pending = pending.then(async () => {
+      try {
+        const result = await api(endpoint, { method: "PATCH", body });
+        if (statusIdx[targetId] !== edit) return;
+        statusIdx[targetId] = result;
+        saved.textContent = "Saved.";
+      } catch (err) {
+        if (statusIdx[targetId] === edit) saved.textContent = `Not saved. ${err.message}`;
+      }
+    });
   };
   select.addEventListener("change", save);
-  noteInput.addEventListener("blur", save);
-  box.addEventListener("click", (ev) => ev.stopPropagation());
+  noteInput.addEventListener("change", save);
   return box;
 }
 const FINDING_STATUSES = ["new", "reviewing", "confirmed", "dismissed", "false_positive"];
@@ -7357,8 +7715,9 @@ function renderCaseReviewSection(rv) {
   const running = rv.run?.state === "running";
   const l = rv.latest;
   const coverage = (c) => { const n = key => Number.isSafeInteger(c?.[key]) && c[key] >= 0 ? String(c[key]) : "not recorded"; return c ? `<p class="small review-coverage"><strong>Bounded partial selection:</strong> ${n("events_included")} of ${n("events_total")} parsed events included; ${n("events_omitted")} omitted. ${n("findings_included")} of ${n("findings_total")} findings (${n("findings_omitted")} omitted); ${n("correlations_included")} of ${n("correlations_total")} correlations (${n("correlations_omitted")} omitted); ${n("sources_included")} of ${n("sources_total")} source coverage records (${n("sources_omitted")} omitted). ${n("undated_total")} undated events in the case. Missing supporting references: ${n("missing_supporting_refs")}; available supporting events omitted: ${n("supporting_refs_omitted")}; unflagged observations included: ${n("unflagged_included")}; source parse coverage not recorded: ${n("parse_coverage_not_recorded")}. Global source statuses: ${n("sources_imported")} imported, ${n("sources_failed")} parse failures, ${n("sources_unsupported")} unsupported, ${n("sources_not_imported")} supported but not imported.</p>` : ""; };
-  let why = rv.unavailable_error ? rv.unavailable_error : !rv.configured ? "Set up a provider in Settings → Integrations." : !rv.allowed ? "Choose pseudonymized egress for an external destination." : rv.events === 0 ? "No parsed events are available." : running ? "A bounded review is running." : "Inspect a preview before starting.";
-  return `<h3>AI Case Review <span class="external-optional">Optional · bounded</span></h3>
+  const why = rv.unavailable_error ? "Reload to retry." : !rv.configured ? "Set up a provider in Settings → Integrations." : !rv.allowed ? "Choose pseudonymized egress for an external destination." : rv.events === 0 ? "No parsed events are available." : running ? "A bounded review is running." : "Inspect a preview before starting.";
+  return `<h3>AI Case Review <span class="external-optional">Optional · bounded draft</span></h3>
+    ${rv.unavailable_error ? `<p class="field-error-box" role="alert">Review status unavailable. ${esc(rv.unavailable_error)}</p>` : ""}
     <p class="small"><strong>Optional AI commentary, not a finding or evidence.</strong> A single request reviews selected parsed findings, correlations, supporting events, context and unflagged observations. It never changes findings or severity.</p>
     <p class="small muted">Not exhaustive case analysis; no raw-image coverage. Use the separate parsed-case batch section below to plan multiple bounded requests. Unknown or tied times do not establish order; unknown hosts are acquisition-scoped. Validation checks references, entities and numbers, not semantic truth.</p>
     <p class="small">Stored VirusTotal context is optional secondary context. Stored results only: opening, previewing, planning and review never call VirusTotal; no VT key required. VT is an outside opinion at lookup time, not primary evidence. Zero detections and not_found are not proof of safety. Lookup age differs from case-source freshness; no age threshold is inferred. Frozen citations never substitute a later live lookup.</p>
@@ -7388,7 +7747,7 @@ function renderCaseReviewSection(rv) {
       ${l.status === "ok" ? renderReviewClaimGroups(l.sentences,(kind,id)=>externalCitation(kind,id,{reviewID:l.id})) : l.status === "no_additional_insight" ? `<p><strong>No additional insight:</strong> ${esc(l.error || "AI analysis had no additional insight beyond deterministic findings.")} The request payload is recorded separately.</p>` : `<p>No usable commentary: ${esc(l.error || "request failed or interrupted")}. The request payload is recorded separately.</p>`}
       <p class="small">${l.rejected || 0} line(s) rejected. Anchoring validation does not prove truth. Read every claim against its references.</p>
       <button type="button" class="secondary" id="rv-payload">Show exactly what was sent</button>
-      <pre id="rv-payload-box" data-hash="${esc(l.payload_sha256)}" hidden tabindex="0" aria-label="Exact bounded review payload" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:24em;overflow:auto"></pre></div>` : `<p class="empty">No bounded case review has been requested.</p>`}`;
+      <pre id="rv-payload-box" data-hash="${esc(l.payload_sha256)}" hidden tabindex="0" aria-label="Exact bounded review payload" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:24em;overflow:auto"></pre></div>` : `<p class="empty">${rv.unavailable_error ? "Stored review unavailable." : "No stored bounded case review."}</p>`}`;
 }
 
 function wireCaseReviewSection(content, caseId, rv, say) {
@@ -7489,7 +7848,8 @@ function renderNarrativeSection(nv) {
       </div>`;
   }
   return `
-    <h3>AI summary <span class="external-optional">Optional</span></h3>
+    <h3>AI summary <span class="external-optional">Optional · draft, not evidence</span></h3>
+    <p class="service-status small"><strong>${nv.configured ? "Configured" : "Not configured"}</strong> · ${nv.local ? "Local model" : nv.allowed ? "Policy permits pseudonymized facts" : "External facts blocked by case policy"}</p>
     <p class="small muted">Optional. A model drafts a short summary of the findings; the findings themselves never come from it.
       Where it goes: ${where}.</p>
     ${!nv.configured ? `<details id="nv-setup" class="external-details"><summary>Set up a language model</summary>
@@ -7605,7 +7965,8 @@ function renderAskAIExchange(item) {
 
 function renderAskAISection(caseId, rv) {
   let why = "";
-  if (!rv.configured) why = "No language model is configured. Open Settings → Integrations or set server environment variables.";
+  if (rv.unavailable_error) why = "Case review status unavailable. Reload to retry.";
+  else if (!rv.configured) why = "No language model is configured. Open Settings → Integrations or set server environment variables.";
   else if (!rv.allowed) why = "This case's level does not allow facts to be sent to another machine. Choose \"pseudonymized\" above.";
   else if (!rv.events) why = "No parsed events are available in this case yet.";
 
@@ -7619,7 +7980,7 @@ function renderAskAISection(caseId, rv) {
       Your question is pseudonymized with the case dictionary before leaving this server, every answer line must cite real findings/events/correlations, and every request is written to the audit log. Draft commentary only &mdash; never evidence.</p>
     <div class="ask-ai-presets" aria-label="Quick DFIR prompts">${chips}</div>
     <div class="ask-ai-input-row">
-      <textarea id="ask-question" maxlength="1200" placeholder="Ask a question about attack chain, root cause, false positives, evidence gaps, or containment (EN / ID)..."></textarea>
+      <textarea id="ask-question" aria-label="Question about this case" maxlength="1200" placeholder="Ask a question about attack chain, root cause, false positives, evidence gaps, or containment (EN / ID)..."></textarea>
     </div>
     ${
       rv.configured && !rv.local
@@ -7790,16 +8151,13 @@ async function renderExternalTab(content, caseId, refresh) {
   const nRunning = nrun && nrun.state === "running";
   const canStart = st.allowed && st.configured && !running && st.pending > 0 && st.remaining > 0;
 
-  const options = eg.options
-    .map(
-      (o) => `<label class="egress-option" style="display:block;margin:var(--space-2) 0;${o.selectable ? "" : "opacity:.55;"}">
-        <input type="radio" name="egress-level" value="${esc(o.level)}"
-               ${o.level === eg.level ? "checked" : ""} ${o.selectable ? "" : "disabled"}>
-        <strong>${esc(o.level)}</strong>${o.selectable ? "" : " <span class=\"muted small\">(reserved, not available)</span>"}
-        <div class="muted small" style="margin-left:1.5em">${esc(o.description)}</div>
-      </label>`
-    )
-    .join("");
+  const options = eg.options.map((o, i) => `
+    <div class="egress-option">
+      <label><input type="radio" name="egress-level" id="egress-${i}" value="${esc(o.level)}"
+        aria-describedby="egress-info-${i}" ${o.level === eg.level ? "checked" : ""} ${o.selectable ? "" : "disabled"}>
+        <strong>${esc(o.level)}</strong>${o.selectable ? "" : " (reserved, not available)"}</label>
+      <div class="small muted" id="egress-info-${i}">${esc(o.description)}</div>
+    </div>`).join("");
 
   let why = "";
   if (!st.configured) why = "VirusTotal is not configured. Open Settings → Integrations to save an API key (administrator access).";
@@ -7847,24 +8205,22 @@ async function renderExternalTab(content, caseId, refresh) {
   content.innerHTML = `
     <div id="ext-root">
       <h2>Outside services</h2>
-      <p class="muted small">Analysis never needs these. What is sent is decided here, per case, and every change and every
-        transmission is written to the audit history.</p>
-
+      <p class="muted small">Analysis and reports work without these services. Audit History records policy changes and transmissions.</p>
       <div class="external-grid">
       <section class="panel external-card" id="external-policy" aria-labelledby="external-policy-title">
-      <h3 id="external-policy-title">Data policy</h3>
-      <p class="small muted">Per case. Changing permission does not start a lookup or send facts.</p>
-      <div id="egress-options">${options}</div>
+      <h3 id="external-policy-title">Data policy <span class="policy-level">Last confirmed: ${esc(eg.level)}</span></h3>
+      <p class="small" id="egress-note">Applies immediately to this case. Selecting a level sends no case data.</p>
+      <div id="egress-options" role="radiogroup" aria-labelledby="external-policy-title" aria-describedby="egress-note">${options}</div>
       <p id="egress-msg" class="small" role="status"></p>
-
       </section>
       <section class="panel external-card" id="external-vt" aria-labelledby="external-vt-title">
       <h3 id="external-vt-title">VirusTotal <span class="external-optional">Optional · hashes only</span></h3>
+      <p class="service-status small"><strong>${st.configured ? "Configured" : "Not configured"}</strong> · ${st.allowed ? "Hash sharing permitted" : "Hash sharing blocked by case policy"}</p>
       <p class="small">${integrationSettingsLink("", "Configure VirusTotal in Settings → Integrations")}</p>
       <p class="small">${st.candidates} file hash(es) in this case's events &middot; ${st.already_answered} answered &middot; ${st.pending} waiting.
         </p><details id="vt-allowance" class="external-details"><summary>Quota and estimated duration</summary><p class="small">Free-key allowance: ${st.daily_used} of ${st.daily_limit} used in the last 24 hours, ${st.monthly_used} of ${st.monthly_limit} this calendar month (UTC). Lookups are spaced to stay under
         4 per minute, so ${st.pending} hash(es) take about ${Math.ceil((st.pending * 15.5) / 60)} minute(s).</p></details>
-      <p class="small muted">Only the hash is sent: no file, file name, path, host, user or case detail. VirusTotal's answer is an
+      <p class="small muted"><strong>What is sent:</strong> File hashes only. No file, file name, path, host, user or case detail. VirusTotal's answer is an
         outside opinion, not evidence: it is kept apart from the findings and never changes one.
         &ldquo;Not known&rdquo; means VirusTotal has not been given that file, not that it is safe.</p>
       <p>
@@ -7873,6 +8229,7 @@ async function renderExternalTab(content, caseId, refresh) {
         ${canStart ? "" : `<span class="muted small" style="margin-left:var(--space-2)">${esc(why)}</span>`}
       </p>
       <p id="vt-msg" class="small" role="status"></p>
+      <h4>Stored answers</h4>
       ${runLine}
       ${
         rows
@@ -7900,22 +8257,41 @@ async function renderExternalTab(content, caseId, refresh) {
   root.dataset.reviewFingerprint = rv.source_fingerprint || "";
   root.dataset.reviewPrivacyContract = rv.privacy_contract || "";
   const say = (id, text, bad) => {
-    const el = document.getElementById(id);
+    const el = content.querySelector(`#${id}`);
     if (!el) return;
     if (bad) el.innerHTML = `<span class="field-error-box">${esc(text)}</span>`;
     else el.textContent = text;
   };
 
-  document.querySelectorAll('input[name="egress-level"]').forEach((r) =>
-    r.addEventListener("change", async () => {
-      try {
-        await api(`/cases/${caseId}/egress`, { method: "PUT", body: JSON.stringify({ level: r.value }) });
-        await renderExternalTab(content, caseId);
-      } catch (e) {
-        say("egress-msg", e.message || String(e), true);
-      }
-    })
-  );
+  const levels = root.querySelectorAll('input[name="egress-level"]');
+  levels.forEach((r) => r.addEventListener("change", async () => {
+    const group = root.querySelector("#egress-options");
+    group.inert = true;
+    say("egress-msg", "Saving policy…");
+    let saved;
+    try {
+      saved = await api(`/cases/${caseId}/egress`, { method: "PUT", body: JSON.stringify({ level: r.value }) });
+    } catch (e) {
+      if (!root.isConnected) return;
+      group.inert = false;
+      levels.forEach(input => { input.checked = input.value === eg.level; });
+      say("egress-msg", `Change not confirmed. Showing the last known policy. Reload to check. ${e.message || e}`, true);
+      if (document.activeElement === document.body) group.querySelector(":checked")?.focus({ preventScroll: true });
+      return;
+    }
+    if (!content.isConnected) return;
+    try {
+      await renderExternalTab(content, caseId);
+    } catch (e) {
+      if (content.isConnected) content.innerHTML = `<p role="alert" class="field-error-box">Policy saved. Reload to check service permissions. ${esc(e.message || e)}</p>`;
+      return;
+    }
+    const current = content.querySelector("#egress-options input:checked");
+    if (!current || !content.isConnected) return;
+    if (current.value === saved?.level) say("egress-msg", `Policy saved: ${current.value}.`);
+    else say("egress-msg", "Policy changed during refresh. Check the current level.", true);
+    if (document.activeElement === document.body) current.focus({ preventScroll: true });
+  }));
   const start = document.getElementById("vt-start");
   if (start)
     start.addEventListener("click", async () => {
@@ -7969,88 +8345,101 @@ async function renderAuditTab(content, caseId) {
     return;
   }
   const actorNote = authState.enabled
-    ? `Authenticated operator identity (${esc(authState.username || "operator")}) is recorded in a tamper-evident SHA-256 hash chain.`
-    : `Loopback single-operator mode ("local-user"); enable -auth for multi-user authenticated audit attribution.`;
+    ? "Actor shows the identity recorded for each action, not necessarily the current operator."
+    : 'Single-operator mode: “local-user” is not an authenticated identity. Enable -auth for individual attribution.';
+  content.classList.add("case-audit");
   content.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+    <div class="audit-heading">
       <h2>Audit History (${events.length})</h2>
-      <div style="display:flex;align-items:center;gap:8px">
-        <span id="audit-verify-status" class="muted small"></span>
-        <button type="button" class="secondary small" id="audit-verify-btn">Verify Audit Chain</button>
-      </div>
+      <button type="button" class="secondary small" id="audit-verify-btn">Verify Audit Chain</button>
     </div>
+    <div id="audit-verify-status" class="small" role="status" aria-atomic="true">SHA-256 chain · Not checked</div>
     <p class="muted small">${actorNote}</p>
-    <div class="table-wrap"><table class="data-table audit-table">
-      <thead><tr><th>Time (${esc(tzLabel())})</th><th>Action</th><th>Actor</th><th>Target</th><th>Summary</th></tr></thead>
-      <tbody>
-        ${events
-          .map(
-            (e) => `<tr>
-          <td class="mono small">${esc(fmtTime(e.timestamp))}</td>
-          <td class="small">${esc(e.action)}</td>
-          <td class="mono small">${esc(e.actor)}</td>
-          <td class="mono small">${esc(e.target_type || "")}</td>
-          <td class="small">${esc(e.summary)}</td>
-        </tr>`
-          )
-          .join("")}
-      </tbody>
-    </table></div>
-  `;
-  const verifyBtn = document.getElementById("audit-verify-btn");
-  const verifyStatus = document.getElementById("audit-verify-status");
-  if (verifyBtn && verifyStatus) {
-    verifyBtn.addEventListener("click", async () => {
-      verifyBtn.disabled = true;
-      verifyStatus.textContent = "Verifying SHA-256 chain...";
-      try {
-        const res = await api(`/cases/${caseId}/audit/verify`);
-        if (res && res.valid) {
-          verifyStatus.textContent = `Chain verified (${res.checked || events.length} entries intact)`;
-        } else {
-          verifyStatus.textContent = `Chain verification failed: ${(res && res.error) || "integrity mismatch"}`;
-        }
-      } catch (err) {
-        verifyStatus.textContent = `Verification error: ${err.message || err}`;
-      } finally {
-        verifyBtn.disabled = false;
+    <div class="table-wrap"><table class="data-table audit-table" aria-label="Audit history">
+      <thead><tr><th>Time (${esc(tzLabel())})</th><th>Action</th><th>Actor</th><th>Target / IDs</th><th>Summary</th></tr></thead>
+      <tbody>${events.map((e) => `<tr>
+        <td class="mono small" data-label="Time">${esc(fmtTime(e.timestamp))}</td>
+        <td data-label="Action"><strong>${esc(e.action)}</strong></td>
+        <td class="mono small" data-label="Actor">${esc(e.actor || "Not recorded")}</td>
+        <td class="small" data-label="Target / IDs"><details>
+          <summary>${esc(e.target_type || "Record IDs")}</summary>
+          Entry ID: <code>${esc(e.id)}</code>
+          ${e.target_id ? `<br>Target ID: <code>${esc(e.target_id)}</code>` : ""}
+          <br>Recorded time: <code>${esc(e.timestamp || "Not recorded")}</code>
+        </details></td>
+        <td data-label="Summary">${esc(e.summary)}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>`;
+  const verifyBtn = content.querySelector("#audit-verify-btn");
+  const status = content.querySelector("#audit-verify-status");
+  verifyBtn.addEventListener("click", async () => {
+    if (verifyBtn.ariaDisabled === "true") return;
+    verifyBtn.ariaDisabled = "true";
+    status.dataset.state = "pending";
+    status.textContent = "Checking SHA-256 chain…";
+    try {
+      const { valid, rows, chained, unchained, reason, broken_at, head } = await api(`/cases/${caseId}/audit/verify`);
+      if (typeof valid !== "boolean" || ![rows, chained, unchained].every(n => Number.isSafeInteger(n) && n >= 0) ||
+          (valid && (rows !== chained + unchained || (chained && !head)))) {
+        throw new Error("Incomplete audit result.");
       }
-    });
-  }
+      const counts = `${rows} examined${chained ? ` · ${chained} verified` : ""} · ${unchained} unchained${unchained ? " (not verified)" : ""}`;
+      status.dataset.state = !valid ? "error" : unchained || !chained ? "limited" : "verified";
+      const title = !valid ? `Chain verification failed${broken_at ? ` at ${broken_at}` : ""}: ${reason || "No reason supplied"}`
+        : !chained ? "No chained entries to check" : unchained ? "Only chained entries verified" : "SHA-256 chain verified";
+      status.textContent = `${title} · ${counts}`;
+      if (head) {
+        const hash = document.createElement("code");
+        hash.textContent = `Last verified hash: ${head}`;
+        status.append(hash);
+      }
+    } catch (err) {
+      status.dataset.state = "error";
+      status.textContent = `Verification error: ${err.message || err}`;
+    } finally {
+      verifyBtn.removeAttribute("aria-disabled");
+    }
+  });
+}
+
+function syncEvidenceToggle(addBtn, form) {
+  const expanded = !form.classList.contains("hidden");
+  addBtn.textContent = expanded ? "Cancel" : "+ Add Evidence";
+  addBtn.classList.toggle("secondary", expanded);
+  addBtn.setAttribute("aria-controls", form.id);
+  addBtn.setAttribute("aria-expanded", String(expanded));
 }
 
 function wireEvidenceHeader(caseId) {
   const addBtn = document.getElementById("add-evidence-btn");
   const form = document.getElementById("add-evidence-form");
   if (addBtn && form) {
-    const syncBtn = () => {
-      const hidden = form.classList.contains("hidden");
-      addBtn.textContent = hidden ? "+ Add Evidence" : "Cancel";
-      addBtn.classList.toggle("secondary", !hidden);
-    };
-    syncBtn();
+    syncEvidenceToggle(addBtn, form);
     addBtn.addEventListener("click", () => {
       form.classList.toggle("hidden");
-      syncBtn();
+      syncEvidenceToggle(addBtn, form);
     });
   }
-
-  // A pipeline job outlives the page: if one is queued or running for
-  // this case, show it again instead of leaving the analyst guessing.
-  resumePipelineIfActive(caseId).catch(() => {});
 
   const fileInput = document.getElementById("upload-file");
   const dropzone = document.getElementById("upload-dropzone");
   const selectedBox = document.getElementById("upload-selected-files");
+  const automatic = document.getElementById("upload-auto-analyze");
   const allowAICheckbox = document.getElementById("upload-allow-ai");
   const allowAILabel = document.getElementById("upload-allow-ai-label");
-  let selectedFiles = [];
+  const controls = document.getElementById("upload-controls");
+  const uploadBtn = document.getElementById("upload-btn");
+  const modeNote = document.getElementById("upload-mode-note");
+  const errBox = document.getElementById("upload-error");
+  const progress = document.getElementById("upload-progress");
+  let egressEnabled = false;
 
   if (allowAICheckbox) {
     api(`/cases/${caseId}/egress`)
       .then((eg) => {
         if (!allowAICheckbox.isConnected) return;
         if (eg && (eg.level === "pseudonymized" || eg.level === "full")) {
+          egressEnabled = true;
           allowAICheckbox.checked = true;
           allowAICheckbox.disabled = true;
           if (allowAILabel) {
@@ -8061,69 +8450,78 @@ function wireEvidenceHeader(caseId) {
       .catch(() => {});
   }
 
-  const renderSelectedFiles = () => {
-    if (!selectedBox) return;
-    if (!selectedFiles.length) {
-      selectedBox.innerHTML = "";
-      return;
-    }
-    const items = selectedFiles
-      .map((f) => `<div class="small mono">${esc(f.name)} <span class="muted">(${esc(fmtBytes(f.size))})</span></div>`)
-      .join("");
-    selectedBox.innerHTML = `<div class="small muted">${fmtCount(selectedFiles.length)} file(s) selected:</div>${items}`;
-  };
+  // Manual discovery accepts one package. Never silently send just files[0].
+  function syncUploadMode() {
+    const manual = !automatic.checked;
+    const count = fileInput.files.length;
+    const tooMany = manual && count > 1;
+    allowAICheckbox.disabled = manual || egressEnabled;
+    uploadBtn.disabled = !count || tooMany;
+    uploadBtn.textContent = manual ? "Upload and select sources" : "Upload Evidence";
+    modeNote.classList.toggle("intake-warning", tooMany);
+    modeNote.textContent = tooMany
+      ? "Manual mode accepts one file. Remove the others or turn on automatic analysis."
+      : manual ? "Upload one file, then choose which sources to import. No automatic analysis or AI review."
+      : "Upload alone does not mean every source was imported.";
+  }
+  automatic.addEventListener("change", syncUploadMode);
+  syncUploadMode();
 
-  if (fileInput) {
-    fileInput.addEventListener("change", () => {
-      selectedFiles = Array.from(fileInput.files || []);
+  // Keep the native FileList as the single source of truth, including drops.
+  function renderSelectedFiles() {
+    const files = Array.from(fileInput.files);
+    errBox.replaceChildren();
+    syncUploadMode();
+    selectedBox.innerHTML = files.length ? `
+      <strong class="small">${fmtCount(files.length)} selected &middot; ${fmtBytes(files.reduce((n, f) => n + f.size, 0))}</strong>
+      <ul>${files.map((f, i) => `<li class="small">
+        <bdi>${esc(f.name)}</bdi><span class="muted">${fmtBytes(f.size)}</span>
+        <button type="button" class="secondary small" data-remove="${i}" aria-label="Remove ${esc(f.name)} from selection">Remove</button>
+      </li>`).join("")}</ul>` : "";
+  }
+  fileInput.addEventListener("change", renderSelectedFiles);
+  selectedBox.addEventListener("click", (ev) => {
+    const button = ev.target.closest("button[data-remove]");
+    if (!button || controls.disabled) return;
+    const index = Number(button.dataset.remove);
+    const next = new DataTransfer();
+    Array.from(fileInput.files).forEach((file, i) => { if (i !== index) next.items.add(file); });
+    fileInput.files = next.files;
+    renderSelectedFiles();
+    const buttons = selectedBox.querySelectorAll("button");
+    (buttons[index] || buttons[index - 1] || fileInput).focus();
+  });
+  dropzone.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+    if (!controls.disabled) dropzone.classList.add("upload-dropzone-active");
+  });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("upload-dropzone-active"));
+  dropzone.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    dropzone.classList.remove("upload-dropzone-active");
+    if (!controls.disabled && ev.dataTransfer?.files.length) {
+      fileInput.files = ev.dataTransfer.files;
       renderSelectedFiles();
-    });
-  }
-  if (dropzone) {
-    dropzone.addEventListener("dragover", (ev) => {
-      ev.preventDefault();
-      dropzone.classList.add("upload-dropzone-active");
-    });
-    dropzone.addEventListener("dragleave", () => {
-      dropzone.classList.remove("upload-dropzone-active");
-    });
-    dropzone.addEventListener("drop", (ev) => {
-      ev.preventDefault();
-      dropzone.classList.remove("upload-dropzone-active");
-      const dropped = Array.from((ev.dataTransfer && ev.dataTransfer.files) || []);
-      if (dropped.length) {
-        selectedFiles = dropped;
-        renderSelectedFiles();
-      }
-    });
-  }
+    }
+  });
 
-  const uploadBtn = document.getElementById("upload-btn");
+  // A reload attaches to the existing server job, never a new submission.
+  resumePipelineIfActive(caseId, progress).catch((e) => { errBox.innerHTML = errorBox(e); });
+
   uploadBtn.addEventListener("click", async () => {
-    const errBox = document.getElementById("upload-error");
-    const progress = document.getElementById("upload-progress");
+    const files = Array.from(fileInput.files);
+    if (controls.disabled || !files.length || (!automatic.checked && files.length !== 1)) return;
     errBox.innerHTML = "";
     progress.innerHTML = "";
-
-    const files = selectedFiles.length ? selectedFiles : Array.from((fileInput && fileInput.files) || []);
-    if (!files.length) {
-      errBox.innerHTML = errorBox(new Error("Choose one or more evidence files first"));
-      return;
-    }
-
-    uploadBtn.disabled = true;
+    controls.disabled = true;
     uploadBtn.textContent = "Uploading...";
-    // Four stages, each corresponding to work that actually happens:
-    // bytes leaving the browser, the server hashing and identifying the
-    // upload, discovery cataloging every file inside it, and the
-    // selection screen being ready. See renderUploadProgress.
     const totalBytes = files.reduce((acc, f) => acc + (f.size || 0), 0);
     let stage = { phase: "uploading", loaded: 0, total: totalBytes, lengthComputable: totalBytes > 0, fileLabel: files.length > 1 ? `1 / ${files.length}: ${files[0].name}` : files[0].name };
     const paint = () => (progress.innerHTML = renderUploadProgress(stage));
     paint();
 
     try {
-      if (document.getElementById("upload-auto-analyze")?.checked) {
+      if (automatic.checked) {
         // Automatic mode runs on the SERVER: every file is sent in
         // resumable chunks, then one persisted pipeline job discovers,
         // imports, correlates across all evidence in this case, analyses,
@@ -8147,9 +8545,11 @@ function wireEvidenceHeader(caseId) {
           bytesPrior += f.size || 0;
           uploadIds.push(uploadId);
         }
-        const allowAI = !!document.getElementById("upload-allow-ai")?.checked;
+        const allowAI = allowAICheckbox.checked;
         const jobParams = uploadIds.length === 1 ? { upload_id: uploadIds[0], analyze: true } : { upload_ids: uploadIds, analyze: true };
         if (allowAI) jobParams.allow_pseudonymized_ai = true;
+        uploadBtn.textContent = "Upload complete";
+        progress.innerHTML = renderUploadProgress({ phase: "submitted" });
         await runServerPipeline(caseId, progress, jobParams);
         return;
       }
@@ -8160,21 +8560,21 @@ function wireEvidenceHeader(caseId) {
           // identifying the evidence. Staying at "100% uploading" here
           // would tell the investigator the operation had finished when
           // the slowest part may just have started.
-          stage = { phase: "inspecting" };
+          uploadBtn.textContent = "Upload complete";
+          stage = { phase: "inspecting", fileLabel: file.name };
         } else {
           stage = { phase: "uploading", loaded: p.loaded, total: p.total, lengthComputable: p.lengthComputable, fileLabel: file.name };
         }
         paint();
       });
-      stage = { phase: "ready" };
-      progress.innerHTML = renderDiscoveryResults(disc);
+      progress.innerHTML = renderDiscoveryResults(disc, true);
       wireDiscoverySelection(progress, caseId, disc.collection.collection_id, disc);
     } catch (e) {
       errBox.innerHTML = errorBox(e);
       progress.innerHTML = "";
     } finally {
-      uploadBtn.disabled = false;
-      uploadBtn.textContent = "Upload Evidence";
+      controls.disabled = false;
+      syncUploadMode();
     }
   });
 
@@ -8200,76 +8600,24 @@ function wireEvidenceHeader(caseId) {
   });
 }
 
-// renderUploadProgress shows where a browser upload actually is.
-//
-// Four stages, each backed by real work:
-//
-//   uploading   bytes leaving the browser -- a genuine percentage from
-//               XMLHttpRequest's upload progress events, never a timer
-//   inspecting  every byte is on the server, which is hashing (SHA-256
-//               for duplicate detection and SHA-512 for integrity) and
-//               identifying the container. Indeterminate: the server
-//               does not stream progress for this step, so no percentage
-//               is invented for it
-//   cataloging  discovery is walking and classifying every file inside
-//   ready       the selection screen is up
-//
-// The upload bar is NEVER left sitting at 100% while the server works:
-// that would report the operation as finished when the slowest part may
-// have just started.
-const UPLOAD_STAGES = [
-  { key: "uploading", label: "Uploading" },
-  { key: "inspecting", label: "Inspecting" },
-  { key: "cataloging", label: "Cataloging" },
-  { key: "ready", label: "Ready for selection" },
-];
-
+// Browser transfer is not server-side import, analysis or report progress.
 function renderUploadProgress(stage) {
-  const activeIndex = UPLOAD_STAGES.findIndex((s) => s.key === stage.phase);
-  const steps = UPLOAD_STAGES.map((s, i) => {
-    const state = i < activeIndex ? "done" : i === activeIndex ? "active" : "pending";
-    return `<span class="upload-stage upload-stage-${state}">${
-      state === "done" ? "&check; " : ""
-    }${esc(s.label)}</span>`;
-  }).join('<span class="upload-stage-sep" aria-hidden="true">&rsaquo;</span>');
-
-  const uploading = stage.phase === "uploading";
-  const known = uploading && stage.lengthComputable && stage.total > 0;
-  const pct = known ? Math.floor((stage.loaded / stage.total) * 100) : -1;
-
+  const known = stage.lengthComputable && Number.isFinite(stage.loaded) && stage.total > 0;
+  const sent = known && stage.loaded >= stage.total;
+  const measured = stage.phase === "uploading" && known && !sent;
+  const title = stage.phase === "inspecting" ? "Upload complete · Waiting for discovery"
+    : stage.phase === "submitted" ? "Upload complete · Starting server job"
+    : sent ? "Transfer sent · Waiting for the server" : "Uploading evidence";
   return `
-    <div class="panel import-progress" style="background:var(--bg-panel); margin-top:var(--space-3); margin-bottom:0">
-      <h3>Uploading evidence</h3>
-      ${stage.fileLabel ? `<p class="small mono muted" style="margin:4px 0">${esc(stage.fileLabel)}</p>` : ""}
-      <div class="upload-stages small">${steps}</div>
-      <div class="progress-track${pct < 0 ? " indeterminate" : ""}" role="progressbar"
-           ${pct < 0 ? 'aria-valuetext="in progress"' : `aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"`}>
-        <div class="progress-fill" style="${pct < 0 ? "" : `width:${pct}%`}"></div>
+    <div class="panel import-progress">
+      <h3>${title}</h3>
+      ${stage.fileLabel ? `<p class="small mono muted">${esc(stage.fileLabel)}</p>` : ""}
+      <div class="progress-track${measured ? "" : " indeterminate"}" role="progressbar" aria-label="${title}"
+           ${measured ? `aria-valuenow="${stage.loaded}" aria-valuemin="0" aria-valuemax="${stage.total}"` : 'aria-valuetext="in progress"'}>
+        <div class="progress-fill" style="${measured ? `width:${stage.loaded / stage.total * 100}%` : ""}"></div>
       </div>
-      <div class="row between small" style="margin-top:var(--space-2)">
-        <span>${pct < 0 ? esc(uploadStageNote(stage.phase)) : `${pct}%`}</span>
-        ${
-          known
-            ? `<span class="muted">${esc(fmtBytes(stage.loaded))} / ${esc(fmtBytes(stage.total))}</span>`
-            : ""
-        }
-      </div>
+      <p class="small muted">${known ? `${fmtBytes(stage.loaded)} / ${fmtBytes(stage.total)} transferred. ` : ""}Import and analysis are separate steps.</p>
     </div>`;
-}
-
-// uploadStageNote says what is happening whenever there is no honest
-// percentage to show.
-function uploadStageNote(phase) {
-  switch (phase) {
-    case "inspecting":
-      return "Hashing and identifying the uploaded evidence...";
-    case "cataloging":
-      return "Cataloging files inside the evidence...";
-    case "ready":
-      return "Ready";
-    default:
-      return "Uploading... (total size unknown)";
-  }
 }
 
 // uploadStep renders one line of the upload progress list. done=true
@@ -8417,7 +8765,7 @@ async function uploadResumable(caseId, file, onProgress) {
 const PIPELINE_STAGE_LABELS = {
   queued: "Waiting in the queue",
   discover: "Inspecting the upload and cataloging its contents",
-  import: "Importing every supported file",
+  import: "Importing supported files",
   analyze: "Running deterministic detection and correlation",
   enrich: "Drafting optional pseudonymized AI narrative summary",
   report: "Generating forensic report bundle",
@@ -8445,13 +8793,13 @@ function safeReportPath(path, fallback) {
 function renderPipelineAIStatus(aiStatus, aiInsightAdded, caseId) {
   if (!aiStatus) return "";
   const map = {
-    added: { badge: "AI summary included", cls: "ok-badge", note: "Pseudonymized AI narrative added to Appendix E of the report." },
-    no_additional_insight: { badge: "AI: no additional insight", cls: "", note: "Deterministic report generated without AI narrative." },
-    skipped_unconfigured: { badge: "AI skipped (not configured)", cls: "", note: "Deterministic report generated; no LLM provider is configured." },
-    skipped_egress: { badge: "AI skipped (egress policy)", cls: "", note: "Deterministic report generated; case egress policy blocked remote LLM access." },
-    skipped_no_findings: { badge: "AI skipped (no findings)", cls: "", note: "Deterministic report generated; no findings were produced to summarize." },
-    skipped_disabled: { badge: "AI skipped (disabled)", cls: "", note: "Deterministic report generated with AI enrichment disabled." },
-    failed_nonfatal: { badge: "AI unavailable (non-fatal)", cls: "", note: "AI synthesis failed or timed out; deterministic report was still generated." },
+    added: { badge: "AI summary included", cls: "ok-badge", note: "Optional interpretation, not evidence." },
+    no_additional_insight: { badge: "AI: no additional insight", cls: "", note: "No AI narrative was added." },
+    skipped_unconfigured: { badge: "AI skipped (not configured)", cls: "", note: "No LLM provider is configured." },
+    skipped_egress: { badge: "AI skipped (egress policy)", cls: "", note: "Case egress policy blocked remote LLM access." },
+    skipped_no_findings: { badge: "AI skipped (no findings)", cls: "", note: "No findings were produced to summarize." },
+    skipped_disabled: { badge: "AI skipped (disabled)", cls: "", note: "AI enrichment was disabled." },
+    failed_nonfatal: { badge: "AI unavailable (non-fatal)", cls: "", note: "AI synthesis failed or timed out." },
   };
   const info = map[aiStatus] || { badge: `AI: ${aiStatus}`, cls: "", note: "" };
   const addedFlag = aiInsightAdded ? " ok-badge" : info.cls ? " " + info.cls : "";
@@ -8467,88 +8815,77 @@ function renderPipelineAIStatus(aiStatus, aiInsightAdded, caseId) {
 }
 
 function renderPipelinePanel(job, note) {
-  const label = PIPELINE_STAGE_LABELS[job.stage] || job.stage;
   const prog = job.progress || {};
-  const stepsToShow =
-    job.stage === "enrich"
-      ? PIPELINE_STAGE_ORDER
-      : PIPELINE_STAGE_ORDER.filter((s) => s.key !== "enrich");
-  const activeIdx = stepsToShow.findIndex((s) => s.key === job.stage);
-  const stageStrip = stepsToShow
-    .map((s, i) => {
-      const state = activeIdx >= 0 && i < activeIdx ? "done" : i === activeIdx ? "active" : "pending";
-      return `<span class="upload-stage upload-stage-${state}">${state === "done" ? "&check; " : ""}${esc(s.label)}</span>`;
-    })
-    .join('<span class="upload-stage-sep" aria-hidden="true">&rsaquo;</span>');
-  const itemProgress =
-    prog.items_total && prog.items_total > 1
-      ? `<p class="small muted">Evidence package ${fmtCount(Math.min((prog.items_done || 0) + 1, prog.items_total))} of ${fmtCount(prog.items_total)}.</p>`
-      : "";
-  const counts =
-    prog.files_imported != null
-      ? `<p class="small muted">${fmtCount(prog.files_imported || 0)} file(s) imported${prog.files_failed ? `, ${fmtCount(prog.files_failed)} failed to parse` : ""}.</p>`
-      : "";
+  const stage = job.stage || prog.stage || job.status;
+  const label = PIPELINE_STAGE_LABELS[stage] || stage || "Waiting for server status";
+  const counts = [
+    [prog.items_total, prog.items_total === 1 ? "package" : "packages"], [prog.files_imported, "imported"],
+    [prog.files_skipped, "skipped"], [prog.files_failed, "failed"],
+  ].filter(([value]) => Number.isFinite(value)).map(([value, name]) => `${fmtCount(value)} ${name}`);
+  if (Number.isFinite(prog.items_done)) counts.push(`${fmtCount(prog.items_done)} packages processed`);
+  // Stages can repeat across packages. Highlight only the reported stage.
+  const steps = PIPELINE_STAGE_ORDER.filter((s) => s.key !== "enrich" || stage === "enrich");
   return `<div class="panel import-progress">
+    <div class="small evidence-stage">Server job${job.attempts > 1 ? " · Resumed after interruption" : ""}</div>
     <h3>${esc(label)}</h3>
-    <div class="upload-stages small">${stageStrip}</div>
-    <p class="small muted">This runs autonomously on the server. You can close this page; progress is kept and shown again when you return.${job.attempts > 1 ? " The job was resumed after an interruption." : ""}</p>
-    <div class="progress-track indeterminate" role="progressbar" aria-valuetext="in progress"><div class="progress-fill"></div></div>
-    ${itemProgress}
-    ${counts}
+    <div class="upload-stages small">${steps.map((s) => `<span class="upload-stage"${s.key === stage ? ' aria-current="step"' : ""}>${esc(s.label)}</span>`).join("")}</div>
+    <div class="progress-track indeterminate" role="progressbar" aria-label="${esc(label)}" aria-valuetext="in progress"><div class="progress-fill"></div></div>
+    ${counts.length ? `<p class="small">${counts.join(" &middot; ")}</p>` : ""}
+    <p class="small muted">You can close this page. Return to this case to follow the running job.</p>
     ${note ? `<p class="small muted">${esc(note)}</p>` : ""}
-    <button type="button" class="secondary small" id="pipeline-cancel-btn" ${job.cancel_requested ? "disabled" : ""}>${job.cancel_requested ? "Cancelling..." : "Cancel"}</button>
+    <button type="button" class="secondary small" id="pipeline-cancel-btn" ${job.cancel_requested ? "disabled" : ""}>${job.cancel_requested ? "Cancelling..." : "Cancel job"}</button>
   </div>`;
 }
 
 function renderPipelineOutcome(job) {
   const r = job.result || {};
-  const cont = `<div style="margin-top:12px"><button id="import-continue-btn" class="secondary">Dismiss / Refresh dashboard</button></div>`;
-  if (job.status === "succeeded") {
-    const caseId = job.case_id || "";
-    const hasReport = !!(r.report_file || r.report_html_path || r.report_zip_path || r.report_pdf_path);
-    const htmlPath = safeReportPath(r.report_html_path, caseId ? `/api/cases/${caseId}/report.html` : "");
-    const zipPath = safeReportPath(r.report_zip_path, caseId ? `/api/cases/${caseId}/report.zip` : "");
-    const pdfPath = safeReportPath(r.report_pdf_path, caseId ? `/api/cases/${caseId}/report.pdf` : "");
-    const heading = hasReport ? "Analysis and forensic report complete" : "Import and analysis complete";
-    const batchCount = Array.isArray(r.collection_ids) && r.collection_ids.length > 1 ? r.collection_ids.length : 0;
-    const analysis = r.analyzed
-      ? `<p class="small">Analysis completed across the case: ${fmtCount(r.findings || 0)} finding(s) and ${fmtCount(r.correlations || 0)} correlation(s).${batchCount ? ` All ${fmtCount(batchCount)} evidence collections were correlated together in this case.` : ""}</p>`
-      : `<p class="small muted">Analysis was not requested for this job.</p>`;
-    const reportReady = hasReport
+  const succeeded = job.status === "succeeded";
+  const stopped = job.status === "cancelled";
+  const issues = r.files_skipped > 0 || r.files_failed > 0;
+  const count = (v) => Number.isFinite(v) ? fmtCount(v) : "N/A";
+  const heading = stopped ? "Pipeline cancelled" : !succeeded ? "Pipeline failed"
+    : issues ? (r.files_imported > 0 ? "Partial import" : "Import needs review")
+    : r.files_imported === 0 ? "No files imported" : "Server job finished";
+  const categories = Object.entries(r.files_failed_by_category || {})
+    .map(([key, value]) => `${count(value)} × ${esc(key.replaceAll("_", " "))}`);
+  const batchCount = Array.isArray(r.collection_ids) ? r.collection_ids.length : 0;
+  const caseId = job.case_id || "";
+  const reportLink = (path, ext) => path ? safeReportPath(path, r.report_file && caseId ? `/api/cases/${caseId}/report.${ext}` : "") : "";
+  const htmlPath = reportLink(r.report_html_path, "html");
+  const zipPath = reportLink(r.report_zip_path, "zip");
+  const pdfPath = reportLink(r.report_pdf_path, "pdf");
+  const reportReady = succeeded && (r.report_file || htmlPath || zipPath || pdfPath)
       ? `<div class="pipeline-report-ready">
           <div class="small"><strong>Forensic Report Ready</strong>${r.report_file ? ` &mdash; <span class="mono">${esc(r.report_file)}</span>` : ""}</div>
           ${r.report_sha256 ? `<div class="small muted mono" style="word-break:break-all; margin-top:4px">Bundle SHA-256: ${esc(r.report_sha256)}</div>` : ""}
           <div class="pipeline-report-actions">
-            ${htmlPath ? `<a class="btn-link primary" href="${esc(htmlPath)}" target="_blank" rel="noopener">View / Download HTML</a>` : ""}
-            ${zipPath ? `<a class="btn-link" href="${esc(zipPath)}">Download Verified ZIP Bundle</a>` : ""}
+            ${htmlPath ? `<a class="btn-link primary" href="${esc(htmlPath)}" target="_blank" rel="noopener">View HTML</a>` : ""}
+            ${zipPath ? `<a class="btn-link" href="${esc(zipPath)}">Download ZIP bundle</a>` : ""}
             ${pdfPath ? `<a class="btn-link" href="${esc(pdfPath)}" target="_blank" rel="noopener">Download PDF</a>` : ""}
           </div>
         </div>`
-      : "";
-    return `<div class="panel" style="background:var(--bg-panel); margin-top:12px; margin-bottom:0">
-      <h3>${heading}</h3>
-      ${analysis}
-      ${renderPipelineAIStatus(r.ai_status, !!r.ai_insight_added, caseId)}
-      ${reportReady}
-      ${batchCount ? uploadStep(`${fmtCount(batchCount)} evidence collection(s) discovered`, true) : ""}
-      ${uploadStep(`${fmtCount(r.files_imported || 0)} file(s) imported`, true)}
-      ${r.files_skipped ? uploadStep(`${fmtCount(r.files_skipped)} file(s) skipped`, true) : ""}
-      ${r.files_failed ? `<p class="small" style="color:var(--high)">${fmtCount(r.files_failed)} supported file(s) failed to parse -- not the same as unsupported evidence. Per-file reasons are in the Evidence tab.</p>` : ""}
-      ${uploadStep(`${fmtCount(r.events || 0)} event(s) in the case`, true)}
-      ${job.attempts > 1 ? `<p class="small muted">The job was resumed after an interruption; it continued from its last checkpoint.</p>` : ""}
-      ${cont}
-    </div>`;
-  }
-  const title = job.status === "cancelled" ? "Pipeline cancelled" : "Pipeline failed";
-  const detail =
-    job.status === "cancelled"
-      ? "Stopped at the analyst's request. Anything already imported is valid evidence."
-      : job.error || "The pipeline failed.";
-  return `<div class="panel" style="background:var(--bg-panel); margin-top:12px; margin-bottom:0">
-    <h3>${title}</h3>
-    <div class="error-box">${esc(detail)}</div>
-    <p class="small muted">The uploaded staging file is removed when a job ends; to retry, upload the file again.</p>
-    ${cont}
+      : `<p class="small muted">No report was provided for this job.</p>`;
+  return `<div class="panel evidence-outcome${issues || !succeeded ? " needs-review" : ""}">
+    <h3>${heading}</h3>
+    ${stopped ? `<p>Stopped at the analyst's request. Files already imported remain in the case.</p>`
+      : !succeeded ? `<div class="error-box">${esc(job.error || "The pipeline failed.")}</div>` : ""}
+    ${batchCount > 1 ? `<p class="small">${fmtCount(batchCount)} evidence collection(s) discovered</p>` : ""}
+    ${job.result ? `<div class="evidence-totals small">
+      <span><strong>${count(r.files_imported)}</strong> imported</span>
+      <span><strong>${count(r.files_skipped)}</strong> skipped</span>
+      <span><strong>${count(r.files_failed)}</strong> failed</span>
+      ${succeeded ? `<span><strong>${count(r.events)}</strong> events in case</span>` : ""}
+    </div>` : `<p class="muted small">No import totals reported.</p>`}
+    ${issues ? `<p class="small">Review skipped or failed sources in Evidence. Analysis covers only the evidence imported into the case.</p>` : ""}
+    ${categories.length ? `<p class="small">Failure categories: ${categories.join(" &middot; ")}</p>` : ""}
+    ${r.analyzed === true ? `<p class="small"><strong>Analysis completed</strong> across the case: ${count(r.findings)} findings &middot; ${count(r.correlations)} correlations.</p>`
+      : `<p class="small muted">No completed analysis reported for this job.</p>`}
+    ${reportReady}
+    ${renderPipelineAIStatus(r.ai_status, !!r.ai_insight_added, caseId)}
+    ${r.ai_review_status ? `<p class="small muted">Optional AI review: ${esc(r.ai_review_status.replaceAll("_", " "))}. AI output is not evidence.</p>` : ""}
+    ${job.attempts > 1 || r.resumed ? `<p class="small muted">Resumed from a server checkpoint.</p>` : ""}
+    ${!succeeded ? `<p class="small muted">To retry an upload, choose the file again.</p>` : ""}
+    <button id="import-continue-btn" class="secondary">${succeeded ? "Dismiss" : "Refresh dashboard"}</button>
   </div>`;
 }
 
@@ -8568,11 +8905,14 @@ async function runServerPipeline(caseId, container, params, existingJob) {
   let misses = 0;
   for (;;) {
     if (job.status === "succeeded" || job.status === "failed" || job.status === "cancelled") break;
+    const restoreCancel = document.activeElement === container.querySelector("#pipeline-cancel-btn");
     container.innerHTML = renderPipelinePanel(job, note);
     const cancel = container.querySelector("#pipeline-cancel-btn");
     if (cancel) {
+      if (restoreCancel) cancel.focus({ preventScroll: true });
       cancel.addEventListener("click", async () => {
         cancel.disabled = true;
+        cancel.textContent = "Cancelling...";
         try {
           await api(`${path}/cancel`, { method: "POST" });
         } catch (e) {
@@ -8611,20 +8951,28 @@ async function runServerPipeline(caseId, container, params, existingJob) {
 
 // resumePipelineIfActive re-attaches the evidence tab to a job that is
 // still queued or running, e.g. after the page was reloaded.
-async function resumePipelineIfActive(caseId) {
+async function resumePipelineIfActive(caseId, host = document.getElementById("upload-progress")) {
   const jobs = await api(`/cases/${caseId}/pipeline/jobs`);
+  if (!host?.isConnected || caseId !== renderedCaseId) return;
   const active = (jobs || []).find((j) => j.status === "queued" || j.status === "running");
   if (!active) {
     localStorage.removeItem(pipelineJobKey(caseId));
     return;
   }
-  const host = document.getElementById("upload-progress");
   const form = document.getElementById("add-evidence-form");
   const addBtn = document.getElementById("add-evidence-btn");
-  if (!host) return;
-  if (form) form.classList.remove("hidden");
-  if (addBtn) addBtn.textContent = "Cancel";
-  await runServerPipeline(caseId, host, null, active);
+  const controls = form.querySelector("#upload-controls");
+  if (controls.disabled) return;
+  if (form && lifecycleState.evidenceMutable) {
+    form.classList.remove("hidden");
+    if (addBtn) syncEvidenceToggle(addBtn, form);
+  }
+  controls.disabled = true;
+  try {
+    await runServerPipeline(caseId, host, null, active);
+  } finally {
+    controls.disabled = false;
+  }
 }
 
 // renderDiscoveryResults is the FILE SELECTION SCREEN.
@@ -8633,17 +8981,14 @@ async function resumePipelineIfActive(caseId) {
 // catalog: it holds a page of it, plus a SELECTION of stable IDs. That
 // split is what lets a 7,000-file image be triaged without the browser
 // ever receiving 7,000 rows.
-function renderDiscoveryResults(disc) {
+function renderDiscoveryResults(disc, uploaded = false) {
   const coverage = disc.coverage || {};
   return `
-    <div class="panel" style="background:var(--bg-panel-2); margin-top:12px; margin-bottom:0">
+    <div class="panel evidence-discovery">
+      <div class="small evidence-stage">${uploaded ? "Upload complete · " : ""}Discovery complete</div>
       <h3>Select evidence to import</h3>
       ${renderEvidenceCoverage(coverage)}
-      <p class="muted small" style="margin-top:var(--space-3)">
-        Only selected files are parsed and imported. Unsupported files are listed with the reason Tracefall cannot read them --
-        they are evidence you may still need to collect another way, not broken files.
-      </p>
-
+      <p class="small muted">Only selected files will be imported. Unsupported files may need another reader.</p>
       <div class="evidence-toolbar">
         <input type="search" id="ev-search" class="evidence-search" placeholder="Search evidence..."
                aria-label="Search evidence by filename, path, artifact type or source" autocomplete="off" />
@@ -8656,13 +9001,14 @@ function renderDiscoveryResults(disc) {
         <button type="button" class="secondary small" id="ev-select-all">Select all matching</button>
         <button type="button" class="secondary small" id="ev-clear">Clear selection</button>
       </div>
-      <div id="ev-selection-note"></div>
+      <div id="ev-selection-note" aria-live="polite"></div>
 
       <div id="ev-list" class="evidence-list"><p class="empty">Loading evidence...</p></div>
       <div id="ev-pager"></div>
 
       <div class="row" style="margin-top:var(--space-3); align-items:center; gap:var(--space-3)">
         <button id="import-selected-btn" disabled>Import Selected (<span id="import-selected-count">0</span>)</button>
+        <span class="small muted" id="ev-import-scope"></span>
       </div>
       <div id="import-error"></div>
       <div id="import-progress-panel"></div>
@@ -8851,15 +9197,13 @@ function evidenceStatusValue(f) {
 // renderEvidenceCoverage summarizes what the collection holds. Every
 // number comes from the catalog the server actually built.
 function renderEvidenceCoverage(cov) {
-  if (!cov || !cov.discovered) return "";
+  if (!Number.isFinite(cov?.discovered)) return `<p class="small muted">Coverage unavailable.</p>`;
   const buckets = cov.by_type || [];
   return `
     <div class="coverage">
       <p class="muted small coverage-note">
         <strong>Supported + Unsupported = ${fmtCount(cov.discovered)} discovered.</strong>
-        The second group breaks down the ${fmtCount(cov.supported)} <em>supported</em> files only &mdash; an unsupported
-        file is never a candidate for import, so it appears in the first group and not the second.
-        Adding across the two groups double-counts.
+        Import status covers <em>supported</em> files only. Do not add the two groups together.
       </p>
       <div class="coverage-totals">
         <div class="coverage-stat coverage-total" title="Every file found inside this source or image. Both breakdowns beside it account for all of them, separately.">
@@ -8891,7 +9235,7 @@ function renderEvidenceCoverage(cov) {
       </div>
       ${
         buckets.length
-          ? `<details class="coverage-detail" open>
+          ? `<details class="coverage-detail">
                <summary class="muted small" style="cursor:pointer">Coverage by artifact type</summary>
                <div class="table-wrap" style="margin-top:var(--space-2)"><table class="data-table">
                  <thead><tr><th>Artifact type</th><th>Priority</th><th class="num">Files</th><th class="num">Supported</th><th>Notes</th></tr></thead>
@@ -8967,8 +9311,7 @@ function fmtCount(n) {
 function wireDiscoverySelection(container, caseId, collectionId, disc) {
   const prefix = "ev";
   const selected = new Set();
-  // bulk records a "select all matching" action: how many IDs it added
-  // and the filter signature in force at the time.
+  // Keep the original filter even if the analyst refines a bulk selection.
   let bulk = null;
   let currentPage = null;
   let inFlight = 0;
@@ -8981,7 +9324,6 @@ function wireDiscoverySelection(container, caseId, collectionId, disc) {
   const pagerHost = container.querySelector("#ev-pager");
   const noteHost = container.querySelector("#ev-selection-note");
   const importBtn = container.querySelector("#import-selected-btn");
-  const importCount = container.querySelector("#import-selected-count");
 
   pagerFor(prefix, { scope: collectionId, sizes: [10, 25, 50, 100, 250], defaultSize: 10 });
 
@@ -9099,25 +9441,24 @@ function wireDiscoverySelection(container, caseId, collectionId, disc) {
     const onPage = page.items.filter((f) => selected.has(f.id)).length;
     const stale = bulk && bulk.signature !== filterSignature();
 
+    const outside = selected.size - onPage;
+    const source = bulk?.mode === "recommended" ? "Select recommended" : "Select all matching";
+    const scope = outside ? `${fmtCount(outside)} selected outside this page` : "";
+    container.querySelector("#ev-import-scope").textContent = scope;
     let html = `<div class="ev-counts small">`;
     if (selected.size === 0) {
-      html += `<span class="muted">Nothing selected. ${fmtCount(page.selectable_total)} of ${fmtCount(page.total)} matching file(s) can be imported.</span>`;
-    } else if (bulk && !stale) {
-      html += `<strong>${fmtCount(selected.size)} matching file(s) selected</strong>
-               <span class="muted"> &middot; every file matching the current search and filters</span>`;
+      html += `<span class="muted">Nothing selected. ${fmtCount(page.selectable_total)} of ${fmtCount(page.total)} matching files can be imported.</span>`;
     } else {
-      html += `<strong>${fmtCount(selected.size)} file(s) selected</strong>
-               <span class="muted"> &middot; ${fmtCount(onPage)} on this page</span>`;
+      html += `<strong>${fmtCount(selected.size)} selected</strong> &middot; ${fmtCount(onPage)} on this page`;
+      if (outside) html += ` &middot; ${scope}`;
+      if (bulk && !stale && !bulk.edited) html += ` &middot; ${bulk.mode === "recommended" ? "Recommended matches" : "All eligible matches"}`;
     }
     html += `</div>`;
 
-    if (stale) {
-      // Explicit recompute, never a silent one: the selection still
-      // holds exactly the IDs chosen earlier, and the investigator
-      // decides whether that is still what they want.
-      html += `<div class="ev-selection-warning" role="status">
-        <strong>Filters changed since "Select all matching"</strong>
-        <div class="small">${fmtCount(selected.size)} file(s) are still selected from the earlier filter. Importing now would include files outside the filter currently on screen.</div>
+    if (stale && selected.size) {
+      html += `<div class="ev-selection-warning">
+        <strong>Filters changed since "${source}"</strong>
+        <div class="small">Import includes the entire selection, even files hidden by the current filter.</div>
         <div class="row" style="margin-top:var(--space-2)">
           <button type="button" class="secondary small" id="ev-reselect">Re-select all matching (${fmtCount(page.selectable_total)})</button>
           <button type="button" class="secondary small" id="ev-clear-stale">Clear selection</button>
@@ -9131,8 +9472,9 @@ function wireDiscoverySelection(container, caseId, collectionId, disc) {
   }
 
   function updateImportButton() {
-    importCount.textContent = fmtCount(selected.size);
-    importBtn.disabled = selected.size === 0 || importInFlight;
+    if (importInFlight) return;
+    importBtn.querySelector("#import-selected-count").textContent = fmtCount(selected.size);
+    importBtn.disabled = selected.size === 0;
   }
 
   function refreshSelectionUI() {
@@ -9154,10 +9496,11 @@ function wireDiscoverySelection(container, caseId, collectionId, disc) {
     btn.disabled = true;
     btn.textContent = "Selecting...";
     try {
-      const res = await api(`/cases/${caseId}/evidence/${collectionId}/files/ids?${queryParams()}`);
+      const signature = filterSignature();
+      const res = await api(`/cases/${caseId}/evidence/${collectionId}/files/ids?${signature}`);
       selected.clear();
       (res.ids || []).forEach((id) => selected.add(id));
-      bulk = { signature: filterSignature(), count: selected.size };
+      bulk = { signature };
       await load();
     } catch (e) {
       container.querySelector("#import-error").innerHTML = errorBox(e);
@@ -9183,6 +9526,7 @@ function wireDiscoverySelection(container, caseId, collectionId, disc) {
     if (!cb) return;
     if (cb.checked) selected.add(cb.dataset.id);
     else selected.delete(cb.dataset.id);
+    if (bulk) bulk.edited = true;
     // Both presentations render the same record, so keep them in step.
     listHost.querySelectorAll(`.discover-file-checkbox[data-id="${cb.dataset.id}"]`)
       .forEach((other) => (other.checked = cb.checked));
@@ -9204,6 +9548,7 @@ function wireDiscoverySelection(container, caseId, collectionId, disc) {
   wirePager(prefix, container, load);
 
   container.querySelector("#ev-select-page").addEventListener("click", () => {
+    if (bulk) bulk.edited = true;
     (currentPage?.items || []).forEach((f) => {
       if (f.supported && f.import_status === "discovered") selected.add(f.id);
     });
@@ -9213,15 +9558,7 @@ function wireDiscoverySelection(container, caseId, collectionId, disc) {
   container.querySelector("#ev-select-all").addEventListener("click", selectAllMatching);
   container.querySelector("#ev-clear").addEventListener("click", clearSelection);
 
-  // Phase 9A's "Select recommended", preserved: high/critical-priority
-  // files that can ACTUALLY be imported, across the whole catalog rather
-  // than the current filter. Unsupported files are never recommended,
-  // because selecting one would do nothing.
-  //
-  // It is additive and filter-independent, so it deliberately does NOT
-  // set the bulk-selection marker: it is not a claim about "everything
-  // matching the current filter", and flagging it stale when the filter
-  // changed would be a warning about something that was never true.
+  // Recommended and all matching replace the selection across pages.
   container.querySelector("#ev-select-recommended").addEventListener("click", async () => {
     const btn = container.querySelector("#ev-select-recommended");
     const original = btn.innerHTML;
@@ -9237,11 +9574,12 @@ function wireDiscoverySelection(container, caseId, collectionId, disc) {
       // result. "Recommended" is the recommended subset of the MATCHING
       // files, so selecting it must yield exactly that set.
       const q = queryParams();
+      const signature = q.toString();
       q.set("recommended", "true");
       const res = await api(`/cases/${caseId}/evidence/${collectionId}/files/ids?${q}`);
       selected.clear();
       (res.ids || []).forEach((id) => selected.add(id));
-      bulk = { signature: filterSignature(), count: selected.size, mode: "recommended" };
+      bulk = { signature, mode: "recommended" };
       await load();
     } catch (e) {
       container.querySelector("#import-error").innerHTML = errorBox(e);
@@ -9256,7 +9594,7 @@ function wireDiscoverySelection(container, caseId, collectionId, disc) {
     if (importInFlight) return; // belt and braces; the button is disabled too
     importInFlight = true;
     importBtn.disabled = true;
-    const originalLabel = importBtn.textContent;
+    const label = importBtn.innerHTML;
     importBtn.textContent = "Importing...";
 
     const errBox = container.querySelector("#import-error");
@@ -9265,11 +9603,13 @@ function wireDiscoverySelection(container, caseId, collectionId, disc) {
 
     try {
       await runImportWithProgress(caseId, collectionId, [...selected], progressHost, container);
+      importBtn.hidden = true;
+      container.querySelector("#ev-import-scope").hidden = true;
     } catch (e) {
       errBox.innerHTML = errorBox(e);
       progressHost.innerHTML = "";
       importInFlight = false;
-      importBtn.textContent = originalLabel;
+      importBtn.innerHTML = label;
       updateImportButton();
     }
   });
@@ -9332,12 +9672,14 @@ async function runImportWithProgress(caseId, collectionId, ids, progressHost, co
   // paint re-renders progress and re-attaches the Cancel handler, since
   // the panel's markup is replaced on every poll.
   function paint(p) {
+    const restoreCancel = document.activeElement === progressHost.querySelector("#import-cancel-btn");
     progressHost.innerHTML = renderImportProgress(p, cancelRequested);
     const btn = progressHost.querySelector("#import-cancel-btn");
+    if (restoreCancel) btn?.focus({ preventScroll: true });
     if (btn) btn.addEventListener("click", () => requestCancel(btn));
   }
 
-  paint({ phase: "preparing", files_total: ids.length, percent: 0 });
+  paint({ files_total: ids.length });
 
   // Poll at a human cadence: fast enough to feel live, slow enough not to
   // spend the browser's time on requests instead of rendering.
@@ -9368,6 +9710,7 @@ const IMPORT_PHASE_LABELS = {
   parsing: "Parsing files",
   enriching: "Resolving hosts",
   persisting: "Saving evidence",
+  analyzing: "Analyzing memory evidence",
   finalizing: "Finalizing",
   complete: "Complete",
   failed: "Failed",
@@ -9375,8 +9718,11 @@ const IMPORT_PHASE_LABELS = {
 };
 
 function renderImportProgress(p, cancelRequested) {
-  const pct = typeof p.percent === "number" ? p.percent : -1;
-  const indeterminate = pct < 0;
+  const pct = p.percent;
+  const indeterminate = !Number.isFinite(pct) || pct < 0 || pct > 100;
+  const counters = [[p.events_parsed, "events parsed"], [p.events_skipped, "already known"], [p.parse_errors, "parse errors"]]
+    .filter(([value]) => Number.isFinite(value)).map(([value, label]) => `${fmtCount(value)} ${label}`);
+  if (Number.isFinite(p.elapsed_seconds)) counters.push(`elapsed ${fmtElapsed(p.elapsed_seconds)}`);
   return `
     <div class="panel import-progress" style="background:var(--bg-panel); margin-top:var(--space-3); margin-bottom:0">
       <div class="row between">
@@ -9397,25 +9743,20 @@ function renderImportProgress(p, cancelRequested) {
           : ""
       }
       <div class="small critical import-cancel-error"></div>
-      <div class="progress-track${indeterminate ? " indeterminate" : ""}" role="progressbar"
+      <div class="progress-track${indeterminate ? " indeterminate" : ""}" role="progressbar" aria-label="Evidence import"
            ${indeterminate ? 'aria-valuetext="in progress"' : `aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"`}>
         <div class="progress-fill" style="${indeterminate ? "" : `width:${pct}%`}"></div>
       </div>
       <div class="row between small" style="margin-top:var(--space-2)">
         <span>${indeterminate ? "Working..." : `${pct}%`}</span>
-        <span class="muted">${fmtCount(p.files_parsed || 0)} / ${fmtCount(p.files_total || 0)} selected files parsed</span>
+        ${Number.isFinite(p.files_total) ? `<span class="muted">${Number.isFinite(p.files_parsed) ? `${fmtCount(p.files_parsed)} / ${fmtCount(p.files_total)} selected files parsed` : `${fmtCount(p.files_total)} selected files`}</span>` : ""}
       </div>
       ${
         p.current_file
           ? `<div class="muted small mono import-current" title="${esc(p.current_file)}">${esc(p.current_file)}</div>`
           : ""
       }
-      <div class="small muted" style="margin-top:var(--space-2)">
-        ${fmtCount(p.events_parsed || 0)} event(s) parsed
-        &middot; ${fmtCount(p.events_skipped || 0)} already known
-        &middot; ${fmtCount(p.parse_errors || 0)} parse error(s)
-        &middot; elapsed ${fmtElapsed(p.elapsed_seconds || 0)}
-      </div>
+      ${counters.length ? `<p class="small muted">${counters.join(" &middot; ")}</p>` : ""}
     </div>`;
 }
 
@@ -9647,45 +9988,29 @@ function renderImportSkips(skips) {
 // dashboard.
 function renderImportResults(res, cancelled, analysisOutcome = null) {
   const wasCancelled = cancelled || res.cancelled;
+  const imported = res.imported || [];
+  const count = (n) => Number.isFinite(n) ? fmtCount(n) : "N/A";
+  const partial = imported.filter((f) => truncatedTail(f.parse_coverage)).length;
+  const failed = res.parse_failures?.length || res.errors?.length;
+  const issues = partial || failed || res.skipped?.length;
+  const heading = wasCancelled ? "Import cancelled"
+    : issues ? (imported.length ? "Partial import" : "Import needs review")
+    : imported.length ? "Import complete" : "No files reported as imported";
   return `
-    <div class="panel" style="background:var(--bg-panel); margin-top:12px; margin-bottom:0">
-      <h3>${wasCancelled ? "Import cancelled" : analysisOutcome ? "Import and analysis complete" : "Import complete"}</h3>
-      ${
-        analysisOutcome
-          ? analysisOutcome.error
-            ? `<p class="small critical">Import finished, but automatic analysis failed: ${esc(analysisOutcome.error)}. The imported evidence is retained; run analysis from the case dashboard.</p>`
-            : `<p class="small">Analysis completed across the case: ${fmtCount(analysisOutcome.findings)} finding(s) and ${fmtCount(analysisOutcome.correlations)} correlation(s). Review the full timeline and findings on the case dashboard.</p>`
-          : ""
-      }
-      ${
-        wasCancelled
-          ? `<p class="small muted import-cancel-note">
-               Stopped at the analyst's request. The files imported before the stop are
-               valid evidence. Nothing else was written, so the remaining files are exactly
-               as they were and can simply be imported again.
-             </p>`
-          : ""
-      }
-      ${uploadStep(`${(res.imported || []).length} file(s) imported`, true)}
-      ${
-        wasCancelled
-          ? uploadStep(
-              `${fmtCount(res.unprocessed || 0)} file(s) not processed \u2014 still available to import, not a parse failure`,
-              true
-            )
-          : ""
-      }
-      ${uploadStep(`${fmtCount(res.event_count)} event(s) parsed (${fmtCount(res.new_event_count)} new, ${fmtCount(res.duplicate_event_count)} already known from another collection)`, true)}
-      ${res.skipped && res.skipped.length ? renderImportSkips(res.skipped) : ""}
-      ${
-        res.parse_failures && res.parse_failures.length
-          ? `<div class="small" style="color:var(--high)">${res.parse_failures.length} supported file(s) failed to parse -- this is not the same as unsupported evidence</div>
-             ${renderParseFailures(res.parse_failures)}`
-          : ""
-      }
-      <div style="margin-top:12px">
-        <button id="import-continue-btn">Continue to case dashboard</button>
-      </div>
+    <div class="panel evidence-outcome${issues || wasCancelled ? " needs-review" : ""}">
+      <h3>${heading}</h3>
+      ${res.imported !== undefined ? uploadStep(`${fmtCount(imported.length)} file(s) imported`, true) : ""}
+      ${wasCancelled ? `<p class="small import-cancel-note">Files already imported remain in the case.
+        ${Number.isFinite(res.unprocessed) ? `${count(res.unprocessed)} file(s) not imported. ` : ""}A cancelled file is still available for import, not a parse failure.</p>` : ""}
+      ${partial ? `<p class="small">${fmtCount(partial)} imported source(s) have unread bytes. Review partial coverage in Evidence.</p>` : ""}
+      <p class="small">${count(res.event_count)} events parsed &middot; ${count(res.new_event_count)} new &middot; ${count(res.duplicate_event_count)} already known</p>
+      ${res.native_event_count > 0 ? `<p class="small">${count(res.native_event_count)} native memory events, separate from parser output.</p>` : ""}
+      ${res.skipped?.length ? renderImportSkips(res.skipped) : ""}
+      ${failed ? `<p class="small critical">${fmtCount(failed)} supported file(s) failed to parse. This is not the same as unsupported evidence.</p>
+        ${res.parse_failures?.length ? renderParseFailures(res.parse_failures) : ""}` : ""}
+      ${analysisOutcome?.error ? `<p class="small critical">Analysis failed: ${esc(analysisOutcome.error)}. Imported evidence is retained.</p>`
+        : analysisOutcome ? `<p class="small">Analysis completed across the case: ${count(analysisOutcome.findings)} findings and ${count(analysisOutcome.correlations)} correlations.</p>` : ""}
+      <button id="import-continue-btn">Continue to case dashboard</button>
     </div>`;
 }
 
@@ -9716,14 +10041,14 @@ function fmtBytes(n) {
 
 // ---------------- Analysis action ----------------
 
-function renderAnalysisAction(c, summary) {
-  if (summary.collections === 0) {
-    return `<p class="empty">Add evidence above, then run analysis.</p>`;
-  }
-  if (c.status === "analyzed") {
+function renderAnalysisAction(c, summary, staleAnalysis) {
+  if (summary.collections === 0) return "";
+  if (!Number.isFinite(summary.collections)) return `<p class="muted small">Collection count unavailable.</p>`;
+  if (c.status === "analyzed" && !summary.analysis_invalidated) {
     const cid = encodeURIComponent(c.id || "");
     return `
-      <p class="muted small">Analysis reflects all ${summary.collections} collection(s) currently in this case. Adding or removing evidence will mark this stale.</p>
+      <h2>Analysis reports</h2>
+      <p class="muted small">Adding or removing evidence will make these results out of date.</p>
       <div class="analysis-action-bar">
         <div class="pipeline-report-actions">
           <a class="btn-link primary" href="/api/cases/${cid}/report.html" target="_blank" rel="noopener">View / Download HTML</a>
@@ -9734,16 +10059,12 @@ function renderAnalysisAction(c, summary) {
       </div>
       <div id="analyze-error"></div>`;
   }
-  // summary.findings/correlations > 0 while status isn't "analyzed" means
-  // analysis ran at some point but evidence has changed (imported or
-  // deleted) since -- the full "results below are stale" warning is
-  // rendered once, at the top of the page (see renderCaseDetail's
-  // staleAnalysis banner, visible on every tab); this is just the
-  // in-context call to action next to the button that clears it.
-  const stale = summary.findings > 0 || summary.correlations > 0;
   return `
-    <p class="muted small">${stale ? "Evidence changed since the last analysis (see banner above). Re-run" : "Run"} the deterministic detection and correlation engines across all ${summary.collections} collection(s) in this case.</p>
-    <button id="analyze-btn">Run analysis</button>
+    <div class="row between">
+      <h2>${staleAnalysis || summary.analysis_invalidated ? "Update analysis" : "Analyze evidence"}</h2>
+      <button type="button" id="analyze-btn">${staleAnalysis ? "Re-run analysis" : "Run analysis"}</button>
+    </div>
+    <p class="muted small">Run detection and correlation on the evidence imported into this case.</p>
     <div id="analyze-error"></div>`;
 }
 
@@ -9817,6 +10138,7 @@ const TIMELINE_SEARCH_FIELDS = [
 ];
 
 async function renderTimelineTab(content, caseId, collections) {
+  content.classList.add("case-timeline");
   content.innerHTML = `<p class="empty">Loading timeline...</p>`;
 
   let facets;
@@ -9829,7 +10151,8 @@ async function renderTimelineTab(content, caseId, collections) {
   if (!content.isConnected) return;
 
   if (!facets.total_events) {
-    content.innerHTML = `<p class="empty">No events yet. Add evidence and import it first.</p>
+    content.innerHTML = `<h2>Forensic timeline</h2>
+      <p>No events yet. <a href="#/cases/${esc(caseId)}/evidence">Review evidence and import status</a></p>
       <p class="muted small">Some artifacts are evidence without being timeline events -- an NTFS $LogFile
       records no timestamps, and a browser cache index is a container rather than a cached response. Those
       appear under Evidence with what was read from them.</p>`;
@@ -9848,17 +10171,18 @@ async function renderTimelineTab(content, caseId, collections) {
   if (!content.isConnected) return;
 
   content.innerHTML = `
-    <div class="row between tl-head">
+    <div class="row tl-head">
       <h2 id="timeline-heading">Forensic timeline</h2>
+      <span id="tl-count" role="status"></span>
       <div class="tl-meta small muted" id="tl-meta"></div>
     </div>
-    <p class="muted small tl-explain">Normalized events parsed from this case's evidence. An event is an
-      observation, not a detection &mdash; most events are never cited by a finding.</p>
+    <p class="muted small tl-explain">Events are observations, not detections. Select a row to inspect its source and raw record.</p>
     <div id="tl-filters"></div>
     <div id="tl-body" aria-live="polite"></div>
     <div id="tl-pager"></div>`;
 
   const prefix = "tl";
+  const previousZone = filterStates.get(prefix)?.zone;
   pagerFor(prefix, { scope: caseId, sizes: [10, 25, 50, 100], defaultSize: 10 });
 
   document.getElementById("tl-filters").innerHTML = renderFilterBar(prefix, {
@@ -9880,6 +10204,26 @@ async function renderTimelineTab(content, caseId, collections) {
   });
 
   let inFlight = 0;
+
+  // The filter retains absolute bounds across display-zone changes. Refresh
+  // the editable values too, including the date on a midnight crossing.
+  const filters = filterStates.get(prefix);
+  if (previousZone && previousZone !== displayTimezone) {
+    for (const side of ["from", "to"]) {
+      if (!filters[side]) continue;
+      const part = tzParts(filters[side], TZ_WALL_OPTS);
+      filters.raw[`${side}-d`] = `${part("year")}-${part("month")}-${part("day")}`;
+      filters.raw[`${side}-t`] = `${part("hour")}:${part("minute")}:${part("second")}`;
+    }
+  }
+  filters.zone = displayTimezone;
+
+  const more = content.querySelector("#tl-more");
+  const facetsBar = content.querySelector("#tl-facets");
+  more.addEventListener("click", () => {
+    facetsBar.hidden = !facetsBar.hidden;
+    more.setAttribute("aria-expanded", String(!facetsBar.hidden));
+  });
 
   // timelineQuery translates the filter bar into the API's parameters.
   // Every value is sent as a separate parameter so each is individually
@@ -9927,6 +10271,9 @@ async function renderTimelineTab(content, caseId, collections) {
       // A slower earlier request must never overwrite a newer answer.
       if (token !== inFlight || !content.isConnected || !body.isConnected) return;
       body.removeAttribute("aria-busy");
+      content.querySelector("#tl-count").textContent = "";
+      content.querySelector("#tl-meta").textContent = "";
+      content.querySelector("#tl-pager").replaceChildren();
       body.innerHTML = errorBox(e);
       return;
     }
@@ -9943,7 +10290,8 @@ async function renderTimelineTab(content, caseId, collections) {
     load();
   });
   wirePager(prefix, content, load);
-  load();
+  // Restore the tab's scroll position only after the first page has height.
+  await load();
 }
 
 // renderTimelinePage draws one server page of the forensic timeline.
@@ -9953,11 +10301,14 @@ function renderTimelinePage(caseId, page) {
   const meta = document.getElementById("tl-meta");
   if (!body || !pagerHost || !body.isConnected) return;
 
+  const count = document.getElementById("tl-count");
+  const total = page.filtered ? ` of ${fmtCount(page.total_in_case)}` : "";
+  count.innerHTML = `<strong>${fmtCount(page.total)}</strong>${total} ${page.total_in_case === 1 ? "event" : "events"}`;
   if (meta) {
     // The zone every timestamp below is rendered in, stated on the view
     // itself. A timeline whose zone the reader has to remember is a
     // timeline that gets misread.
-    const range = page.range && page.range.from
+    const range = page.range && (page.range.from || page.range.to)
       ? ` &middot; ${esc(fmtRangeSummary(page.range))}`
       : "";
     meta.innerHTML = `Times shown in <strong>${esc(tzLabel())}</strong>${range}`;
@@ -9973,15 +10324,15 @@ function renderTimelinePage(caseId, page) {
     // match" and "this case has no events" send an analyst to entirely
     // different next steps, and a bare empty table says neither.
     body.innerHTML = scopeNote + (page.filtered
-      ? `<p class="empty">No events match the current filters.
-           This case holds ${fmtCount(page.total_in_case)} event(s) in total.</p>`
+      ? `<p class="empty">No events match the current filters. Change the search or use Clear all to show all events.</p>`
       : `<p class="empty">No events in this case yet.</p>`);
     pagerHost.innerHTML = "";
+    applyPendingTimelineJump(caseId, body);
     return;
   }
 
   body.innerHTML = scopeNote + `
-    <div class="table-wrap"><table class="data-table wide">
+    <div class="table-wrap" role="region" aria-label="Timeline events" tabindex="0"><table class="data-table wide" aria-labelledby="timeline-heading">
       <thead><tr>
         <th>Time (${esc(tzLabel())})</th><th>Artifact</th><th>Event type</th><th>Host</th><th>User</th>
         <th>Process</th><th>Detail</th><th>Finding</th><th>ATT&amp;CK</th><th>Collection</th>
@@ -9991,6 +10342,7 @@ function renderTimelinePage(caseId, page) {
       </tbody>
     </table></div>`;
 
+  const pagerFocus = pagerHost.contains(document.activeElement) ? document.activeElement : null;
   pagerHost.innerHTML = renderPager("tl", {
     page: page.page,
     pageSize: page.page_size,
@@ -9999,6 +10351,11 @@ function renderTimelinePage(caseId, page) {
     from: page.total === 0 ? 0 : (page.page - 1) * page.page_size + 1,
     to: (page.page - 1) * page.page_size + page.items.length,
   }, { noun: "events", label: "Timeline pagination" });
+  if (pagerFocus) {
+    const action = pagerFocus.dataset.pageAction;
+    const selector = action ? `[data-page-action="${action}"]:enabled` : "select";
+    (pagerHost.querySelector(selector) || pagerHost.querySelector("button:enabled") || pagerHost.querySelector("select")).focus();
+  }
 
   wireDetailCells(body);
   wireTimelineRowClicks(caseId, body);
@@ -10062,7 +10419,7 @@ function timelineRow(e) {
   const sev = maxSeverity(findings.map((f) => f.severity));
   const techniques = Array.from(new Set(findings.flatMap((f) => f.attack_techniques || []))).sort();
   const hasChain = (e.correlations || []).some((c) => c.correlation_type === "activity_chain");
-  return `<tr class="timeline-row" data-event="${esc(e.id)}" tabindex="0">
+  return `<tr class="timeline-row" data-event="${esc(e.id)}" tabindex="0" aria-expanded="false">
     <td class="mono small nowrap">${eventTimeCell(e)}</td>
     <td class="small artifact-td">${esc(e.artifact_label || e.artifact_type)}</td>
     <td class="small event-type-td">${esc(eventTypeLabel(e.event_type))}${memoryProvenanceBadges(e)}${hasChain ? ' <span class="badge conf chain-badge" title="Part of a reconstructed activity chain">chain</span>' : ""}</td>
@@ -10093,9 +10450,9 @@ function renderTimelineRows(caseId, events, eventFindingIdx, eventCorrIdx, filte
   // still counted in full above, and the ORDER is untouched -- paging
   // slices an already-ordered array, so a page boundary never changes
   // which event comes before which.
-  const page = paginate("tl", filtered);
+  const page = paginate("inv-events", filtered);
   body.innerHTML = `
-    <div class="table-wrap"><table class="data-table wide">
+    <div class="table-wrap" role="region" aria-labelledby="timeline-heading" tabindex="0"><table class="data-table wide">
       <thead><tr>
         <th>Time (${esc(tzLabel())})</th><th>Category</th><th>Type</th><th>Host</th><th>User</th>
         <th>Process</th><th>Parent</th><th>PID</th><th>PPID</th><th>Detail</th>
@@ -10105,7 +10462,7 @@ function renderTimelineRows(caseId, events, eventFindingIdx, eventCorrIdx, filte
         ${page.items.map((e) => rowForEvent(e, eventFindingIdx[e.id], eventCorrIdx[e.id])).join("")}
       </tbody>
     </table></div>
-    ${renderPager("tl", page, { noun: "events", label: "Timeline pagination" })}
+    ${renderPager("inv-events", page, { noun: "events", label: "Timeline pagination" })}
   `;
   wireDetailCells(body);
   wireTimelineRowClicks(caseId, body);
@@ -10158,7 +10515,7 @@ function rowForEvent(e, relatedFindings, relatedCorrs) {
   const sev = maxSeverity((relatedFindings || []).map((f) => f.severity));
   const techniques = techniquesForFindings(relatedFindings || []);
   const hasChain = (relatedCorrs || []).some((c) => c.correlation_type === "activity_chain");
-  return `<tr class="timeline-row" data-event="${esc(e.id)}" tabindex="0">
+  return `<tr class="timeline-row" data-event="${esc(e.id)}" tabindex="0" aria-expanded="false">
     <td class="mono small nowrap">${eventTimeCell(e)}</td>
     <td class="small nowrap">${categoryBadge(eventCategory(e))}</td>
     <td class="small event-type-td">${esc(eventTypeLabel(e.event_type))}${memoryProvenanceBadges(e)}${hasChain ? ' <span class="badge conf chain-badge" title="Part of a reconstructed activity chain">chain</span>' : ""}</td>
@@ -10192,9 +10549,11 @@ function wireTimelineRowClicks(caseId, root) {
       const showing = raw.style.display !== "none";
       raw.style.display = showing ? "none" : "table-row";
       row.classList.toggle("selected", !showing);
+      if (row.hasAttribute("aria-expanded")) row.setAttribute("aria-expanded", String(!showing));
       if (!showing) loadProvenanceInto(caseId, eventId, box);
     });
     row.addEventListener("keydown", (ev) => {
+      if (ev.target !== row) return;
       if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
         row.click();
@@ -10606,8 +10965,9 @@ function renderProvenanceText(prov) {
 // GET .../analyst-status returns -- the same client-side-join pattern
 // buildEventFindingIndex etc. already use for other cross-references.
 function buildStatusIndex(statuses) {
+  if (!Array.isArray(statuses)) return null;
   const idx = {};
-  (statuses || []).forEach((a) => (idx[a.target_id] = a));
+  statuses.forEach((a) => (idx[a.target_id] = a));
   return idx;
 }
 
@@ -10639,11 +10999,12 @@ async function fetchEventsById(caseId, ids) {
 }
 
 async function renderFindingsTab(content, caseId) {
+  content.classList.add("case-review");
   content.innerHTML = `<p class="empty">Loading findings...</p>`;
   const [rawFindings, correlations, statuses] = await Promise.all([
     api(`/cases/${caseId}/findings`),
     api(`/cases/${caseId}/correlations`).catch(() => []),
-    api(`/cases/${caseId}/analyst-status`).catch(() => []),
+    api(`/cases/${caseId}/analyst-status`).catch(() => null),
   ]);
   if (!content.isConnected) return;
   const sevRank = { critical: 4, high: 3, medium: 2, low: 1 };
@@ -10673,7 +11034,7 @@ async function renderFindingsTab(content, caseId) {
 
   content.innerHTML = `
     <div class="row between"><h2 id="findings-heading">Findings (${findings.length})</h2></div>
-    ${renderFilterBar("fd", {
+    <div class="review-filters">${renderFilterBar("fd", {
       scope: caseId,
       search: "Search findings...",
       severity: true,
@@ -10690,7 +11051,7 @@ async function renderFindingsTab(content, caseId) {
         (id) => collectionLabel(id)
       ),
       timeRange: true,
-    })}
+    })}</div>
     <div id="finding-cards"></div>
   `;
   pagerFor("fd", { scope: caseId, sizes: [10, 25, 50, 100], defaultSize: 10 });
@@ -10943,7 +11304,7 @@ function renderFindingProvenance(p) {
     : `<span class="muted small">No source file could be resolved for this finding's events.</span>`;
 
   const collections = p.collections.length
-    ? p.collections.map(renderProvenanceCollection).join("")
+    ? p.collections.map((c) => renderProvenanceCollection(c, true)).join("")
     : `<span class="muted small">No evidence collection could be resolved.</span>`;
 
   return `
@@ -10999,9 +11360,9 @@ function evidenceDisplayName(c) {
   return parts.length ? parts[parts.length - 1] : raw;
 }
 
-function renderProvenanceCollection(c) {
+function renderProvenanceCollection(c, showLabel = false) {
   return `<div class="prov-collection">
-    <div class="small" title="${esc(c.original_filename || "")}">${esc(evidenceDisplayName(c))}
+    <div class="small" title="${esc(c.original_filename || "")}">${showLabel && c.original_filename ? collectionBadge(c.collection_id) + " " : ""}${esc(evidenceDisplayName(c))}
       <span class="muted small">&middot; ${esc(SOURCE_TYPE_LABELS[c.source_type] || c.source_type)}</span></div>
     <div class="muted small">Imported ${esc(fmtTime(c.imported_at))}</div>
     ${
@@ -11454,7 +11815,7 @@ function renderSeverityExplanation(x) {
     .join("");
 
   return `
-    <div class="why-panel">
+    <div class="why-panel" role="group" aria-label="Engine rationale">
       <div class="why-head">
         <span class="why-title">Why this severity?</span>
         ${severityBadge(x.severity)}
@@ -11473,8 +11834,7 @@ function renderSeverityExplanation(x) {
     </div>`;
 }
 
-function renderFindingCards(caseId, findings, eventsById, eventCorrIdx, filters, statusIdx) {
-  statusIdx = statusIdx || {};
+function renderFindingCards(caseId, findings, eventsById, eventCorrIdx, filters, statusIdx, prefix = "fd") {
   const container = document.getElementById("finding-cards");
   const heading = document.getElementById("findings-heading");
   const filtered = findings.filter((f) => findingMatchesFilters(f, filters, eventsById));
@@ -11486,14 +11846,9 @@ function renderFindingCards(caseId, findings, eventsById, eventCorrIdx, filters,
   }
 
   preparePendingFindingPage(caseId, filtered);
-  const page = paginate("fd", filtered);
+  const page = paginate(prefix, filtered);
   page.items.forEach((f) => {
-    const longDesc = f.description && f.description.length > 280;
-    const descId = `desc-${++cellIdCounter}`;
-    const descHtml = longDesc
-      ? `<span id="${descId}" class="truncated">${esc(f.description.slice(0, 280))}&hellip;</span>
-         <button type="button" class="secondary small detail-toggle-btn" data-target="${descId}" data-full="${esc(f.description)}" data-short="${esc(f.description.slice(0, 280))}&hellip;">Show more</button>`
-      : esc(f.description || "");
+    const detailId = `finding-detail-${++cellIdCounter}`;
 
     const { hosts, users } = findingEntities(f, eventsById);
     const entityLine = hosts.length || users.length ? `${hosts.length ? "Host: " + esc(hosts.join(", ")) : ""}${hosts.length && users.length ? " &middot; " : ""}${users.length ? "User: " + esc(users.join(", ")) : ""}` : `<span class="muted">insufficient evidence for host/user</span>`;
@@ -11511,28 +11866,32 @@ function renderFindingCards(caseId, findings, eventsById, eventCorrIdx, filters,
       });
     });
     const corrLine = relatedCorrs.length
-      ? `<div class="muted small" style="margin-top:4px">Part of: ${relatedCorrs.map((c) => `<span class="badge conf">${esc(CORR_LABELS[c.correlation_type] || c.correlation_type)}</span>`).join(" ")}</div>`
+      ? `<div class="muted small">Part of: ${relatedCorrs.map((c) => `<span class="badge conf">${esc(CORR_LABELS[c.correlation_type] || c.correlation_type)}</span>`).join(" ")}</div>`
       : "";
 
     const card = h(`
       <div class="finding-card" data-finding-id="${esc(f.finding_id)}">
-        <div class="row between">
-          <div class="row">${severityBadge(f.severity)} ${confBadge(f.confidence)}</div>
-          <span class="muted small mono">${esc(f.detection_rule)}</span>
+        <div class="finding-summary">
+          <div class="row review-ratings">
+            <span class="review-label">Engine</span>${severityBadge(f.severity)} ${confBadge(f.confidence)}
+            <span class="muted small mono">${esc(f.detection_rule)}</span>
+          </div>
+          <h3 class="finding-title">${esc(f.title)}</h3>
+          <div class="finding-desc">${detailCell(f.description, { truncateAt: 280, revealLabel: "Show more" })}</div>
+          <div class="row finding-context"><span class="muted small">${entityLine}</span>${techChips(f.attack_techniques)}</div>
+          <div class="muted small">${esc(fmtTime(f.first_seen) === NO_TIMESTAMP_LABEL && fmtTime(f.last_seen) === NO_TIMESTAMP_LABEL ? "Undated static snapshot" : `${fmtTime(f.first_seen)} → ${fmtTime(f.last_seen)}`)} &middot; ${f.supporting_event_ids.length} supporting event(s)</div>
+          <div class="row between finding-links">
+            <button type="button" class="secondary small finding-toggle" aria-controls="${detailId}" aria-expanded="false" aria-label="Reason and evidence: ${esc(f.title)}">Reason &amp; evidence</button>
+            ${corrLine}
+          </div>
         </div>
-        <div class="finding-title">${esc(f.title)}</div>
-        <div class="finding-desc">${descHtml}</div>
-        <div>${techChips(f.attack_techniques)}</div>
-        <div class="muted small" style="margin-top:4px">${entityLine}</div>
-        <div class="muted small">${esc(fmtTime(f.first_seen) === NO_TIMESTAMP_LABEL && fmtTime(f.last_seen) === NO_TIMESTAMP_LABEL ? "Undated static snapshot" : `${fmtTime(f.first_seen)} → ${fmtTime(f.last_seen)}`)} &middot; ${f.supporting_event_ids.length} supporting event(s)</div>
-        ${corrLine}
         <div class="finding-assessment-slot"></div>
-        <div class="finding-detail" data-id="${esc(f.finding_id)}"></div>
+        <div class="finding-detail" id="${detailId}" data-id="${esc(f.finding_id)}"></div>
       </div>
     `);
-    card.querySelector(".finding-assessment-slot").appendChild(renderStatusControl(caseId, "finding", f.finding_id, statusIdx[f.finding_id]));
-    card.addEventListener("click", (ev) => {
-      if (ev.target.closest(".evidence-box") || ev.target.closest(".detail-toggle-btn") || ev.target.closest(".detail-copy-btn") || ev.target.closest(".analyst-assessment")) return;
+    card.querySelector(".finding-assessment-slot").appendChild(renderStatusControl(caseId, "finding", f.finding_id, statusIdx));
+    card.querySelector(".finding-summary").addEventListener("click", (ev) => {
+      if (ev.target.closest(".detail-toggle-btn, .detail-copy-btn")) return;
       toggleFindingDetail(card, caseId, f.finding_id);
     });
     wireDetailCells(card);
@@ -11540,38 +11899,40 @@ function renderFindingCards(caseId, findings, eventsById, eventCorrIdx, filters,
   });
 
   container.insertAdjacentHTML("beforeend",
-    renderPager("fd", page, { noun: "findings", label: "Findings pagination" }));
+    renderPager(prefix, page, { noun: "findings", label: "Findings pagination" }));
   applyPendingFindingJump(caseId, container);
 }
 
 async function toggleFindingDetail(card, caseId, findingId) {
   const detail = card.querySelector(".finding-detail");
   const open = detail.classList.contains("open");
+  card.querySelector(".finding-toggle").setAttribute("aria-expanded", String(!open));
   if (open) {
     detail.classList.remove("open");
     return;
   }
   detail.classList.add("open");
-  if (detail.dataset.loaded) return;
+  if (detail.dataset.loaded || detail.hasAttribute("aria-busy")) return;
+  detail.setAttribute("aria-busy", "true");
   detail.innerHTML = `<p class="empty">Loading evidence...</p>`;
   try {
     const fd = await api(`/cases/${caseId}/findings/${findingId}`);
     detail.innerHTML = `
       ${renderSeverityExplanation(fd.severity_explanation)}
       <h3>Supporting evidence</h3>
-      <div class="table-wrap"><table class="data-table">
-        <thead><tr><th>Time</th><th>Type</th><th>Process</th><th>Detail</th><th>Source</th><th>Collection</th><th></th></tr></thead>
+      <div class="table-wrap" role="region" aria-label="Supporting events" tabindex="0"><table class="data-table">
+        <thead><tr><th>Time</th><th>Record</th><th>Type</th><th>Process</th><th>Detail</th><th>Source</th><th>Collection</th></tr></thead>
         <tbody>
           ${fd.supporting_event_details
             .map(
               (e) => `<tr>
                 <td class="mono small">${esc(fmtTime(e.timestamp))}</td>
+                <td><button type="button" class="secondary small view-raw-btn" data-event="${esc(e.id)}" aria-expanded="false">Raw record</button></td>
                 <td>${esc(eventTypeLabel(e.event_type))}${memoryProvenanceBadges(e)}</td>
                 <td class="mono small">${esc(e.process_name)}</td>
                 <td class="mono small detail-td">${detailCell(eventDetailValue(e))}</td>
                 <td class="small">${esc(artifactLabel(e.artifact_type))}</td>
                 <td class="small">${collectionBadge(e.collection_id)}</td>
-                <td><button class="secondary small view-raw-btn" data-event="${esc(e.id)}">raw</button></td>
               </tr>
               <tr class="raw-row" data-for="${esc(e.id)}" style="display:none"><td colspan="7"><div class="evidence-box"></div></td></tr>`
             )
@@ -11589,9 +11950,11 @@ async function toggleFindingDetail(card, caseId, findingId) {
       btn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
         const eventId = btn.dataset.event;
-        const row = detail.querySelector(`.raw-row[data-for="${eventId}"]`);
+        const row = btn.closest("tr").nextElementSibling;
         const box = row.querySelector(".evidence-box");
         const showing = row.style.display !== "none";
+        btn.setAttribute("aria-expanded", String(!showing));
+        btn.textContent = showing ? "Raw record" : "Hide record";
         if (showing) {
           row.style.display = "none";
           return;
@@ -11602,6 +11965,8 @@ async function toggleFindingDetail(card, caseId, findingId) {
     });
   } catch (e) {
     detail.innerHTML = errorBox(e);
+  } finally {
+    detail.removeAttribute("aria-busy");
   }
 }
 
@@ -11687,9 +12052,14 @@ function sortInvestigationsForUI(list, mode = "risk") {
 }
 
 async function renderInvestigationsTab(content, caseId) {
+  content.classList.add("case-review");
   content.innerHTML = `<p class="empty">Loading investigations...</p>`;
   const rawInvestigations = await api(`/cases/${caseId}/investigations`);
   if (!content.isConnected) return;
+  if (!rawInvestigations.length) {
+    content.innerHTML = `<p class="empty">No investigations yet for this case.</p>`;
+    return;
+  }
   let sortMode = "risk";
   content.innerHTML = `
     <div class="row between">
@@ -11702,13 +12072,13 @@ async function renderInvestigationsTab(content, caseId) {
         </select>
       </label>
     </div>
-    ${renderFilterBar("iv", {
+    <div class="review-filters">${renderFilterBar("iv", {
       scope: caseId,
       search: "Search investigations...",
       severity: true,
       confidence: true,
       technique: filterOptions(rawInvestigations.flatMap((i) => i.attack_techniques || [])),
-    })}
+    })}</div>
     <div id="investigations-body"></div>
   `;
   pagerFor("iv", { scope: caseId, sizes: [10, 25, 50, 100], defaultSize: 10 });
@@ -11774,7 +12144,7 @@ async function renderInvestigationDetail(caseId, investigationId, gen = ++routeR
     [detail, collections, statuses] = await Promise.all([
       api(`/cases/${caseId}/investigations/${investigationId}`),
       api(`/cases/${caseId}/evidence`),
-      api(`/cases/${caseId}/analyst-status`).catch(() => []),
+      api(`/cases/${caseId}/analyst-status`).catch(() => null),
     ]);
   } catch (e) {
     if (gen !== routeRenderGen) return;
@@ -11800,51 +12170,58 @@ async function renderInvestigationDetail(caseId, investigationId, gen = ++routeR
         : "";
 
   app.innerHTML = `
-    <p><a href="#/cases/${caseId}/investigations">&larr; All investigations</a></p>
-    <div class="panel">
-      <div class="row between">
-        <div>
-          <span>${SEVERITY_EMOJI[detail.severity] || ""}</span>
-          ${severityBadge(detail.severity)} ${confBadge(detail.confidence)}
-          <span class="badge conf">${esc(INVESTIGATION_CATEGORY_LABELS[detail.category] || detail.category)}</span>
-        </div>
-        <span class="muted small mono">risk score ${detail.risk_score} / 100</span>
+    <div class="investigation-detail case-review">
+    <nav class="row inv-navigation" aria-label="Investigation sections">
+      <a href="#/cases/${esc(caseId)}/investigations">&larr; All investigations</a>
+      <button type="button" class="secondary small" aria-controls="timeline-heading">Timeline</button>
+      <button type="button" class="secondary small" aria-controls="findings-heading">Findings</button>
+      ${detail.correlation_details.length ? `<button type="button" class="secondary small" aria-controls="inv-correlations-heading">Correlations</button>` : ""}
+      ${detail.attack_breakdown.length ? `<button type="button" class="secondary small" aria-controls="inv-attack-heading">ATT&amp;CK</button>` : ""}
+      <a class="secondary small" href="/api/cases/${esc(caseId)}/investigations/${esc(investigationId)}/export" target="_blank" rel="noopener">Export Investigation JSON</a>
+    </nav>
+    <div class="inv-overview">
+    <section class="panel inv-engine" aria-label="Engine assessment">
+      <div class="row review-ratings">
+        <span class="review-label">Engine</span>
+        ${severityBadge(detail.severity)} ${confBadge(detail.confidence)}
+        <span class="badge conf">${esc(INVESTIGATION_CATEGORY_LABELS[detail.category] || detail.category)}</span>
+        <span class="inv-score">Risk score ${esc(detail.risk_score)} / 100</span>
       </div>
-      <h1 style="margin-top:8px">${esc(detail.title)}</h1>
+      <h1>${esc(detail.title)}</h1>
       <div class="muted small">${esc(fmtTime(detail.start_time))} &rarr; ${esc(fmtTime(detail.end_time))}
         ${detail.hosts.length ? "&middot; Host(s): " + esc(detail.hosts.join(", ")) : ""}
         ${detail.users.length ? "&middot; User(s): " + esc(detail.users.join(", ")) : ""}
       </div>
-      <p style="margin-top:10px">${esc(detail.summary)}</p>
+      <p class="inv-summary">${esc(detail.summary)}</p>
       ${collectionsLine}
-      <details style="margin-top:10px">
-        <summary class="muted small" style="cursor:pointer">Risk score rationale</summary>
+      <details>
+        <summary>Risk score rationale</summary>
         <ul class="small">${detail.score_rationale.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
         <p class="small muted">${esc(detail.confidence_rationale)}</p>
       </details>
-      <div id="inv-assessment-slot" style="margin-top:10px"></div>
-    </div>
-
-    <div class="panel">
-      <a class="secondary small" href="/api/cases/${caseId}/investigations/${investigationId}/export" target="_blank" rel="noopener">Export Investigation JSON</a>
+    </section>
+    <section class="panel inv-review" aria-label="Analyst review">
+      <div id="inv-assessment-slot"></div>
       <div id="inv-notes"></div>
       <div id="inv-tags"></div>
+    </section>
     </div>
 
     <div class="panel">
-      <h2 id="timeline-heading">Timeline</h2>
+      <h2 id="timeline-heading" tabindex="-1">Timeline</h2>
+      <p class="muted small">Select an event to inspect the original record and its source.</p>
       <div id="timeline-body"></div>
     </div>
 
     <div class="panel">
-      <h2 id="findings-heading">Findings (${detail.finding_details.length})</h2>
+      <h2 id="findings-heading" tabindex="-1">Findings (${detail.finding_details.length})</h2>
       <div id="finding-cards"></div>
     </div>
 
     ${
       detail.correlation_details.length
         ? `<div class="panel">
-      <h2>Correlations (${detail.correlation_details.length})</h2>
+      <h2 id="inv-correlations-heading" tabindex="-1">Correlations (${detail.correlation_details.length})</h2>
       ${chains.length ? `<div id="inv-activity-chains"></div>` : ""}
       ${others.length ? `<div id="inv-other-correlations" style="margin-top:10px"></div>` : ""}
     </div>`
@@ -11854,23 +12231,35 @@ async function renderInvestigationDetail(caseId, investigationId, gen = ++routeR
     ${
       detail.attack_breakdown.length
         ? `<div class="panel">
-      <h2>ATT&amp;CK</h2>
+      <h2 id="inv-attack-heading" tabindex="-1">ATT&amp;CK</h2>
       <div id="inv-attack-groups"></div>
     </div>`
         : ""
     }
+    </div>
   `;
+  app.querySelectorAll(".inv-navigation button").forEach((button) => {
+    button.addEventListener("click", () => {
+      const heading = document.getElementById(button.getAttribute("aria-controls"));
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: "start" });
+    });
+  });
 
-  document.getElementById("inv-assessment-slot").appendChild(renderStatusControl(caseId, "investigation", investigationId, statusIdx[investigationId]));
+  document.getElementById("inv-assessment-slot").appendChild(renderStatusControl(caseId, "investigation", investigationId, statusIdx));
   renderNotesSection(document.getElementById("inv-notes"), caseId, "investigation", investigationId);
   renderTagsSection(document.getElementById("inv-tags"), caseId, "investigation", investigationId);
 
-  // Timeline: exact reuse of renderTimelineRows/rowForEvent/wireTimelineRowClicks.
-  renderTimelineRows(caseId, detail.event_details, eventFindingIdx, eventCorrIdx, {});
-  wireTimelineRowClicks(caseId, document.getElementById("timeline-body"));
-
-  // Findings: exact reuse of renderFindingCards.
-  renderFindingCards(caseId, detail.finding_details, eventsById, eventCorrIdx, {}, statusIdx);
+  // Detail pagers must not inherit the case tabs' pages or event handlers.
+  const scope = `${caseId}/${investigationId}`;
+  pagerFor("inv-events", { scope });
+  pagerFor("inv-findings", { scope });
+  const eventsPage = () => renderTimelineRows(caseId, detail.event_details, eventFindingIdx, eventCorrIdx, {});
+  const findingsPage = () => renderFindingCards(caseId, detail.finding_details, eventsById, eventCorrIdx, {}, statusIdx, "inv-findings");
+  wirePager("inv-events", document.getElementById("timeline-body"), eventsPage);
+  wirePager("inv-findings", document.getElementById("finding-cards"), findingsPage);
+  eventsPage();
+  findingsPage();
 
   // Correlations: exact reuse of renderActivityChain/renderCorrelationCard.
   if (chains.length) {
@@ -11932,7 +12321,7 @@ function isChainCorrelationType(t) {
 // (i.e. this case has a finding mapped to) are ever shown; there is no
 // tactic heading for a tactic with zero techniques.
 async function renderAttackTab(content, caseId) {
-  content.innerHTML = `<p class="empty">Loading ATT&amp;CK coverage...</p>`;
+  content.innerHTML = `<p class="empty">Loading ATT&amp;CK mappings...</p>`;
   const techniques = await api(`/cases/${caseId}/attack`);
   if (!content.isConnected) return;
   if (techniques.length === 0) {
@@ -11948,8 +12337,16 @@ async function renderAttackTab(content, caseId) {
   });
   const order = [...CANONICAL_TACTICS.filter((t) => byTactic[t]), ...Object.keys(byTactic).filter((t) => !CANONICAL_TACTICS.includes(t))];
 
-  content.innerHTML = `<h2>MITRE ATT&amp;CK coverage (${techniques.length} technique(s) across ${order.length} tactic(s))</h2><div id="attack-groups"></div>`;
-  const groups = document.getElementById("attack-groups");
+  content.classList.add("case-review", "case-attack");
+  content.innerHTML = `
+    <h2>MITRE ATT&amp;CK · ${techniques.length} unique technique${techniques.length === 1 ? "" : "s"} across ${order.length} tactic${order.length === 1 ? "" : "s"}</h2>
+    <p class="muted">Only mappings from this case are shown. A technique can appear under several tactics. Select one to see its supporting findings.</p>
+    <div id="attack-groups"></div>`;
+  const groups = content.querySelector("#attack-groups");
+  groups.addEventListener("click", (ev) => {
+    const finding = ev.target.closest("button[data-finding-id]");
+    if (finding) jumpToCaseFinding(caseId, finding.dataset.findingId);
+  });
   order.forEach((tactic) => {
     const group = h(`
       <div class="tactic-group">
@@ -11973,41 +12370,33 @@ function attackTechniqueCard(t) {
   const sev = maxSeverity(t.findings.map((f) => f.severity));
   const card = h(`
     <div class="finding-card">
-      <div class="row between">
-        <div><span class="tech-chip">${esc(t.id)}</span> <strong>${esc(t.name)}</strong></div>
-        <div class="row">${sev ? severityBadge(sev) : ""}<a href="${esc(t.url)}" target="_blank" rel="noopener">mitre.org &#8599;</a></div>
+      <div class="technique-head">
+        <button type="button" class="technique-toggle" aria-expanded="false">
+          <span class="tech-chip">${esc(t.id)}</span>
+          <strong>${esc(t.name)}</strong>
+          ${sev ? severityBadge(sev) : ""}
+          <span class="technique-count">${t.findings.length} finding${t.findings.length === 1 ? "" : "s"} · ${eventIds.size} event${eventIds.size === 1 ? "" : "s"}</span>
+        </button>
+        <a href="${esc(t.url)}" target="_blank" rel="noopener" aria-label="${esc(t.id)} on MITRE (new tab)">MITRE ↗</a>
       </div>
-      <div class="muted small" style="margin-top:6px">${t.findings.length} finding(s) &middot; ${eventIds.size} supporting event(s)</div>
-      <div class="attack-technique-detail"></div>
+      <div class="attack-technique-detail" hidden></div>
     </div>`);
-  card.addEventListener("click", (ev) => {
-    if (ev.target.tagName === "A") return;
-    toggleAttackTechniqueDetail(card, t);
+  const toggle = card.querySelector(".technique-toggle");
+  const detail = card.querySelector(".attack-technique-detail");
+  toggle.addEventListener("click", () => {
+    detail.hidden = !detail.hidden;
+    toggle.setAttribute("aria-expanded", String(!detail.hidden));
+    if (detail.hidden || detail.firstChild) return;
+    detail.innerHTML = `
+      <h4>Supporting findings</h4>
+      ${t.findings.map((f) => `
+        <button type="button" data-finding-id="${esc(f.finding_id)}">
+          ${severityBadge(f.severity)} <span>${esc(f.title)}</span>
+          <span class="mono muted">${esc(f.detection_rule)}</span>
+          <span aria-hidden="true">→</span>
+        </button>`).join("")}`;
   });
   return card;
-}
-
-function toggleAttackTechniqueDetail(card, t) {
-  const detail = card.querySelector(".attack-technique-detail");
-  if (detail.classList.contains("open")) {
-    detail.classList.remove("open");
-    return;
-  }
-  detail.classList.add("open");
-  if (detail.dataset.loaded) return;
-  detail.innerHTML = `
-    <h4 class="small" style="margin:8px 0 4px">Supporting findings</h4>
-    ${t.findings
-      .map(
-        (f) => `<div class="row between small" style="padding:4px 0; border-top:1px solid var(--border)">
-          <span>${severityBadge(f.severity)} ${esc(f.title)}</span>
-          <span class="muted mono">${esc(f.detection_rule)}</span>
-        </div>`
-      )
-      .join("")}
-    <p class="muted small" style="margin-top:6px">See the Findings tab (filter by this ATT&amp;CK technique) for full supporting-event and raw-evidence drill-down.</p>
-  `;
-  detail.dataset.loaded = "1";
 }
 
 // ---------------- Correlations tab ----------------
@@ -12085,11 +12474,24 @@ async function renderCorrelationsTab(content, caseId) {
   const eventsById = {};
   let pageRenderSeq = 0;
 
+  content.classList.add("case-review", "case-correlations");
   content.innerHTML = `
-    <h2>Correlated activity (${corrs.length})</h2>
-    ${chains.length ? `<h3 class="tactic-heading">Activity chains (${chains.length})</h3><div id="activity-chains"></div>` : ""}
-    ${others.length ? `<h3 class="tactic-heading" style="margin-top:16px">Other correlations (${others.length})</h3><div id="other-correlations"></div><div id="other-correlations-pager"></div>` : ""}
+    <div class="row between">
+      <h2>Correlated activity (${corrs.length})</h2>
+      ${chains.length && others.length ? `<button type="button" class="secondary small" id="jump-other">Other correlations (${others.length}) ↓</button>` : ""}
+    </div>
+    ${chains.length ? `<h3>Activity chains (${chains.length})</h3>
+      <p class="muted">The reconstructed sequence does not prove causation. Select a step to inspect its source.</p>
+      <div id="activity-chains"></div>` : ""}
+    ${others.length ? `<h3 id="other-heading" tabindex="-1">Other correlations (${others.length})</h3>
+      <p class="muted">Open a correlation to inspect the underlying events and their ordering.</p>
+      <div id="other-correlations"></div><div id="other-correlations-pager"></div>` : ""}
   `;
+  content.querySelector("#jump-other")?.addEventListener("click", () => {
+    const heading = content.querySelector("#other-heading");
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: "start" });
+  });
 
   if (chains.length) {
     const chainIds = chains.flatMap((c) => c.event_ids || []);
@@ -12103,14 +12505,10 @@ async function renderCorrelationsTab(content, caseId) {
   }
 
   if (others.length) {
-    pagerFor("corr", { scope: caseId, sizes: [10, 25, 50, 100], defaultSize: 25 });
-    // If a global-search jump targets an item in `others`, jump to its page first.
-    if (pendingSearchJump && pendingSearchJump.type === "correlation" && pendingSearchJump.caseId === caseId) {
+    const st = pagerFor("corr", { scope: caseId, sizes: [10, 25, 50, 100], defaultSize: 25 });
+    if (pendingSearchJump?.type === "correlation" && pendingSearchJump.caseId === caseId) {
       const idx = others.findIndex((c) => c.correlation_id === pendingSearchJump.id);
-      if (idx >= 0) {
-        const st = pagerFor("corr", { scope: caseId, sizes: [10, 25, 50, 100], defaultSize: 25 });
-        st.page = Math.floor(idx / st.size) + 1;
-      }
+      if (idx >= 0) st.page = Math.floor(idx / st.pageSize) + 1;
     }
     const renderOthersPage = async () => {
       const seq = ++pageRenderSeq;
@@ -12248,7 +12646,7 @@ function mountCorrelationEventDetail(host, c, eventsById, eventFindingIdx, caseI
         shown in ${ordering === "narrative" ? "reconstructed sequence" : "chronological"} order.
         ${missing ? `<strong>${fmtCount(missing)} event(s) could not be resolved and are not shown.</strong>` : ""}
       </p>
-      <div class="table-wrap"><table class="data-table wide">
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Underlying events"><table class="data-table wide">
         <thead><tr>
           <th>Time (${esc(tzLabel())})</th><th>Category</th><th>Type</th><th>Host</th><th>User</th>
           <th>Process</th><th>Parent</th><th>PID</th><th>PPID</th><th>Detail</th>
@@ -12294,13 +12692,14 @@ function mountCorrelationEventDetail(host, c, eventsById, eventFindingIdx, caseI
 // shorter chain as if it were the whole story), that's surfaced
 // explicitly rather than skipped quietly.
 function renderActivityChain(caseId, c, eventsById, eventFindingIdx) {
-  const steps = c.event_ids.map((id) => eventsById[id]).filter(Boolean);
+  const steps = c.event_ids.map((id, i) => ({ event: eventsById[id], position: i + 1 })).filter((s) => s.event);
   const wrap = h(`
     <div class="finding-card activity-chain-card" style="cursor:default" data-correlation-id="${esc(c.correlation_id)}">
       <div class="row between">
-        <span class="badge conf">Activity chain</span>
+        <strong class="chain-label">${esc(CORR_LABELS[c.correlation_type] || c.correlation_type)}</strong>
         <span class="muted small">${esc(fmtTime(c.first_seen))} &rarr; ${esc(fmtTime(c.last_seen))}</span>
       </div>
+      ${c.description ? `<details class="chain-context"><summary>Reconstruction and limitations</summary><p>${esc(c.description)}</p></details>` : ""}
       <div class="chain-flow"></div>
     </div>`);
   const flow = wrap.querySelector(".chain-flow");
@@ -12313,15 +12712,14 @@ function renderActivityChain(caseId, c, eventsById, eventFindingIdx) {
   // the readable summary; the table is where the chain is actually
   // INSPECTED. Both show the same events in the same recorded order.
   const shown = steps.length > CHAIN_INLINE_STEPS ? steps.slice(0, CHAIN_INLINE_STEPS) : steps;
-  shown.forEach((e, i) => {
-    if (i > 0) flow.appendChild(h(`<div class="chain-connector">&darr;</div>`));
-    flow.appendChild(renderChainNode(caseId, e, eventFindingIdx[e.id] || []));
+  shown.forEach(({ event, position }) => {
+    flow.appendChild(renderChainNode(caseId, event, eventFindingIdx[event.id] || [], position));
   });
   if (steps.length > CHAIN_INLINE_STEPS) {
     flow.appendChild(
       h(`<p class="muted small chain-truncation-note">
            Showing the first ${CHAIN_INLINE_STEPS} of ${fmtCount(steps.length)} steps in sequence.
-           Every event in this chain is listed below, in the same order.
+           Open the event table below for all resolved steps in the same order.
          </p>`)
     );
   }
@@ -12389,41 +12787,32 @@ function chainNodeLabel(e) {
 // this event (never fabricated if none do), and -- per "clicking a node
 // should reveal the underlying evidence" -- a click-to-expand provenance
 // panel using the exact same drill-down as Timeline/Findings.
-function renderChainNode(caseId, e, relatedFindings) {
+function renderChainNode(caseId, e, relatedFindings, position) {
   const sev = maxSeverity(relatedFindings.map((f) => f.severity));
   const techniques = techniquesForFindings(relatedFindings);
   const node = h(`
-    <div class="chain-node" data-event="${esc(e.id)}" tabindex="0">
-      <div class="row between">
-        <strong>${esc(chainNodeLabel(e))}</strong>
-        ${sev ? severityBadge(sev) : ""}
-      </div>
-      <div class="muted small mono">${esc(fmtTime(e.timestamp))} &middot; ${esc(e.host)}</div>
-      ${techniques.length ? `<div style="margin-top:4px">${techChips(techniques)}</div>` : ""}
-      <div class="chain-node-detail"></div>
+    <div class="chain-node" data-event="${esc(e.id)}">
+      <button type="button" class="chain-toggle" aria-expanded="false">
+        <span class="chain-number">${position}</span>
+        <span class="chain-when">${esc(fmtTime(e.timestamp))}${collectionBadge(e.collection_id)}</span>
+        <span class="chain-what"><strong>${esc(chainNodeLabel(e))}</strong>${sev ? severityBadge(sev) : ""}
+          ${e.host ? `<span class="muted">${esc(e.host)}</span>` : ""}</span>
+        <span class="chain-tech">${techChips(techniques)}</span>
+      </button>
+      <div class="chain-node-detail" hidden></div>
     </div>`);
-  node.addEventListener("click", () => toggleChainNodeDetail(caseId, node, e.id));
-  node.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" || ev.key === " ") {
-      ev.preventDefault();
-      node.click();
+  const toggle = node.querySelector(".chain-toggle");
+  const detail = node.querySelector(".chain-node-detail");
+  toggle.addEventListener("click", () => {
+    detail.hidden = !detail.hidden;
+    toggle.setAttribute("aria-expanded", String(!detail.hidden));
+    if (!detail.hidden && !detail.firstChild) {
+      const box = h(`<div class="evidence-box"></div>`);
+      detail.appendChild(box);
+      loadProvenanceInto(caseId, e.id, box);
     }
   });
   return node;
-}
-
-async function toggleChainNodeDetail(caseId, node, eventId) {
-  const detail = node.querySelector(".chain-node-detail");
-  if (detail.classList.contains("open")) {
-    detail.classList.remove("open");
-    return;
-  }
-  detail.classList.add("open");
-  if (!detail.dataset.loaded) {
-    detail.innerHTML = `<div class="evidence-box"></div>`;
-    await loadProvenanceInto(caseId, eventId, detail.querySelector(".evidence-box"));
-    detail.dataset.loaded = "1";
-  }
 }
 
 // ---------------- Evidence tab ----------------
@@ -12436,6 +12825,7 @@ async function toggleChainNodeDetail(caseId, node, eventId) {
 // both levels of the hierarchy are kept.
 
 async function renderEvidenceTab(content, caseId, collections) {
+  content.classList.add("case-evidence");
   if (collections.length === 0) {
     content.innerHTML = `
       <div class="panel">
@@ -12444,7 +12834,7 @@ async function renderEvidenceTab(content, caseId, collections) {
           <button type="button" id="add-evidence-btn" class="secondary">Cancel</button>
         </div>
         <div id="tab-lock-banner"></div>
-        <p class="empty" style="padding:8px 0 4px">No evidence collections yet. Upload evidence files below, ingest from a local path, or watch a memory acquisition.</p>
+        <p class="small muted">No evidence collections yet.</p>
         ${renderAddEvidenceForm(caseId, true)}
         <div id="memory-watch-list"></div>
       </div>
@@ -12457,20 +12847,18 @@ async function renderEvidenceTab(content, caseId, collections) {
     return;
   }
   content.innerHTML = `
-    <div class="row between" style="margin-bottom:8px">
+    <div class="row between evidence-heading">
       <h2>Evidence</h2>
-      <div class="row">
-        <button type="button" id="add-evidence-btn">+ Add Evidence</button>
-        <button type="button" class="secondary small" id="evidence-select-all-btn">Select shown</button>
-        <button type="button" class="secondary small" id="evidence-clear-btn">Clear</button>
-      </div>
+      <button type="button" id="add-evidence-btn">+ Add Evidence</button>
     </div>
     <div id="tab-lock-banner"></div>
     ${renderAddEvidenceForm(caseId, false)}
     <div id="memory-watch-list"></div>
-    <div id="evidence-bulk-bar" class="bulk-bar-host"></div>
     <div class="evidence-tab-search-bar">
-      <input type="search" id="ev-search" class="evidence-search" placeholder="Filter evidence files by name, path, artifact..." aria-label="Filter evidence files" autocomplete="off" />
+      <input type="search" id="evidence-files-search" class="evidence-search" placeholder="Filter by name, path or artifact" aria-label="Filter evidence files across collections" autocomplete="off" />
+      <button type="button" class="secondary small" id="evidence-select-all-btn">Select shown</button>
+      <button type="button" class="secondary small" id="evidence-clear-btn">Clear selection</button>
+      <div id="evidence-bulk-bar" class="bulk-bar-host" aria-live="polite"></div>
     </div>
     <div id="evidence-collections-detail"></div>
   `;
@@ -12479,19 +12867,27 @@ async function renderEvidenceTab(content, caseId, collections) {
   wireMemoryWatch(caseId, watchListEl);
   wireMemoryWatchForm(caseId, document.getElementById("memory-watch-panel"), watchListEl);
   applyTabLifecycleLocks();
-  const evSearchInput = document.getElementById("ev-search");
+  const evSearchInput = content.querySelector("#evidence-files-search");
   const pendingEvJump = consumePendingEvidenceJump(caseId);
   if (pendingEvJump && evSearchInput) {
     evSearchInput.value = pendingEvJump.query || "";
   }
   const container = document.getElementById("evidence-collections-detail");
   const reloaders = [];
+  const updateBulkBar = wireEvidenceFileSelection(caseId, container);
   for (const [i, col] of collections.entries()) {
-    const card = h(`<div class="finding-card" style="cursor:default" data-collection="${esc(col.collection_id)}"><p class="empty">Loading files...</p></div>`);
+    if (!content.isConnected) return;
+    if (col.memory_watch) continue;
+    if (pendingMemoryScanInfo(col)) {
+      container.insertAdjacentHTML("beforeend", renderPendingMemoryScanCard(col));
+      continue;
+    }
+    const card = h(`<section class="panel evidence-collection" data-collection="${esc(col.collection_id)}"><p class="empty">Loading files...</p></section>`);
     container.appendChild(card);
     const reload = await mountCollectionFileList(card, caseId, col, i, {
       getQuery: () => (evSearchInput ? evSearchInput.value.trim() : ""),
       initialStatus: pendingEvJump ? "" : "imported",
+      updateBulkBar,
     });
     if (reload) reloaders.push(reload);
   }
@@ -12507,7 +12903,7 @@ async function renderEvidenceTab(content, caseId, collections) {
   if (pendingEvJump && pendingEvJump.id) {
     highlightEvidenceFileRow(container, pendingEvJump.id);
   }
-  wireEvidenceFileSelection(caseId, container);
+  wireCollectionIntegrity(caseId, container);
 }
 
 // mountCollectionFileList renders one collection's files, a page at a
@@ -12528,8 +12924,10 @@ async function mountCollectionFileList(card, caseId, col, index, opts = {}) {
   // than padding the list.
   let status = opts.initialStatus !== undefined ? opts.initialStatus : "imported";
   const getQuery = typeof opts.getQuery === "function" ? opts.getQuery : () => "";
+  let inFlight = 0;
 
   async function load(reset = false) {
+    const request = ++inFlight;
     if (reset) resetPage(prefix);
     const st = pagerStates.get(prefix);
     const q = new URLSearchParams({ page: String(st.page), page_size: String(st.pageSize) });
@@ -12538,10 +12936,18 @@ async function mountCollectionFileList(card, caseId, col, index, opts = {}) {
     if (term) q.set("q", term);
     try {
       const page = await api(`/cases/${caseId}/evidence/${col.collection_id}/files?${q}`);
+      if (request !== inFlight || !card.isConnected) return;
+      const restoreFilter = document.activeElement === card.querySelector("[data-evstatus]");
       card.innerHTML = renderEvidenceCollectionCard(index, col, page, status, prefix);
+      if (restoreFilter) card.querySelector("[data-evstatus]").focus({ preventScroll: true });
+      card.querySelectorAll(".evidence-file-delete-btn").forEach((b) => (b.hidden = !lifecycleState.evidenceMutable));
     } catch (e) {
+      if (request !== inFlight || !card.isConnected) return;
       card.innerHTML = errorBox(e);
     }
+    // Replaced rows no longer belong to the shown-only deletion scope.
+    card.querySelectorAll(".evidence-file-checkbox").forEach((cb) => (cb.disabled = !lifecycleState.evidenceMutable || !canDelete()));
+    opts.updateBulkBar();
   }
 
   card.addEventListener("change", (e) => {
@@ -12571,6 +12977,7 @@ function renderEvidenceCollectionCard(index, col, page, status, prefix) {
     ["unsupported", "Unsupported"],
     ["duplicate", "Duplicate"],
     ["failed", "Parse error"],
+    ...(page.statuses || []).filter((s) => s.value === "importing").map(() => ["importing", "Importing"]),
     ["", "All files"],
   ];
   const p = {
@@ -12578,28 +12985,42 @@ function renderEvidenceCollectionCard(index, col, page, status, prefix) {
     from: page.total === 0 ? 0 : (page.page - 1) * page.page_size + 1,
     to: (page.page - 1) * page.page_size + page.items.length,
   };
+  const count = (n) => Number.isFinite(n) ? fmtCount(n) : "N/A";
+  const statuses = new Map((page.statuses || []).map((s) => [s.value, s.count]));
   return `
-    <div class="row between">
-      <strong>Collection #${index + 1}</strong>
-      <span class="muted small">${esc(fmtDate(col.created_at))}</span>
+    <div class="row between evidence-collection-title">
+      <div class="row"><h3>Collection #${index + 1}</h3>
+        <span class="small muted">${esc(SOURCE_TYPE_LABELS[col.source_type] || col.source_type)} &middot; ${esc(fmtDate(col.created_at))}</span>
+      </div>
+      <button type="button" class="secondary small evidence-integrity-toggle" aria-expanded="false" aria-controls="integrity-${prefix}">Integrity &amp; metadata</button>
     </div>
-    <div class="muted small">${esc(SOURCE_TYPE_LABELS[col.source_type] || col.source_type)}${col.original_filename ? " &middot; " + esc(col.original_filename) : ""}</div>
-    <div class="small" style="margin-top:4px">${fmtCount(col.file_count)} file(s) discovered &middot; ${fmtCount(col.imported_file_count)} file(s) imported</div>
+    ${col.original_filename ? `<div class="small evidence-path"><bdi>${esc(col.original_filename)}</bdi></div>` : ""}
+    <div class="collection-integrity-detail" id="integrity-${prefix}"></div>
     ${col.ingestion_status === "failed" ? FAILED_COLLECTION_NOTE : ""}
-
-    <div class="row" style="margin-top:10px; align-items:center; gap:var(--space-2)">
-      <label class="muted small" for="evstatus-${esc(prefix)}">Show</label>
-      <select id="evstatus-${esc(prefix)}" class="filter-input" data-evstatus="${esc(prefix)}" style="width:auto">
-        ${statusOptions.map(([v, l]) => `<option value="${v}"${v === status ? " selected" : ""}>${l}</option>`).join("")}
-      </select>
+    ${renderCollectionCoverageWarning(col)}
+    <div class="row between evidence-collection-summary">
+      <div class="evidence-totals small">
+        <span><strong>${count(col.file_count)}</strong> discovered</span>
+        <span><strong>${count(col.imported_file_count)}</strong> imported</span>
+        <span><strong>${count(col.unsupported_file_count)}</strong> unsupported</span>
+        ${statuses.get("failed") ? `<span class="critical"><strong>${count(statuses.get("failed"))}</strong> failed</span>` : ""}
+        ${statuses.get("duplicate") ? `<span><strong>${count(statuses.get("duplicate"))}</strong> duplicate</span>` : ""}
+        <span><strong>${count(col.parsed_event_count)}</strong> parsed events</span>
+      </div>
+      <div class="row">
+        <label class="small muted" for="evstatus-${esc(prefix)}">Show</label>
+        <select id="evstatus-${esc(prefix)}" class="filter-input" data-evstatus="${esc(prefix)}">
+          ${statusOptions.map(([v, l]) => `<option value="${v}"${v === status ? " selected" : ""}>${l}${statuses.has(v) ? ` (${count(statuses.get(v))})` : ""}</option>`).join("")}
+        </select>
+      </div>
     </div>
-
-    <div class="evidence-file-list" style="margin-top:10px">
-      ${
-        page.items.length
-          ? page.items.map(rowForEvidenceFile).join("")
-          : `<p class="empty">No files in this collection match that status.</p>`
-      }
+    <div class="evidence-file-list">
+      ${page.items.length ? `
+        <div class="evidence-file-columns small" aria-hidden="true">
+          <span>Filename</span><span>Artifact type</span><span>Size</span><span>Import status / events</span><span>Actions</span>
+        </div>
+        ${page.items.map(rowForEvidenceFile).join("")}`
+        : `<p class="empty">No files match this view. Check the filter or choose All files.</p>`}
     </div>
     ${page.total > 0 ? renderPager(prefix, p, { noun: "files", label: `Collection ${index + 1} file pagination` }) : ""}
   `;
@@ -12610,6 +13031,7 @@ function renderEvidenceCollectionCard(index, col, page, status, prefix) {
 // exactly this one file never requires deleting the whole collection).
 function rowForEvidenceFile(f) {
   const partial = partialSourceBadge(f.parse_coverage);
+  const status = f.import_status === "discovered" ? evidenceStatusValue(f) : f.import_status;
   return `
     <div class="evidence-file-row" data-file-id="${esc(f.id)}">
       <label class="evidence-file-label" title="${esc(f.original_filename)}">
@@ -12618,16 +13040,20 @@ function rowForEvidenceFile(f) {
       </label>
       <span class="evidence-file-meta" title="${esc(artifactLabel(f.artifact_type))}">${esc(artifactLabel(f.artifact_type))}</span>
       <span class="evidence-file-meta num">${fmtBytes(f.size_bytes)}</span>
-      <span class="evidence-file-meta num">${
-        f.import_status === "imported"
-          ? `${fmtCount(f.event_count)} event(s)`
-          : esc(SOURCE_FILE_STATUS_LABELS[f.import_status] || f.import_status)
-      }${partial ? " " + partial : ""}</span>
+      <span class="evidence-file-meta evidence-file-status">
+        ${f.import_status === "imported"
+          ? `<span class="source-imported">Imported</span> &middot; ${Number.isFinite(f.event_count) ? `${fmtCount(f.event_count)} ${f.event_count === 1 ? "event" : "events"}` : "Events N/A"}`
+          : `<span class="${f.import_status === "failed" ? "critical" : ""}">${esc(EVIDENCE_STATUS_LABELS[status] || SOURCE_FILE_STATUS_LABELS[status] || status || "Unknown")}</span>`}
+        ${partial}
+      </span>
       <span class="evidence-file-actions">
         <button type="button" class="secondary small evidence-file-prov-btn" data-id="${esc(f.id)}"
                 aria-expanded="false" aria-label="Show provenance for ${esc(f.original_filename)}">Provenance</button>
         ${canDelete() ? `<button type="button" class="small danger evidence-file-delete-btn" data-id="${esc(f.id)}" data-name="${esc(f.original_filename)}">Delete</button>` : ""}
       </span>
+      ${f.import_status === "imported" && f.event_count === 0
+        ? `<div class="small muted evidence-file-note">No normalized events. Check provenance and records before drawing conclusions.</div>`
+        : f.unsupported_reason || f.note ? `<div class="small muted evidence-file-note">${esc(f.unsupported_reason || f.note)}</div>` : ""}
       <div class="evidence-file-provenance" hidden></div>
     </div>`;
 }
@@ -12652,15 +13078,15 @@ function wireEvidenceFileSelection(caseId, container) {
     }
     bulkBar.innerHTML = `
       <div class="bulk-action-bar">
-        <span>${selected.length} evidence file(s) selected</span>
+        <span>${fmtCount(selected.length)} selected</span>
         <button type="button" class="danger" id="evidence-delete-selected-btn">Delete Selected (${selected.length})</button>
       </div>`;
-    document.getElementById("evidence-delete-selected-btn").addEventListener("click", () =>
-      confirmAndDeleteEvidence(
-        caseId,
-        selected.map((cb) => cb.dataset.id)
-      )
-    );
+    const remove = bulkBar.querySelector("#evidence-delete-selected-btn");
+    remove.hidden = !lifecycleState.evidenceMutable;
+    remove.addEventListener("click", () => {
+      const ids = checkboxes().filter((cb) => cb.checked && !cb.disabled).map((cb) => cb.dataset.id);
+      if (ids.length && lifecycleState.evidenceMutable && canDelete()) confirmAndDeleteEvidence(caseId, ids);
+    });
   }
 
   // DELEGATED, not bound per element. The collection cards re-render on
@@ -12693,6 +13119,7 @@ function wireEvidenceFileSelection(caseId, container) {
     checkboxes().forEach((cb) => (cb.checked = false));
     updateBulkBar();
   });
+  return updateBulkBar;
 }
 
 // confirmAndDeleteEvidence requires explicit confirmation (see
@@ -12968,7 +13395,7 @@ function globalSearchRenderResultItem(item, index, activeIndex, query) {
       title = globalSearchHighlight(e.title || e.id || "", query);
   }
 
-  return `<button type="button" class="global-search-item${active ? " is-active" : ""}" role="option" aria-selected="${active ? "true" : "false"}" data-search-index="${index}">
+  return `<button type="button" class="global-search-item${active ? " is-active" : ""}" id="global-search-option-${index}" tabindex="-1" role="option" aria-selected="${active ? "true" : "false"}" data-search-index="${index}">
     <div class="global-search-item-top">
       ${badge}
       <span class="global-search-item-title">${title}</span>
@@ -13013,6 +13440,14 @@ function initGlobalSearch() {
   if (closeBtn) {
     closeBtn.addEventListener("click", () => closeGlobalSearch());
   }
+  modal.addEventListener("keydown", (ev) => {
+    keepTabInside(ev, modal);
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeGlobalSearch();
+    }
+  });
   modal.addEventListener("click", (ev) => {
     if (ev.target === modal) closeGlobalSearch();
   });
@@ -13033,9 +13468,6 @@ function initGlobalSearch() {
     } else if (ev.key === "Enter") {
       ev.preventDefault();
       activateGlobalSearchIndex(globalSearchState.activeIndex);
-    } else if (ev.key === "Escape") {
-      ev.preventDefault();
-      closeGlobalSearch();
     }
   });
 
@@ -13100,13 +13532,14 @@ function initGlobalSearch() {
 }
 
 function openGlobalSearch() {
-  if (!globalSearchCanOpen()) return;
+  if (!globalSearchCanOpen() || document.querySelector("dialog[open]")) return;
   const modal = document.getElementById("global-search-modal");
   const input = document.getElementById("global-search-input");
   if (!modal || !input) return;
 
   const cid = currentCaseId();
   const modeChanged = globalSearchState.caseId !== cid || globalSearchState.mode !== (cid ? "case" : "cases");
+  if (document.body.classList.contains("sidebar-open")) closeSidebarAndRestoreFocus();
   globalSearchState.lastFocused = document.activeElement;
   globalSearchState.open = true;
   globalSearchState.caseId = cid;
@@ -13118,6 +13551,10 @@ function openGlobalSearch() {
     globalSearchState.activeIndex = 0;
   }
 
+  const scope = document.getElementById("global-search-scope");
+  const name = cid && renderedCaseId === cid && document.querySelector(".case-identity h1")?.textContent;
+  scope.textContent = cid ? (name || cid) : "All cases";
+  scope.title = scope.textContent;
   modal.setAttribute("aria-label", cid ? "Search case" : "Search cases");
   input.placeholder = cid
     ? "Search IP, user, file, command, hash, GUID, rule, IOC..."
@@ -13150,14 +13587,17 @@ function closeGlobalSearch() {
     globalSearchState.abortController = null;
   }
   globalSearchState.open = false;
+  syncSearchSelection();
   if (modal) {
     modal.classList.add("hidden");
     modal.setAttribute("aria-hidden", "true");
   }
   const prev = globalSearchState.lastFocused;
   globalSearchState.lastFocused = null;
-  if (prev && typeof prev.focus === "function" && document.contains(prev)) {
+  if (prev && prev !== document.body && prev.isConnected && prev.getClientRects().length) {
     prev.focus();
+  } else {
+    document.getElementById("global-search-trigger")?.focus();
   }
 }
 
@@ -13235,6 +13675,16 @@ async function executeGlobalCaseSearch(caseId, q) {
   }
 }
 
+// The combobox keeps DOM focus while the selected option changes. Never
+// leave a reference to the previous result set when it disappears.
+function syncSearchSelection() {
+  const input = document.getElementById("global-search-input");
+  const option = globalSearchState.open && document.querySelector("#global-search-results .is-active");
+  input.setAttribute("aria-expanded", String(!!option));
+  if (option) input.setAttribute("aria-activedescendant", option.id);
+  else input.removeAttribute("aria-activedescendant");
+}
+
 function renderGlobalSearchBody() {
   const tabsHost = document.getElementById("global-search-tabs");
   const resultsHost = document.getElementById("global-search-results");
@@ -13269,6 +13719,7 @@ function renderGlobalSearchBody() {
     if (footerHost) {
       footerHost.innerHTML = `<span class="global-search-hints"><kbd class="global-search-kbd">&uarr;&darr;</kbd> navigate &middot; <kbd class="global-search-kbd">Enter</kbd> open case &middot; <kbd class="global-search-kbd">Esc</kbd> close</span>`;
     }
+    syncSearchSelection();
     return;
   }
 
@@ -13326,6 +13777,7 @@ function renderGlobalSearchBody() {
         : "";
     footerHost.innerHTML = `<span class="global-search-hints"><kbd class="global-search-kbd">&uarr;&darr;</kbd> navigate &middot; <kbd class="global-search-kbd">Enter</kbd> jump &middot; <kbd class="global-search-kbd">Esc</kbd> close</span>${evShortcut}`;
   }
+  syncSearchSelection();
 }
 
 function moveGlobalSearchActive(delta) {
@@ -13342,6 +13794,7 @@ function moveGlobalSearchActive(delta) {
       el.scrollIntoView({ block: "nearest" });
     }
   });
+  syncSearchSelection();
 }
 
 function activateGlobalSearchIndex(index) {
@@ -13377,7 +13830,7 @@ function activateGlobalSearchIndex(index) {
 
 function navigateCaseTabForSearch(caseId, tab) {
   const targetHash = `#/cases/${caseId}/${tab}`;
-  if (renderedCaseId === caseId && renderedTab === tab) {
+  if (renderedCaseId === caseId && renderedTab === tab && window.location.hash === targetHash) {
     switchTab(caseId, tab);
     return;
   }
@@ -13388,7 +13841,8 @@ function pulseSearchHighlight(el) {
   if (!el) return;
   el.classList.add("search-jump-highlight");
   if (typeof el.scrollIntoView === "function") {
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+    el.scrollIntoView({ behavior, block: "center" });
   }
   setTimeout(() => el.classList.remove("search-jump-highlight"), 2800);
 }
@@ -13410,7 +13864,7 @@ function jumpToCaseTimeline(caseId, query, eventId) {
   });
   resetPage("tl");
   pendingSearchJump = eventId ? { caseId, type: "event", id: eventId, query } : null;
-  navigateCaseTabForSearch(caseId, "timeline");
+  navigateCaseTabForSearch(caseId, "summary");
 }
 
 function applyPendingTimelineJump(caseId, body) {
@@ -13428,9 +13882,11 @@ function applyPendingTimelineJump(caseId, body) {
     if (raw) {
       raw.style.display = "table-row";
       row.classList.add("selected");
+      row.setAttribute("aria-expanded", "true");
       const box = raw.querySelector(".evidence-box");
       if (box) loadProvenanceInto(caseId, eventId, box);
     }
+    row.focus({ preventScroll: true });
     pulseSearchHighlight(row);
     return;
   }
@@ -13445,11 +13901,16 @@ function applyPendingTimelineJump(caseId, body) {
       <div class="evidence-box"></div>
     </div>
   `);
-  panel.querySelector("#dismiss-event-jump-btn").addEventListener("click", () => panel.remove());
+  const dismiss = panel.querySelector("#dismiss-event-jump-btn");
+  dismiss.addEventListener("click", () => {
+    panel.remove();
+    document.getElementById("tl-f-q")?.focus();
+  });
   body.prepend(panel);
+  dismiss.focus({ preventScroll: true });
   loadProvenanceInto(caseId, eventId, panel.querySelector(".evidence-box"));
   if (typeof panel.scrollIntoView === "function") {
-    panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    panel.scrollIntoView({ block: "start" });
   }
 }
 
@@ -13482,6 +13943,7 @@ function applyPendingFindingJump(caseId, container) {
 
   const card = container.querySelector(`.finding-card[data-finding-id="${globalSearchEscapeSelector(findingId)}"]`);
   if (!card) return;
+  card.querySelector(".finding-toggle").focus({ preventScroll: true });
   pulseSearchHighlight(card);
   const detail = card.querySelector(".finding-detail");
   if (detail && !detail.classList.contains("open")) {
@@ -13503,7 +13965,10 @@ function applyPendingCorrelationJump(caseId, content) {
   if (!content || !corrId) return;
 
   const card = content.querySelector(`[data-correlation-id="${globalSearchEscapeSelector(corrId)}"]`);
-  if (card) pulseSearchHighlight(card);
+  if (card) {
+    card.querySelector(".corr-toggle")?.focus({ preventScroll: true });
+    pulseSearchHighlight(card);
+  }
 }
 
 function jumpToCaseEvidenceFile(caseId, fileId, searchTerm) {
