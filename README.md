@@ -1,248 +1,125 @@
 # Tracefall
 
-[![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![CI](https://github.com/xcupi/tracefall/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xcupi/tracefall/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/Go-1.26.7%2B-007d9c?logo=go&logoColor=white)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Single Binary](https://img.shields.io/badge/Runtime-Single%20Static%20Binary-2ea44f)](#requirements)
-[![Parsers](https://img.shields.io/badge/Parsers-144-6366f1)](#supported-evidence--artifacts)
-[![Rules](https://img.shields.io/badge/Detection%20Rules-319-f59e0b)](#key-capabilities)
 
-**Tracefall** is a self-hosted Digital Forensics & Incident Response (DFIR) triage and investigation platform written in pure Go. It ingests multi-source endpoint, network, memory, cloud, mobile, and disk evidence into a unified case, builds a chronological timeline across collections, runs deterministic detection and cross-artifact correlation mapped to MITRE ATT&CK, and exports SHA-256 verifiable forensic reports — via both an embedded web UI and a headless CLI.
+**Tracefall is a self-hosted workspace for digital forensics and incident response.** Bring logs, disk images and packet captures into one case, reconstruct the timeline and follow a finding back to its supporting records.
 
-Every finding and correlation links directly back to the exact raw evidence record and source collection. Detection and correlation are **100% deterministic and never require an LLM**; optional fail-closed AI case review and VirusTotal lookups remain off unless explicitly configured (see [docs/ai-case-review.md](docs/ai-case-review.md) and [docs/security.md](docs/security.md)).
+Use the embedded dashboard for interactive review or the CLI for repeatable analysis. Detection and correlation run locally without an AI provider. Tracefall stores cases in SQLite and serves the dashboard from the Go binary.
 
----
+[Quick start](#quick-start) · [Dashboard tour](docs/screenshots/README.md) · [Evidence types](#evidence-types) · [Deployment](docs/deployment.md) · [Analyst guide](docs/analyst-workflow.md) · [API](#api)
 
-## Screenshots
+[![Tracefall case overview in light mode, with separate severity counts for findings and investigations and a list of priorities](docs/screenshots/case-overview.png)](docs/screenshots/README.md)
 
-*Captured in Light theme against the bundled dataset in [testdata/synthetic_case](testdata/synthetic_case). The web dashboard supports Light, Dark, and Auto (system) themes.*
+*Workstation triage, a [synthetic case](testdata/synthetic_case/). The screenshot shows a local, single-operator session. [Dark mode](docs/screenshots/case-overview-dark.png) · [Mobile view](docs/screenshots/case-mobile.png)*
 
-### Case Overview & Triage Summary
-At-a-glance counts for collections, imported source files, normalized events, severity distribution, correlation chains, and ATT&CK technique coverage.
+## Quick start
 
-![Tracefall Case Overview](docs/screenshots/case-overview.png)
+Use [Go 1.26.7 or later](go.mod) to build from source. The module suggests Go 1.26.9. No frontend build or external database is required.
 
-### Deterministic Findings & Evidence Provenance
-Filterable findings with MITRE ATT&CK tags, analyst assessment workflow, explicit severity rationale (*Why this severity?*), correlation memberships, and direct drill-down to supporting raw records.
-
-![Tracefall Findings and Evidence Provenance](docs/screenshots/findings-provenance.png)
-
-### Reconstructed Activity Chains & Cross-Artifact Correlation
-Deterministic process, credential, service, host-to-host, clock-skew, and entity correlation chains linking activity across independent collections in the same case.
-
-![Tracefall Reconstructed Activity Chains](docs/screenshots/activity-chains.png)
-
-### Unified Multi-Artifact Forensic Timeline
-Chronological event view across all imported collections with facet filters (Severity, Artifact, Event Type, Host, User, Process, ATT&CK, Date Range) and source-collection attribution.
-
-![Tracefall Unified Forensic Timeline](docs/screenshots/timeline-view.png)
-
-### Global Quick Search (`Ctrl+K`)
-Case-wide instant search grouped across Findings, Events, Correlations, Source Files, and IOCs with keyboard navigation and direct Timeline pivot.
-
-![Tracefall Global Quick Search](docs/screenshots/quick-search.png)
-
----
-
-## Key Capabilities
-
-- **Single Static Binary, Zero External Runtime Dependencies**: Pure Go (including pure-Go SQLite) with an embedded vanilla JS/CSS dashboard — no cgo, no Node.js runtime, no Docker, and no external database required.
-- **144 Artifact Parsers Across 7 Forensic Domains**: Endpoint (Windows/AD, Linux, macOS), mobile (iOS/Android), cloud/Kubernetes/containers, native packet captures, disk images, and memory dumps.
-- **319 Deterministic Detection Rules + Custom YAML Rules**: Built-in rules mapped to **224 MITRE ATT&CK techniques**, explicit severity rationale on every finding, plus declarative user-authored YAML rules ([docs/custom-rules.md](docs/custom-rules.md)).
-- **Multi-Evidence Case Correlation**: Combine multiple collections inside one case (e.g., Windows KAPE triage + PCAP + memory dump + Linux/cloud logs) to reconstruct cross-artifact activity chains, delivered web objects, clock skew, and lateral movement.
-- **Sandboxed Parser Isolation**: Untrusted evidence files are parsed inside isolated worker subprocesses with Linux `bubblewrap`, `seccomp`, memory caps, and per-file timeouts when available.
-- **Verifiable Reporting & IOC Export**: Self-contained HTML reports, optional PDF export (headless Chromium), SHA-256 manifest-verified ZIP bundles (`tracefall verify-report`), and IOC export in CSV, JSON, and **STIX 2.1**.
-- **Headless CLI Automation (`tracefall analyze`)**: Run `discover -> import -> correlate -> detect -> verified report` non-interactively in IR pipelines with `--json` output.
-
----
-
-## Supported Evidence & Artifacts
-
-| Domain | Supported Formats & Artifacts |
-|---|---|
-| **Containers & Disk Images** | ZIP, TAR / `.tar.gz`, 7z, AccessData **AD1** (v3/v4), raw/dd, **E01**, **VHD / VHDX / VMDK** (MBR/GPT; **NTFS**, **FAT**, **EXT4**, **XFS**), BitLocker & LUKS triage, KAPE, Velociraptor, CatScale |
-| **Windows & Active Directory** | Native **EVTX** (including truncated-tail recovery) & EvtxECmd CSV, Registry hives (`SYSTEM`, `SOFTWARE`, `SAM`, `NTUSER.DAT`, `UsrClass.dat`, `Amcache.hve`), **NTDS.dit**, Prefetch, Shimcache, `$MFT`, `$UsnJrnl:$J`, `$LogFile`, SRUM, Scheduled Tasks & TaskCache, WMI `OBJECTS.DATA`, Windows Defender logs & Detection History, `pfirewall.log`, LNK & Jump Lists, Recycle Bin (`$I`), UserAssist, Shellbags, ActivitiesCache, Windows Search & Notifications (`wpndatabase.db`), SQLite WAL deleted-record carving, Chromium/Firefox/Edge history/cache/credentials/extensions, CryptnetUrlCache, Procmon (`.pml`), API Monitor, PowerShell/VBS/JS/PHP/Office (VBA & XLM4)/PDF/EML static triage & deobfuscation |
-| **macOS & Mobile** | macOS Unified Logs, FSEvents, KnowledgeC, Biome, `launchd` persistence, Quarantine events, Safari history/downloads, TCC, Apple `.dmg`, Sysdiagnose, iOS backups, Android APKs, UsageStats, NotificationLog, SharedPrefs, AppOps, mobile databases & chat logs |
-| **Linux & Server Apps** | `auth.log` / `secure`, `syslog` / `messages`, `auditd`, `wtmp` / `btmp`, `bash_history`, `systemd` journal, Linux persistence (`cron`, `systemd`, `authorized_keys`, shell profiles, APT hooks, eBPF), Nginx / Apache / IIS / Squid / PHP error logs, SQL Server (`ERRORLOG`, Extended Events, Server Audit, `msdb`), MySQL, PostgreSQL, MongoDB, Exim, Grafana, Slack / Zoom / Teams / SoftEther / RMM logs |
-| **Cloud & Containers** | AWS CloudTrail, GuardDuty, VPC Flow Logs; Azure Activity, Entra ID, Microsoft 365 UAL; GCP Audit & Google Workspace; Kubernetes Audit & YAML Manifests; Docker container logs/configs & CRIU checkpoints |
-| **Network Captures (PCAP / PCAPNG)** | Pure-Go dissector (no `libpcap`/`tshark`): TCP/UDP conversations, **HTTP/1.x & HTTP/2**, TLS SNI/JA3/JA4 + `SSLKEYLOGFILE` & PCAPNG DSB decryption, DNS / mDNS / LLMNR, **SMB2 / NTLMSSP**, FTP control + PASV/EPSV data channels, SMTP, Kerberos, DCE/RPC, LDAP, **MySQL** (including chunked `INSERT`/`INTO DUMPFILE` binary reassembly), Redis, TDS, WebSocket, SIP, PJL, Wi-Fi, RDP, ActiveMQ OpenWire, Havoc C2 Demon framing, **USB HID Keyboard** (`USBMon`/`USBPcap`), NTP & HTTP Date clock skew |
-| **Memory Forensics** | Native zero-dep scanner (`.raw`, `.vmem`, `.mem`, `.dmp`, `.lime`, `.bin`, Linux `kdump`, Windows minidump & pagefile) for carved EVTX, PE/ELF headers, command fragments, and indicators — plus optional sandboxed **Volatility 3** integration (`TRACEFALL_VOLATILITY`) |
-
-> Exact parser scope, evidence boundaries, and validation notes are documented in [docs/](docs).
-
----
-
-## Requirements
-
-- **Go 1.26+** to build from source (no other runtime dependencies).
-- Optional: **Volatility 3** (`TRACEFALL_VOLATILITY`) for OS-symbol memory plugins; headless **Chrome/Chromium** (`TRACEFALL_CHROME`) for PDF report export.
-
----
-
-## Quick Start
-
-### 1. Build
-
-```bash
+```sh
 git clone https://github.com/xcupi/tracefall.git
 cd tracefall
-make build
-# Produces ./bin/tracefall
+go build -o ./bin/tracefall ./cmd/tracefall
 ```
 
-### 2. Run the Web Dashboard (Localhost)
+### Explore the dashboard
 
-```bash
-./bin/tracefall
-# Or without building: go run ./cmd/tracefall
+```sh
+./bin/tracefall -host 127.0.0.1 -port 8080
 ```
 
-Open `http://127.0.0.1:8080`. By default Tracefall binds strictly to loopback (`127.0.0.1`) and creates `tracefall.db` and `./data/` in the working directory.
+Open `http://127.0.0.1:8080`. By default, the server writes `tracefall.db` and `data/` in the working directory. Use a private directory and a fresh database for demonstrations.
 
-### 3. Run Headlessly via CLI (`tracefall analyze`)
+1. Zip the **contents** of [`testdata/synthetic_case/`](testdata/synthetic_case/), preserving subdirectories. On a system with `zip`, run this from the repository root in a second terminal:
 
-```bash
-# Single evidence directory, archive, AD1, disk image, PCAP, or memory dump
-./bin/tracefall analyze \
-  --evidence ./testdata/synthetic_case \
-  --case "WKSTN-042 Triage" \
-  --out ./wkstn-042-report.zip \
-  --html ./wkstn-042-report.html
+   ```sh
+   (cd testdata/synthetic_case && zip -qr ../../workstation-input.zip .)
+   ```
 
-# Correlate multiple evidence sources in one case (repeatable --evidence)
-./bin/tracefall analyze \
-  --evidence /path/to/host-kape.zip \
-  --evidence /path/to/capture.pcapng \
-  --evidence /path/to/memory.raw \
-  --case "Incident-2026-014" \
-  --out ./incident-report.zip \
-  --json
+2. Choose **New Case**, name the case and leave AI disabled. Open **Evidence → Add Evidence** and upload `workstation-input.zip` with **Automatic analysis** enabled.
+3. Check **Evidence** before interpreting results. In this sample, five of six files produce events. The remaining file is the sample README.
+4. In **Findings**, open **Reason & evidence** for the logon finding. Compare the four failures with the following success. The sequence alone does not establish who signed in.
 
-# Verify report bundle SHA-256 manifest offline
-./bin/tracefall verify-report ./incident-report.zip
+### Run the same sample from the CLI
+
+No server or input ZIP is needed. The CLI uses a temporary workspace by default, so this run does **not** create a case in the dashboard.
+
+```sh
+./bin/tracefall analyze --evidence ./testdata/synthetic_case \
+  --case "Workstation triage" --out ./workstation.zip --html ./workstation.html
+./bin/tracefall verify-report ./workstation.zip
 ```
 
-### 4. LAN / Team Deployment
+The sample run shown here imported **5 sources** and produced **19 events, 10 findings, 10 correlations and 3 investigations**. Results can change with the rule set. Repeat `--evidence` to analyze related collections together, or add `--json` for a machine-readable summary.
 
-Tracefall refuses to bind to a non-loopback interface unless authentication is enabled:
+`verify-report` checks five files against the SHA-256 manifest in the ZIP. It does not authenticate the author or prove that the original acquisition was complete. Keep a trusted copy of the bundle digest separately. [Report contents and limits](docs/forensic-report.md)
 
-```bash
-TRACEFALL_AUTH=on TRACEFALL_HOST=0.0.0.0 ./bin/tracefall
+## Investigate a case
+
+| Question | Where to look |
+| --- | --- |
+| Did all the evidence make it in? | [Evidence](docs/screenshots/evidence.png) shows source status and import outcomes. Check [integrity and provenance](docs/evidence-integrity.md) before relying on a record. |
+| What happened around a given time? | Filter the [Timeline](docs/forensic-search.md) by time and source. Use `Ctrl+K` or `Cmd+K` for [Quick Search](docs/screenshots/quick-search.png) across the case. |
+| Why did a rule fire? | Open the [finding](docs/screenshots/findings-provenance.png), inspect the severity rationale and follow the supporting events to their raw records when available. |
+| Which observations belong together? | Review [Investigations](docs/screenshots/investigation.png) and [Activity Chains](docs/screenshots/activity-chains.png). Time order and shared identifiers are leads, not proof of causation. |
+| How does the activity map to ATT&CK? | [Technique cards](docs/screenshots/attack.png) link back to findings. A technique may appear under more than one tactic. The count is not a measure of detection coverage. |
+| What did the analyst conclude? | Record status, notes and tags separately from engine severity. Check [Audit History](docs/screenshots/audit-history.png) for recorded actions and chain verification. |
+
+[![Dark timeline with time controls, filters and normalized events from the synthetic Windows collection](docs/screenshots/timeline-view.png)](docs/screenshots/timeline-view.png)
+
+[Browse the full dashboard tour →](docs/screenshots/README.md)
+
+## Evidence types
+
+These are examples, not a guarantee that every version, partition or record will parse. Review skipped files, warnings and failed imports for each collection.
+
+| Source | Examples and reading |
+| --- | --- |
+| Endpoint artifacts | [Windows events, Registry, Prefetch and scheduled tasks](docs/windows-artifacts.md), [native files](docs/native-artifacts.md), Linux system and authentication logs, macOS activity records |
+| Collections and images | KAPE ZIPs, [AD1 logical images](docs/ad1-ingestion.md), [raw, E01, VHD, VHDX and VMDK](docs/disk-images.md). A separate [NTFS inspection tool](cmd/tracefall-inspect/) inventories and exports selected streams. |
+| Network and infrastructure | [PCAP and PCAPNG](internal/pcap/), DNS, HTTP and TLS metadata, cloud audit logs, [container and application logs](docs/container-grafana-forensics.md) |
+| Memory | [Native scanning and optional Volatility 3 analysis](docs/memory-analysis.md). Available results depend on the image, plugins and symbols. |
+| Databases | [SQL Server logs and traces](docs/sql-server-forensics.md). Native Extended Events decoding uses an [optional offline reader](tools/mssql-xe-reader/). |
+| Photos | [Photo Map](docs/photo-map.md) plots embedded GPS coordinates on a local map and distinguishes files without coordinates. |
+
+Find additional examples in the [scenario collection](testdata/scenarios/), [native artifact samples](testdata/native_samples/) and [AD1 sample](testdata/ad1_samples/).
+
+## Reports
+
+**Export** offers case JSON, timeline and findings CSVs, indicators in CSV, text or STIX JSON, and reports in HTML, PDF or ZIP. PDF rendering requires Chrome or Chromium. Reports can contain sensitive records and analyst notes. Restrict access to the output directory.
+
+## API
+
+For API integrations, start with the [upload and job protocol](docs/pipeline.md) and the [registered routes](internal/api/handlers.go). These read endpoints are useful for following a case:
+
+| Request | Returns |
+| --- | --- |
+| `GET /api/healthz` | Server health |
+| `GET /api/cases/{id}` | Case and analysis summary |
+| `GET /api/cases/{id}/timeline` | Timeline page |
+| `GET /api/cases/{id}/findings/{findingID}` | Finding and supporting evidence |
+| `GET /api/cases/{id}/report.zip` | Report bundle with manifest |
+
+## Deployment and privacy
+
+- **One operator:** loopback is the default. Authentication is off by default there, so other processes on the same machine may have access. Set `TRACEFALL_EVIDENCE_ROOTS` to restrict which server paths can be ingested.
+- **Shared server:** require authentication and HTTPS. Configure native TLS or use a trusted TLS proxy. Roles separate analyst and administrator actions, not access to individual cases. Read the [deployment guide](docs/deployment.md) and [security model](docs/security.md) before sharing a server.
+- **Optional services:** local analysis needs neither VirusTotal nor an LLM. Check server configuration, case permissions and what a request will send in [Outside services](docs/screenshots/outside-services.png). Treat [AI summaries](docs/llm-integration.md) and [case reviews](docs/ai-case-review.md) as drafts, not evidence.
+
+## Development
+
+The dashboard lives in [`internal/web/static/`](internal/web/static/). Rebuild the Go binary after editing embedded files. Node.js is used for UI checks, not for serving the application. The [CI workflow](.github/workflows/ci.yml) uses Node.js 22 and Linux with bubblewrap.
+
+```sh
+node --check internal/web/static/app.js
+go vet ./...
+TRACEFALL_REQUIRE_NODE=1 go test -count=1 -timeout 25m ./...
 ```
 
-On first start with `TRACEFALL_AUTH=on`, Tracefall creates a `tracefall` admin account, prints its generated password **once**, and requires a password change on first sign-in. Place a TLS reverse proxy (Caddy, Nginx, Traefik) in front of Tracefall on any shared network. See [docs/security.md](docs/security.md) and [docs/deployment.md](docs/deployment.md).
-
----
-
-## Configuration
-
-CLI flags take precedence over environment variables, which take precedence over defaults:
-
-| Flag | Environment Variable | Default | Description |
-|---|---|---|---|
-| `-host` | `TRACEFALL_HOST` | `127.0.0.1` | Listen address (`0.0.0.0` requires `TRACEFALL_AUTH=on`) |
-| `-port` | `TRACEFALL_PORT` | `8080` | Listen port |
-| `-db` | `TRACEFALL_DB` | `tracefall.db` | SQLite database path |
-| `-data-dir` | `TRACEFALL_DATA_DIR` | `./data` | Directory for uploaded/extracted evidence and reports |
-| `-max-upload-mb` | `TRACEFALL_MAX_UPLOAD_MB` | `2048` | Maximum single archive upload size (MiB) |
-| — | `TRACEFALL_AUTH` | `off` | Enable local authentication (`on` required for non-loopback) |
-| — | `TRACEFALL_EVIDENCE_ROOTS` | *(unrestricted on loopback)* | Comma-separated allowlist for local-path ingestion |
-| — | `TRACEFALL_CUSTOM_RULES_DIR` | — | Optional directory of custom declarative YAML detection rules |
-| — | `TRACEFALL_VOLATILITY` | — | Optional path to Volatility 3 `vol` binary |
-| — | `TRACEFALL_CHROME` | — | Optional path to Chrome/Chromium for PDF report rendering |
-
-Optional BYO LLM review settings (`TRACEFALL_LLM_*`) are documented in [docs/llm-integration.md](docs/llm-integration.md).
-
----
-
-## HTTP API
-
-All API routes live under `/api` (full schemas in [ARCHITECTURE.md](ARCHITECTURE.md)):
-
-```text
-POST /api/cases                                create a case
-GET  /api/cases                                list cases
-GET  /api/cases/{id}                           case detail & summary (spans all collections)
-POST /api/cases/{id}/evidence                  upload evidence archive / container (multipart "file")
-POST /api/cases/{id}/ingest                    ingest evidence from a local directory or image path
-GET  /api/cases/{id}/evidence                  list collections in the case
-GET  /api/cases/{id}/sources                   list source files across all collections
-POST /api/cases/{id}/analyze                   run correlation + detection across the complete case
-GET  /api/cases/{id}/search?q=<query>          global quick search (findings, events, correlations, files, IOCs)
-GET  /api/cases/{id}/timeline                  unified chronological timeline (filterable)
-GET  /api/cases/{id}/findings                  deterministic findings list
-GET  /api/cases/{id}/findings/{fid}            finding detail + resolved supporting evidence
-GET  /api/cases/{id}/correlations              process, credential, service, activity, host, clock & entity chains
-GET  /api/cases/{id}/attack                    MITRE ATT&CK technique coverage
-GET  /api/cases/{id}/iocs?format=csv|json|stix export extracted IOCs (CSV, JSON, or STIX 2.1)
-GET  /api/cases/{id}/report.html               self-contained HTML forensic report
-GET  /api/cases/{id}/report.zip                SHA-256 manifest-verified ZIP bundle
-GET  /api/cases/{id}/report.pdf                PDF report (requires headless Chromium)
-```
-
-Resumable chunked uploads (`/api/cases/{id}/uploads`) and background server-side jobs (`/api/cases/{id}/pipeline/jobs`) are documented in [docs/pipeline.md](docs/pipeline.md).
-
----
-
-## Development & Testing
-
-```bash
-make run        # run locally on 127.0.0.1:8080
-make build      # compile ./bin/tracefall
-make test       # go test ./...
-make test-race  # go test -race ./...
-make clean      # remove ./bin (never touches DB or data/)
-```
-
-JavaScript UI tests (`TestUI_*` in `internal/api`) run automatically when `node` is in `PATH`; set `TRACEFALL_REQUIRE_NODE=1` (enabled in CI) to enforce them:
-
-```bash
-TRACEFALL_REQUIRE_NODE=1 go test -timeout 25m ./...
-```
-
----
-
-## Project Layout
-
-```text
-cmd/tracefall/          CLI & HTTP server entrypoint (serve, analyze, verify-report, memory-symbols)
-internal/model/         normalized event, finding, correlation, and case domain types
-internal/parsers/       144 artifact parser packages (Windows, macOS, Linux, Cloud, Mobile, Network, Memory)
-internal/pcap/          pure-Go PCAP/PCAPNG & protocol dissectors (HTTP/1-2, TLS, SMB2, MySQL, USB HID, ...)
-internal/payload/       static deobfuscation & binary/script triage helpers
-internal/detect/        319 deterministic detection rules & custom YAML rule engine
-internal/correlate/     cross-artifact correlation engine (process, activity, credential, service, host, clock)
-internal/attck/         MITRE ATT&CK technique registry (224 techniques)
-internal/store/         pure-Go SQLite persistence layer
-internal/api/           HTTP API, pipeline orchestration, sandboxed ingestion & report builders
-internal/web/           embedded static dashboard (HTML/CSS/vanilla JS, Light & Dark themes)
-testdata/synthetic_case bundled multi-artifact triage dataset for testing & demos
-docs/                   architecture, parser coverage, security, and operational documentation
-```
-
----
-
-## Documentation
-
-- [ARCHITECTURE.md](ARCHITECTURE.md) — system design, trust boundaries, and data flow
-- [docs/detection-engine.md](docs/detection-engine.md) & [docs/custom-rules.md](docs/custom-rules.md) — deterministic rules & custom YAML authoring
-- [docs/correlation-engine.md](docs/correlation-engine.md) — multi-evidence correlation mechanics
-- [docs/windows-artifacts.md](docs/windows-artifacts.md) & [docs/disk-images.md](docs/disk-images.md) — artifact & forensic image coverage
-- [docs/memory-analysis.md](docs/memory-analysis.md) — native memory scanning & Volatility 3 integration
-- [docs/forensic-report.md](docs/forensic-report.md) — report verification & chain-of-custody manifest
-- [docs/llm-integration.md](docs/llm-integration.md) & [docs/ai-case-review.md](docs/ai-case-review.md) — optional BYO AI review
-- [docs/security.md](docs/security.md) & [docs/deployment.md](docs/deployment.md) — threat model, auth, and production deployment
-
----
-
-## Design Boundaries
-
-- **No built-in TLS**: Tracefall speaks plain HTTP; deploy behind a TLS reverse proxy on shared networks.
-- **Team-scoped access model**: Roles separate analysis from administration/deletion rather than per-case ACLs ([docs/security.md](docs/security.md)).
-- **No password cracking**: Credential hashes and DPAPI metadata are audited/extracted for forensic investigation, never cracked.
-- **Deterministic core**: Optional AI review and VirusTotal enrichment are fail-closed and never part of deterministic detection or correlation.
-
----
+[Add a parser](docs/adding-parsers.md) · [Detection engine](docs/detection-engine.md) · [Custom YAML rules](docs/custom-rules.md) (`TRACEFALL_RULES_DIR`) · [Correlation engine](docs/correlation-engine.md) · [All documentation](docs/)
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE). Optional third-party tools and libraries have their own license terms.

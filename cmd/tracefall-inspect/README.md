@@ -1,24 +1,41 @@
-# tracefall-inspect (Linux)
+# tracefall-inspect
 
-Read-only native NTFS image metadata, named-record inventory, and selected exports.
-Uses image.FindSegments/Open, partition.Read, ntfsvol.Open/AsVolume and fsvol.Volume.
-Does not mount, execute, repair or write evidence. Does not call image.Verify.
+Inspect a native NTFS volume without mounting it. This companion to
+[Tracefall](../../README.md) inventories named records and can copy selected
+streams into a new directory. It does **not** run files, repair the volume or
+verify the complete source image. See [disk image support](../../docs/disk-images.md).
 
+## Build and run
+
+From the repository root, build the standalone tool. Substitute your first
+image segment, partition index and output paths below. A bare NTFS volume
+uses index `1`.
+
+```sh
+go build -o ./bin/tracefall-inspect ./cmd/tracefall-inspect
+./bin/tracefall-inspect -image /evidence/host.E01 -partition 1 \
+  -output /results/new-inspection
 ```
-go build -o /path/to/tracefall-inspect ./cmd/tracefall-inspect
-tracefall-inspect -image /evidence/host.E01 -partition 1 -output /results/new-inspection
-tracefall-inspect -image /evidence/host.E01 -partition 1 -output /results/new-export -inventory=false -selection /results/selection.json -max-bytes 134217728
-tracefall-inspect -image /evidence/host.E01 -partition 1 -output /results/new-sparse-export -inventory=false -selection /results/journal.json -sparse
+
+To export selected streams rather than a full inventory, prepare a [selection
+file](#selection-file) and choose a different output path:
+
+```sh
+./bin/tracefall-inspect -image /evidence/host.E01 -partition 1 \
+  -output /results/new-export -inventory=false \
+  -selection /results/selection.json -max-bytes 134217728
 ```
 
-Output directory must NOT exist, and its parents must already exist. Every output
-path component is opened with Linux O_NOFOLLOW; symlink parents are refused.
+Output directory must NOT exist, and its parents must already exist. On Linux the tool opens output path components with `O_NOFOLLOW` and
+refuses symlink parents.
 Files use O_EXCL and generated flat names containing record/sequence/index, never
 evidence-supplied paths. Directories are 0700, files 0600. Failed partial exports
 are removed; cleanup failures are included in the manifest. Existing files are
 never overwritten.
 
-Selection JSON (maximum 4 MiB; unknown fields/trailing JSON rejected):
+## Selection file
+
+Supply JSON (maximum 4 MiB). Unknown fields and trailing JSON are rejected:
 
 ```json
 {"records":[42,53705],"paths":["/Windows/System32/config/SYSTEM"],"prefixes":["/ProgramData/Microsoft/Windows Defender/Support"]}
@@ -52,7 +69,8 @@ unsupported.
 
 ## Sparse extent-only mode
 
-`-sparse` truncates each output to its original logical size, then reads/writes
+Add `-sparse` to a selection export only if you need the allocated ranges.
+This mode truncates each output to its original logical size, then reads/writes
 ONLY `Reader.AllocatedRanges()` at their original offsets, in fixed 128 KiB chunks.
 Holes are neither read nor hashed. The cap applies to total allocated-copy bytes,
 not logical size. Manifest `allocated_ranges` uses `[start,end)` logical offsets;
@@ -64,7 +82,7 @@ that densify sparse files or hash logical holes; use range-aware readers/parsers
 
 ## Tests
 
-```
+```sh
 go test -race ./internal/imageinspect ./cmd/tracefall-inspect ./internal/image ./internal/partition ./internal/ntfsvol -count=1 -v
 go vet ./internal/imageinspect ./cmd/tracefall-inspect
 ```

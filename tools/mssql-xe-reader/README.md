@@ -1,4 +1,10 @@
-# Optional offline SQL Server XE reader
+# Offline SQL Server Extended Events reader
+
+Use this optional helper to decode native `.xel` files on Linux. It is not
+required to build or start [Tracefall](../../README.md). See the [SQL Server
+format guide](../../docs/sql-server-forensics.md) before choosing a reader.
+
+## Prerequisites
 
 This directory contains **helper source only**, not Microsoft assemblies, packages,
 runtime, or a license grant. The optional reader uses proprietary
@@ -7,17 +13,26 @@ Microsoft terms, redistribution permission and dependency review are deployment
 gates. Tracefall does **not** establish license clearance or accept SQL Server
 terms. Do not vendor binaries or NuGet caches into this repository.
 
+## Build and configure
+
 A deployment administrator may build `Reader.csproj` using a separately installed
 .NET 8 SDK and an independently acquired, pre-restored dependency cache. Perform
-restore/build during deployment, never at ingestion. Example after dependencies
-are already restored: `dotnet build Reader.csproj --no-restore -c Release`.
-Point Tracefall at the **built output directory** (containing its runtimeconfig,
-deps and dependency assemblies), not `dotnet run` or a source-build command:
+restore/build during deployment, never at ingestion. From this directory, with dependencies already restored:
 
+```sh
+dotnet build Reader.csproj --no-restore -c Release
 ```
-TRACEFALL_MSSQL_DOTNET_ROOT=/absolute/runtime-root
-TRACEFALL_MSSQL_READER=/absolute/reader-output/Reader.dll
+
+Set the following in the server environment. Point `TRACEFALL_MSSQL_READER`
+at **Reader.dll**, keeping its runtime configuration, dependency manifest and
+assemblies alongside it. Do not use `dotnet run` or a build command.
+
+```sh
+export TRACEFALL_MSSQL_DOTNET_ROOT=/absolute/runtime-root
+export TRACEFALL_MSSQL_READER=/absolute/reader-output/Reader.dll
 ```
+
+## Isolation and limits
 
 The environment is read by the server-side trusted adapter. The native binary
 adapter owns its mandatory bubblewrap sandbox, and bypasses the generic Go
@@ -62,9 +77,9 @@ from summaries; the original binary file remains the primary source.
   `TRACEFALL_MSSQL_AUDIT_EXPERIMENTAL=1` enables the same configured reader.
   One genuine engine-written audit file (SQL Server 2022, Linux, 25 rows) was
   compared field by field with `sys.fn_get_audit_file` and matched; see
-  `docs/validation-sql-server.md`. That is not a version or platform matrix.
+  [validation results](../../docs/validation-sql-server.md). That is not a version or platform matrix.
   Renaming a XEL fixture is not audit validation and is never used as proof.
-- Licensing, real audit fidelity, platform portability, hard memory isolation:
+- Licensing clearance, broader audit fidelity, platform portability and hard memory isolation:
   **NOT VERIFIED**. No SQL Server/container is started by these tests.
 
 Real fixture provenance: microsoft/sqltoolsservice commit

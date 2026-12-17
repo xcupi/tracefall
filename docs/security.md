@@ -80,8 +80,9 @@ The CSRF cookie is deliberately readable by script: the dashboard must
 echo it back in `X-Tracefall-CSRF` for the double-submit check. Its only
 power is to prove same-origin, and a cross-site attacker cannot read it.
 
-`Secure` is opt-in via `TRACEFALL_SECURE_COOKIES` because Tracefall
-speaks plain HTTP; setting it without TLS makes login fail silently.
+Native TLS enables `Secure` automatically. If a proxy terminates TLS, set
+`TRACEFALL_SECURE_COOKIES=1`. A browser may refuse to return a secure
+cookie over plain HTTP, preventing sign-in.
 
 ### Request source checks (all modes)
 
@@ -351,8 +352,9 @@ dashboard sets inline style attributes.
 
 Being precise about the limits is part of the model.
 
-- **Transport.** Tracefall speaks plain HTTP. Anyone who can see the
-  network can read sessions and evidence. Terminate TLS in front of it.
+- **Plain HTTP.** Anyone who can read an unencrypted connection can see
+  sessions and evidence. Use [native TLS or a trusted HTTPS proxy](deployment.md#transport-security-required-on-a-network)
+  and protect the connection between the proxy and Tracefall.
 - **A malicious authenticated analyst.** Any analyst can read every case
   and export it. There is no per-case access control — the model is
   "everyone on this team may see this team's cases".

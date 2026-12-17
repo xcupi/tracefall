@@ -1,20 +1,19 @@
-# Analyst workflow (Phase 6)
+# Analyst workflow
 
-Phase 6 ("Forensic Hardening & Analyst Workflow") adds a thin layer of
-analyst-facing workflow state on top of Tracefall's deterministic
-forensic engine: case metadata, notes, tags, finding/investigation
-review status, an audit trail, and export. **None of this is forensic
-evidence, and none of it is ever produced by the detection, correlation,
-or investigation engines.** It exists specifically so a human
-investigator has somewhere to record their own judgment without that
-judgment ever being confused with, or capable of altering, what the
-deterministic engine actually found.
+Use **Overview** to check analysis freshness before reviewing a case. Open an
+investigation to inspect its findings and supporting events. Use **Timeline**
+for event filters or **Quick Search** (`Ctrl+K` / `Cmd+K`) for a case-wide
+search. [Browse the dashboard](screenshots/README.md) for examples.
+
+Case metadata, review status, notes and tags record analyst judgment. They do
+not change what the engine found. Optional AI text is draft commentary, not
+an observation or an analyst decision.
 
 ## The core rule
 
 > **Engine Assessment** (Severity, Confidence, the finding/investigation
-> itself) is always deterministic, evidence-derived, and untouched by
-> anything an analyst does.
+> itself) comes from the evidence and the active rules. An analyst
+> review does not change those values.
 >
 > **Analyst Assessment** (review status, notes, tags) is always
 > human-entered, optional, and layered on top -- never written back into
@@ -32,11 +31,10 @@ verify this directly: setting a finding's status to `false_positive`
 never changes its Severity/Confidence, at the API layer and the storage
 layer respectively.
 
-The dashboard keeps this distinction visually explicit wherever a
-finding/investigation is shown: a "Deterministic Assessment" block
-(severity, confidence, score, rationale -- read-only) and a separate
-"Analyst Assessment" block (status, notes, tags -- editable) never
-share a badge or a color scale.
+On a finding, **Engine** shows the rule, severity and confidence. Expand
+**Reason & evidence** to inspect the basis for the rating and the source
+records. Use **Analyst Assessment** to record a decision without changing that
+rating. The priority of the case is a separate choice.
 
 ## Why finding/correlation/investigation IDs had to become stable
 
@@ -79,15 +77,15 @@ conflated:
 | `Status` | `created` / `ingested` / `analyzed` | The engine, automatically | Does the case's current evidence have up-to-date analysis? |
 | `CaseStatus` | `open` / `investigating` / `contained` / `closed` | An analyst, explicitly | Where is the human investigator in handling this case? |
 
-A case can be `analyzed` (engine ran successfully) while `CaseStatus` is
-still `open` (nobody's looked at it yet), or `ingested` (evidence just
-changed, stale) while `CaseStatus` is `closed` (someone added evidence to
-an already-closed case -- allowed, but it doesn't reopen the case
-automatically; that's still an analyst decision).
+A case can be `analyzed` while the analyst still considers it `open`.
+Changing workflow status does not update the analysis. `contained` and
+`closed` lock the evidence set: adding, importing or deleting evidence is
+blocked. Return the case to `open` or `investigating` before changing the
+evidence set. Check the analysis again after any change.
 
-`Priority` (`low`/`medium`/`high`/`critical`) is a third, independent,
-purely-descriptive field an analyst sets -- nothing reads it to make a
-decision.
+`Priority` (`low` / `medium` / `high` / `critical`) helps analysts order
+cases. It does not change the engine's severity ratings. Reopen a closed
+case before changing its priority.
 
 ## Notes
 
@@ -140,16 +138,19 @@ Append-only, one row per recorded action
 (`internal/model.AuditEvent`/`Audit*` action constants): case created,
 evidence discovered/imported/deleted, analysis started/completed/failed,
 finding/investigation status changed, note added, tag added/removed,
-export. Never records raw evidence content or secrets -- only that an
-action of a given kind happened, when, to what, and a short summary.
+export. A row records the action, its time, its target and a short summary.
 
-**Actor identity is not authoritative.** Every event's `actor` field is
-currently `"local-user"` -- Tracefall has no authentication in this
-phase (see `docs/security.md`), so there is genuinely no way to
-attribute an action to a specific human. Do not treat this field as
-proof of who did something; it exists to make the audit trail's shape
-correct in advance of real authentication, not to provide non-repudiation
-today.
+In **Audit History**, expand a target to see its entry ID, recorded timestamp
+and target ID when available. **Actor** is the account recorded for the action.
+`local-user` is a fallback when no authenticated principal was bound, not an
+individual identity. Audit summaries can contain file paths; treat exports as
+sensitive.
+
+**Verify Audit Chain** checks the stored SHA-256 links up to the first failure.
+Rows examined are not necessarily rows verified. Earlier entries without a hash
+are reported separately. A consistent chain cannot prove that an unrecorded
+action never happened, or detect every truncation without an independent head
+hash. See [audit chain limits](security.md#hash-chain-on-audit_log).
 
 **Audit writes are best-effort.** `Service.audit` swallows any error from
 writing the audit event rather than failing the primary action that
@@ -158,23 +159,21 @@ request just because the secondary audit-log insert failed). This is a
 deliberate trade-off: audit logging is a secondary record of what
 happened, never a gate on whether the primary action succeeds.
 
-**Scope limitation:** the audit log is per-case (`audit_log.case_id`),
-and `DeleteCase` removes it along with everything else belonging to that
-case -- so a case's own deletion is not separately auditable in the
-current design (there's nothing left to read the "case deleted" entry
-back from). A global, cross-case audit log would be needed to capture
-case-deletion events themselves; noted as a recommended next-phase item.
+Deleting a case removes its audit history. A separate system-wide
+[security log](security.md#case-deletion) records case deletion and the
+chain state at deletion. That record is not a copy of the case history.
 
 ## Analysis state
 
-Five states from Phase 6's spec, and how Tracefall represents each:
+The case status describes the last analysis. Check current job progress and
+any stale or invalidated results warning before using that analysis:
 
 | State | How it's represented |
 |---|---|
 | Not Analyzed | `Case.Status == "created"` (no evidence) or `"ingested"` with `AnalyzedAt` zero (evidence present, never analyzed) |
 | Analyzed | `Case.Status == "analyzed"` |
 | Evidence Changed | `Case.Status == "ingested"` with `AnalyzedAt` **non-zero** (it WAS analyzed before; evidence changed since) -- the dashboard's stale banner uses exactly this distinction |
-| Analysis In Progress | Not persisted -- `AnalyzeCase` is synchronous (detect/correlate/investigate are pure, in-memory, non-blocking-I/O functions; the only I/O is the final atomic write), so there is no meaningful window where the case sits in an intermediate DB state. The dashboard shows a transient "Analyzing..." button state client-side for the duration of the request. |
+| Analysis In Progress | Check the [pipeline job](pipeline.md#pipeline-job) for server-side progress. Running a job is distinct from the last successful case analysis. |
 | Analysis Failed | Not persisted as a case status -- see below |
 
 ### Why "Analysis Failed" isn't a persisted case status
@@ -203,10 +202,10 @@ doc comment and `TestReplaceAnalysis_SetsAnalyzedAt` cover this.
 
 ## Exports
 
-Four export types (`internal/api/export.go`), all read-only,
-deterministic (same data always serializes the same way), and containing
-**no raw evidence and no secrets** -- only the same normalized
-records the rest of the API already returns:
+Use **Export** for case data, indicators and [reports](forensic-report.md).
+The investigation detail page also offers a scoped export. Four common data
+exports are listed below. Treat them as sensitive: even a normalized event or
+analyst note can identify a person or a system. API paths are relative to `/api`.
 
 1. **Case JSON** (`GET /cases/{id}/export`) -- case metadata, collections,
    source files, findings, correlations, investigations, ATT&CK

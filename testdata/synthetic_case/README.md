@@ -1,30 +1,37 @@
-# SYNTHETIC TEST DATA — NOT REAL FORENSIC EVIDENCE
+# Synthetic workstation case
 
-Everything under this directory is **fabricated** for testing Tracefall's
-pipeline. No file here was collected from a real machine, no host named
-`WKSTN-042` exists, and no user, IP address, file hash, or timestamp
-represents a real person, system, or incident.
+**Test data only.** These records describe a fictional Windows workstation.
+They were written for Tracefall, not collected from a device. No executable
+payload is needed to reproduce the timeline.
 
-It resembles the output of a KAPE collection run with the `!EZParser`
-module (EvtxECmd / PECmd / RECmd CSV, plus raw Task Scheduler XML) and
-encodes a synthetic attack-like sequence for exercising the full
-ingest → normalize → detect → correlate → ATT&CK-map pipeline:
+## Try the case
 
-1. `jdoe` logs on interactively (`EvtxECmd`, Security 4624).
-2. `jdoe` opens a phishing attachment, which launches Microsoft Word
-   (`EvtxECmd`, Security 4688; `PECmd`).
-3. Word spawns PowerShell with an obfuscated, encoded command
-   (`EvtxECmd`, Security 4688 + PowerShell 4104).
-4. PowerShell downloads and executes a payload, `update.exe`, from
-   `%TEMP%` (`EvtxECmd`, Security 4688; `PECmd`).
-5. The payload establishes persistence via both a registry Run key
-   (`RECmd`) and a scheduled task (`Tasks/*.xml`).
-6. The payload beacons out to an external IP (`EvtxECmd`, Sysmon Network
-   Connect).
+From the repository root, after [building Tracefall](../../README.md#quick-start):
 
-A second, unrelated thread simulates a brute-force credential attack
-against a local service account (four failed logons followed by a
-success) to exercise the `brute-force-then-success` detection rule.
+```sh
+./bin/tracefall analyze --evidence ./testdata/synthetic_case \
+  --case "Workstation triage" --out ./workstation.zip
+./bin/tracefall verify-report ./workstation.zip
+```
 
-See [`../../docs/adding-parsers.md`](../../docs/adding-parsers.md#regenerating-or-extending-the-synthetic-test-dataset)
-for how to extend this dataset.
+For the dashboard, create a case and upload a ZIP containing this directory's
+contents. Keep the subdirectories intact. **Evidence** should list six files:
+five supported artifacts and this README. The README is intentionally
+unsupported. Its presence in the inventory does not mean it produced an event.
+
+## What to check
+
+| Source | Question to investigate |
+| --- | --- |
+| [EvtxECmd](EvtxECmd/) | Which process started PowerShell? Which events show a network connection? |
+| [PECmd](PECmd/) | Which recorded execution times corroborate the process events? |
+| [RECmd](RECmd/) | What does the Run key reference? |
+| [Tasks](Tasks/) | How does the unusual task differ from the maintenance task? |
+
+Search for `powershell` with **Ctrl+K** or **Cmd+K**. Compare the process
+records with the task and registry entries. A separate series of failed
+logons followed by a success is also present. Proximity in time alone does
+not connect those logons to the process activity.
+
+See the [fixture maintenance notes](../../docs/adding-parsers.md#regenerating-or-extending-the-synthetic-test-dataset)
+before adding files. Tests depend on the inventory.

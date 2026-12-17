@@ -37,7 +37,7 @@ built-in default. See `internal/config` for the implementation.
 | `-max-upload-mb` | `TRACEFALL_MAX_UPLOAD_MB` | `2048` (2 GiB) | maximum accepted upload size |
 | `-auth` | `TRACEFALL_AUTH` | `false` | require username/password. **Mandatory for any non-loopback bind.** |
 | `-session-ttl-minutes` | `TRACEFALL_SESSION_TTL_MINUTES` | `720` (12 h) | how long one login stays valid |
-| `-secure-cookies` | `TRACEFALL_SECURE_COOKIES` | `false` | mark session cookies `Secure`. Only behind HTTPS -- **breaks login over plain HTTP** |
+| `-secure-cookies` | `TRACEFALL_SECURE_COOKIES` | `false` | mark session cookies `Secure`. Use behind an HTTPS proxy; automatically enabled with native TLS |
 | `-tls-cert` | `TRACEFALL_TLS_CERT` | none | PEM certificate chain. With `-tls-key`, Tracefall serves HTTPS itself (TLS 1.2 or newer, HSTS) and marks session cookies `Secure`. |
 | `-tls-key` | `TRACEFALL_TLS_KEY` | none | PEM private key for `-tls-cert`. Both or neither. |
 | `-insecure-http` | `TRACEFALL_INSECURE_HTTP` | `false` | Allow plain HTTP on a non-loopback bind. Only when a reverse proxy you control terminates TLS in front of Tracefall. |
@@ -45,7 +45,7 @@ built-in default. See `internal/config` for the implementation.
 | | `TRACEFALL_MAX_IMPORTS` | `1` | Evidence imports that run at once. An import holds every event of its files in memory until they are saved, so the others wait. See `docs/capacity.md`. |
 | | `TRACEFALL_MAX_HEAVY_OPS` | `2` | Report builds and analyses that run at once. |
 | | `TRACEFALL_PARSER_CONCURRENCY` | `min(NumCPU, 4)` | Parser worker processes that run at once across small ordinary files (<= 4 MiB); large/streaming files remain serialized per import. Each worker is bounded by `TRACEFALL_PARSER_MEM_MB` (default 4096) of address space. |
-| (env only) | `TRACEFALL_ADMIN_PASSWORD` | *(generated)* | password for the bootstrap `admin` account, first start only |
+| (env only) | `TRACEFALL_ADMIN_PASSWORD` | *(generated)* | password for the bootstrap `tracefall` account, first start only |
 | (env only) | `TRACEFALL_EVIDENCE_ROOTS` | *(unset)* | folders the server may read for path-based ingest, separated like `PATH` (`:` on Linux). Unset: path ingest is refused, except in local no-auth loopback mode, where any path is accepted. See `docs/security.md`, *Server-path ingest* |
 
 `TRACEFALL_AUTH` accepts `1/true/yes/on/enabled` and their negatives.
@@ -123,104 +123,38 @@ never ambiguous. This is unchanged from earlier phases.
 
 ## Shared / LAN mode
 
-```bash
-TRACEFALL_AUTH=on TRACEFALL_HOST=0.0.0.0 ./tracefall
+Use a certificate valid for the server name. Replace the example paths with
+files readable by the service account. Limit access to the intended team.
+
+```sh
+./bin/tracefall -auth -host 0.0.0.0 \
+  -tls-cert /etc/tracefall/cert.pem -tls-key /etc/tracefall/key.pem
 ```
 
-On the **first** start with authentication enabled and no accounts,
-Tracefall creates a `tracefall` administrator and prints its password
-once:
+Visit `https://your-server-name:8080` using the name on the certificate.
+For a TLS-terminating proxy, keep the backend on loopback when possible,
+enable authentication and set `-secure-cookies`. See [transport security](#transport-security-required-on-a-network)
+for non-loopback requirements. A firewall should keep the backend reachable
+only by trusted clients or the proxy. Do not forward it to the public internet.
 
-```
-==================================================
- Tracefall First-Run Setup
-==================================================
+### First sign-in
 
-Administrator account created.
+On the first authenticated start with an empty user table, Tracefall creates
+the `tracefall` administrator. By default, it prints a generated password to
+standard output once. Keep that output private. The server requires a password
+change before the account can access cases. Restarting does not reset an
+existing account. For unattended provisioning, see
+[first-run bootstrap](security.md#first-run-bootstrap).
 
-Username: tracefall
-Password: eQ1RGGmtEERC18PGhtftrbS9EOs7S__s
+Create individual analyst accounts rather than sharing the administrator
+login. Authentication records the account associated with a request, but
+it does not partition cases by analyst. Use separate deployments if different
+teams must not see each other's cases.
 
-IMPORTANT:
-This password is displayed only once.
-Sign in and change the password immediately.
-
-==================================================
-```
-
-That account is **gated behind a mandatory password change**: it can
-sign in and change its password, and nothing else, until it does. The
-password was displayed in plaintext on a terminal, where it can survive
-in scrollback, a screenshot or a CI log, so it is treated as a
-short-lived enrolment credential rather than a working one. The gate is
-enforced by the server, not the UI, so it cannot be skipped by calling
-the API directly.
-
-Whether the credential is printed is decided by **persisted state** —
-"the users table is empty" — so restarting never regenerates, reprints
-or overwrites anything.
-
-The password is generated from `crypto/rand`, printed to stdout only,
-and never written to the structured log or the audit trail. It is
-generated rather than defaulted because a well-known default credential
-on a forensic tool is worse than no authentication: it looks secure.
-
-Set `TRACEFALL_ADMIN_PASSWORD` instead for unattended provisioning.
-
-Then sign in and create per-analyst accounts under **admin → users**
-(`POST /api/admin/users`). Do not share the `admin` account: the audit
-trail records the username that acted, and a shared account makes every
-entry say the same thing.
-
-### Transport is still plain HTTP
-
-Authentication controls *who* may act. It does nothing about *who can
-read the traffic*. Tracefall speaks plain HTTP and does not terminate
-TLS. On a shared network, put it behind a reverse proxy that does
-(nginx, Caddy, a corporate ingress) and set `TRACEFALL_SECURE_COOKIES=1`
-so session cookies are marked `Secure`.
-
-Setting `TRACEFALL_SECURE_COOKIES=1` **without** TLS makes login fail
-silently -- the browser accepts the cookie and refuses to send it back.
-That is why it is opt-in rather than inferred.
-
-From another machine on the same LAN, open
-`http://<the-host-machine's-LAN-IP>:8080`.
-
-### Firewall requirements
-
-The host running Tracefall needs to allow **inbound TCP** on whatever
-port you configured (`8080` by default) from the LAN segment your other
-machine is on. How to do that depends on the host OS:
-
-- **Linux (ufw)**: `sudo ufw allow 8080/tcp` (or scope it to a subnet:
-  `sudo ufw allow from 192.168.1.0/24 to any port 8080 proto tcp`)
-- **Linux (firewalld)**: `sudo firewall-cmd --add-port=8080/tcp --permanent && sudo firewall-cmd --reload`
-- **macOS**: System Settings → Network → Firewall → Options, allow
-  incoming connections for the `tracefall` binary
-- **Windows**: `netsh advfirewall firewall add rule name="Tracefall" dir=in action=allow protocol=TCP localport=8080`,
-  or add a rule via Windows Defender Firewall's GUI
-
-No outbound rules are needed -- Tracefall makes no outbound network
-calls in this phase (no telemetry, no update checks, no threat intel
-lookups).
-
-### What LAN mode does *not* add
-
-Binding to `0.0.0.0` makes Tracefall reachable, not authenticated.
-**There is still no login, no access control, and no encryption
-(plain HTTP)** in this phase. Anyone who can reach the configured
-host:port -- including anyone else on the same Wi-Fi/LAN segment -- can
-create cases, upload evidence, and read findings. Do not run Tracefall
-on a network you don't trust, and:
-
-- **Never** port-forward this to the public internet.
-- **Never** put it directly on a network shared with untrusted devices
-  (e.g. a guest Wi-Fi network).
-- If you need it reachable outside a trusted LAN, put a reverse proxy
-  with real authentication (and TLS) in front of it -- Tracefall itself
-  doesn't provide either yet (see ARCHITECTURE.md's Phase 2 list, which
-  includes authentication).
+Core processing works without outgoing provider requests. Review integration
+settings, the destination and case permissions before enabling any optional
+lookup or AI review. Connection tests and model discovery can also contact
+providers.
 
 ## Uploaded evidence: the security model
 
